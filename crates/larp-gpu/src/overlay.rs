@@ -13,6 +13,9 @@
 //! swap chain by (`Host::present`, and frame generation's own presents).
 //! With none shown, the present reads one flag and nothing else is done;
 //! nothing runs on the recording threads.
+//!
+//! Every colour comes from the theme asked for ([`theme`]: settings.ini's `ui_theme` and
+//! `ui_accent`, F10's Menu theme rows); Dark with the orange accent is the DILIH look above.
 
 mod blend;
 mod draw;
@@ -20,14 +23,16 @@ mod logo;
 pub mod menu;
 pub mod perf;
 mod text;
+pub mod theme;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub(crate) use draw::EMBER;
-use draw::{ASH, BONE, DIVIDER, GRAPHITE, PINK, Picture, SOFT};
+use draw::Picture;
 pub use menu::{Menu, MenuRow, Pad, Tag, VISIBLE_ROWS};
 use text::Face;
+use theme::Palette;
 
 /// The colour of a span of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,11 +239,18 @@ struct Look {
     row: u32,
     /// The graphite's opacity: 0.72 see-through, 1 solid.
     opacity: f32,
+    /// Its colours (the theme's).
+    palette: Palette,
 }
 
 impl Look {
     fn small(scale: f32, opacity: f32) -> Look {
-        Look { scale, margin: 12, row: 22, opacity }
+        Look { scale, margin: 12, row: 22, opacity, palette: Palette::DARK }
+    }
+
+    /// The look in `palette`'s colours.
+    fn with(self, palette: Palette) -> Look {
+        Look { palette, ..self }
     }
 
     /// A length before scaling, in the picture's pixels.
@@ -247,16 +259,23 @@ impl Look {
     }
 }
 
-const TITLE_BAND: [u8; 3] = [0x1E, 0x1A, 0x20];
-
-fn tone(tone: Tone) -> [u8; 3] {
+/// The colour of text of `tone` in `p`'s theme.
+fn tone(p: &Palette, tone: Tone) -> [u8; 3] {
     match tone {
-        Tone::Heading | Tone::Value | Tone::Now => BONE,
-        Tone::Text => SOFT,
-        Tone::Dim => ASH,
-        Tone::Fixed => PINK,
-        Tone::Later => EMBER,
-        Tone::Rgb(colour) => colour,
+        Tone::Heading | Tone::Value | Tone::Now => p.text,
+        Tone::Text => p.soft,
+        Tone::Dim => p.dim,
+        Tone::Fixed => p.warn,
+        Tone::Later => p.accent,
+        Tone::Rgb(colour) => p.ink(colour),
+    }
+}
+
+/// The colour of a bar of `tone` (a colour of its own as it is, ember the accent).
+fn bar_tone(p: &Palette, t: Tone) -> [u8; 3] {
+    match t {
+        Tone::Rgb(colour) => p.paint(colour),
+        t => tone(p, t),
     }
 }
 
@@ -294,7 +313,8 @@ fn raster(panel: &Panel, look: Look) -> Option<Picture> {
     let px = |v: u32| look.px(v) as f32;
     let (width, height) = (look.px(w).max(1), look.px(h).max(1));
     let one = look.scale.round().max(1.0);
-    let mut p = Picture::filled(width, height, GRAPHITE, look.opacity);
+    let pal = look.palette;
+    let mut p = Picture::filled(width, height, pal.ground, look.opacity);
     let fw = width as f32;
     // The monospaced face at the size whose advance is a cell.
     let em = {
@@ -307,26 +327,26 @@ fn raster(panel: &Panel, look: Look) -> Option<Picture> {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
-            Band::Title => p.fill(0.0, y0, fw, y1, TITLE_BAND, 1.0),
+            Band::Title => p.fill(0.0, y0, fw, y1, pal.band, 1.0),
             Band::Selected => {
-                p.fill(0.0, y0, fw, y1, EMBER, 0.10);
-                p.fill(0.0, y0, px(3), y1, EMBER, 1.0);
+                p.fill(0.0, y0, fw, y1, pal.accent, 0.10);
+                p.fill(0.0, y0, px(3), y1, pal.accent, 1.0);
             }
             Band::Rule => {
                 let line = px(y + rh / 2);
-                p.fill(px(look.margin), line, fw - px(look.margin), line + one, DIVIDER, 1.0);
+                p.fill(px(look.margin), line, fw - px(look.margin), line + one, pal.divider, 1.0);
             }
             Band::Bars(bars) => {
                 // A baseline, and the bars standing on it in slots of three
                 // (two of bar, one of gap) before scaling.
                 let (left, right) = (look.margin, w - look.margin);
                 let base = y + rh - 1;
-                p.fill(px(left), px(base), px(right), y1, DIVIDER, 1.0);
+                p.fill(px(left), px(base), px(right), y1, pal.divider, 1.0);
                 let shown = bars.len().min(((right - left) / 3) as usize);
                 let mut x = right - shown as u32 * 3;
                 for &(tall, tone_of) in &bars[bars.len() - shown..] {
                     let bar = (u32::from(tall) * (rh - 2) / 255).max(u32::from(tall > 0));
-                    p.fill(px(x), px(base - bar), px(x + 2), px(base), tone(tone_of), 1.0);
+                    p.fill(px(x), px(base - bar), px(x + 2), px(base), bar_tone(&pal, tone_of), 1.0);
                     x += 3;
                 }
                 y += rh;
@@ -335,17 +355,17 @@ fn raster(panel: &Panel, look: Look) -> Option<Picture> {
             Band::Meter { parts, mark, thick } => {
                 let (left, right) = (px(look.margin), px(w - look.margin));
                 let (top, bottom) = (px(y + 1), px(y + 1 + u32::from(*thick)).max(px(y + 1) + 1.0));
-                p.fill(left, top, right, bottom, DIVIDER, 1.0);
+                p.fill(left, top, right, bottom, pal.divider, 1.0);
                 let along = |at: u64| left + (at as f32 * (right - left) / f32::from(u16::MAX)).round();
                 let mut at = 0u64;
                 for &(len, colour) in parts {
                     let next = (at + u64::from(len)).min(u64::from(u16::MAX));
-                    p.fill(along(at), top, along(next), bottom, colour, 1.0);
+                    p.fill(along(at), top, along(next), bottom, pal.paint(colour), 1.0);
                     at = next;
                 }
                 if let Some(mark) = mark {
                     let x = along(u64::from(*mark)).min(right - one);
-                    p.fill(x, y0, x + one, y1, BONE, 1.0);
+                    p.fill(x, y0, x + one, y1, pal.text, 1.0);
                 }
                 y += rh;
                 continue;
@@ -368,14 +388,14 @@ fn raster(panel: &Panel, look: Look) -> Option<Picture> {
                 }
                 if c != ' ' {
                     let x = px(look.margin) + (column * CELL_W) as f32 * look.scale;
-                    p.text(Face::Mono, glyph_em, x, baseline, &c.to_string(), tone(span.tone), 0.0);
+                    p.text(Face::Mono, glyph_em, x, baseline, &c.to_string(), tone(&pal, span.tone), 0.0);
                 }
             }
         }
         y += rh;
     }
     // The heat line on top, then the cut corners.
-    p.fill(0.0, 0.0, fw, (HEAT * look.scale).round().max(1.0), EMBER, 1.0);
+    p.fill(0.0, 0.0, fw, (HEAT * look.scale).round().max(1.0), pal.accent, 1.0);
     p.cut_corners(CUT * look.scale);
     Some(p)
 }
@@ -477,7 +497,7 @@ mod draw_on {
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::*;
 
-    use super::{Content, Look, PLACES, Picture, Place, SLOTS, blend, corner_place, menu, perf, raster, size, squeeze, squeeze_of};
+    use super::{Content, Look, PLACES, Palette, Picture, Place, SLOTS, blend, corner_place, menu, perf, raster, size, squeeze, squeeze_of};
 
     /// A place's drawn panel: its upload buffer (packed RGBA8 rows) and
     /// size, for one output, the number of the panel in it, and how far it
@@ -492,9 +512,6 @@ mod draw_on {
 
     /// Between a small panel and the output's edges, before scaling.
     const CORNER_INSET: u32 = 16;
-    /// The pipelines' progress panel's graphite (the menu's opacity).
-    const TOP_OPACITY: f32 = 0.92;
-
     /// The scale a small panel is drawn at: the monitor's scale for text
     /// (its DPI over 96) times how much the picture is stretched into the
     /// window, so that the panel is as large on the screen as the system's
@@ -543,7 +560,10 @@ mod draw_on {
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
         let sq = squeeze_of(width, height);
         let style = if place == Place::Corner { perf::style() } else { perf::Style::default() };
-        let output = (width, height, sq, style.word());
+        // The theme is a part of what a panel was drawn for: another one draws it again (bits 26 on; the
+        // style's are below them).
+        let palette = super::theme::palette();
+        let output = (width, height, sq, style.word() | super::theme::word() << 26);
         if drawn.as_ref().is_some_and(|d| d.output != output) {
             *drawn = None;
         }
@@ -552,10 +572,11 @@ mod draw_on {
         // The small panels' scale, read here (the window's DPI) for either thread.
         let small = match place {
             Place::Middle => (0.0, 0.0),
-            Place::Corner => (corner_scale(height, style.size()), style.opacity()),
-            Place::Top => (corner_scale(height, 1.0), TOP_OPACITY),
+            Place::Corner => (corner_scale(height, style.size()), palette.small_opacity(style.opacity())),
+            // The pipelines' progress and the notices: the menu's opacity.
+            Place::Top => (corner_scale(height, 1.0), palette.opacity),
         };
-        let draw = move |content: &Content| draw_content(place, content, (width, height), (fx, fy), small);
+        let draw = move |content: &Content| draw_content(place, content, (width, height), (fx, fy), small, &palette);
         let made = if place != Place::Middle && super::thread::on() {
             super::thread::made(place, d.number, output, draw)
         } else {
@@ -581,13 +602,20 @@ mod draw_on {
 
     /// The picture of `content` at `place` on an output `out`, made `fx`,
     /// `fy` as wide and high, and its inset; `small`: a small panel's scale
-    /// and opacity. None if it does not fit.
-    pub(super) fn draw_content(place: Place, content: &Content, out: (u32, u32), (fx, fy): (f32, f32), small: (f32, f32)) -> Option<(Picture, u32)> {
+    /// and opacity; `palette`: the theme's colours. None if it does not fit.
+    pub(super) fn draw_content(
+        place: Place,
+        content: &Content,
+        out: (u32, u32),
+        (fx, fy): (f32, f32),
+        small: (f32, f32),
+        palette: &Palette,
+    ) -> Option<(Picture, u32)> {
         let (width, height) = out;
         let (picture, inset) = match (place, content) {
-            (Place::Middle, Content::Menu(m)) => (menu::raster(m, width, height)?, 0),
+            (Place::Middle, Content::Menu(m)) => (menu::raster(m, width, height, palette)?, 0),
             (Place::Corner | Place::Top, Content::Grid(panel)) => {
-                let look = Look::small(small.0, small.1);
+                let look = Look::small(small.0, small.1).with(*palette);
                 let (w, h) = size(panel, &look);
                 (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(())?;
                 (raster(panel, look)?, look.px(CORNER_INSET))
@@ -680,5 +708,36 @@ mod tests {
             assert_eq!(mid[3], (opacity * 255.0).round() as u8);
             assert_eq!(p.pixels[(p.width - 1) as usize][3], 0, "top right corner cut");
         }
+    }
+
+    #[test]
+    fn a_small_panel_takes_the_themes_colours_and_dark_orange_draws_as_before() {
+        use theme::{Accent, Theme};
+        if !text::ready() {
+            return;
+        }
+        let panel = Panel {
+            columns: 20,
+            rows: vec![
+                Row { band: Band::Title, spans: vec![Span { column: 0, text: "Shaders".into(), tone: Tone::Heading }] },
+                Row { band: Band::Meter { parts: vec![(30000, EMBER)], mark: None, thick: 4 }, spans: Vec::new() },
+                Row { band: Band::Plain, spans: vec![Span { column: 0, text: "12 of 40".into(), tone: Tone::Value }] },
+            ],
+        };
+        let look = Look::small(1.5, 0.92);
+        let before = raster(&panel, look).unwrap();
+        assert_eq!(raster(&panel, look.with(Palette::of(Theme::Dark, Accent::Orange))).unwrap(), before, "Dark + orange is the look before themes");
+        let light = Palette::of(Theme::Light, Accent::Blue);
+        let p = raster(&panel, look.with(light)).unwrap();
+        assert_ne!(p, before);
+        let [r, g, b] = light.accent;
+        assert_eq!(p.pixels[0], [r, g, b, 255], "the heat line in the accent");
+        // The ground: Light's grey at the opacity (premultiplied), near the bottom right inside the panel.
+        let ground = p.pixels[(p.width - 4 + (p.height - 4) * p.width) as usize];
+        let want = light.ground.map(|v| (f32::from(v) * 0.92).round() as u8);
+        assert_eq!(ground, [want[0], want[1], want[2], (0.92f32 * 255.0).round() as u8]);
+        // The meter's ember part is drawn in the accent; no ember is left.
+        assert!(p.pixels.iter().any(|c| c[..3] == light.accent));
+        assert!(!p.pixels.iter().any(|c| c[..3] == EMBER));
     }
 }

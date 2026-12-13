@@ -50,7 +50,8 @@ impl Direct {
 
 /// `LARP_OBJECT_DIRECT`: since the last line, closes written in place
 /// (count, bytes), and queued instead because the marks did not allow it
-/// (count, bytes).
+/// (count, bytes). Counted while the log keeps its summaries
+/// (`larp_core::logging::summaries`).
 static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// An upload of `shadow` was queued (under `OWNED_SENDS`): pending until a
@@ -83,8 +84,10 @@ pub(super) fn written(shadow: &Arc<Shadow>) -> bool {
     let (finished, cut) = (crate::host::finished(), crate::heapfeed::direct_cut());
     if !crate::heapfeed::direct_may_write(d.marks[0].load(Relaxed), d.marks[1].load(Relaxed), finished, cut) {
         drop(sends);
-        COUNTS[2].fetch_add(1, Relaxed);
-        COUNTS[3].fetch_add(len as u64, Relaxed);
+        if larp_core::logging::summaries() {
+            COUNTS[2].fetch_add(1, Relaxed);
+            COUNTS[3].fetch_add(len as u64, Relaxed);
+        }
         return false;
     }
     d.marks[1].fetch_max(cut + 1, Relaxed);
@@ -116,8 +119,10 @@ pub(super) fn written(shadow: &Arc<Shadow>) -> bool {
     // (Drains the write-combining buffers before the lock goes.)
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
     drop(writing);
-    COUNTS[0].fetch_add(1, Relaxed);
-    COUNTS[1].fetch_add(len as u64, Relaxed);
+    if larp_core::logging::summaries() {
+        COUNTS[0].fetch_add(1, Relaxed);
+        COUNTS[1].fetch_add(len as u64, Relaxed);
+    }
     true
 }
 

@@ -1,10 +1,10 @@
 # larp-dilih: known issues
 
-Current version: **1.3.2**. Changes: `CHANGELOG.md`.
+Current version: **1.4**. Changes: `CHANGELOG.md`.
 
 What players have reported with Larp-dilih, what we know about each, and what to do. Newest first.
-To report a problem, send the newest log (`%LOCALAPPDATA%\larp-launcher\logs\`, or `logs\play.log`),
-`BUILD.txt`, your graphics card and driver version, and what you saw.
+To report a problem, press **Save a bug report** in the launcher (one zip on your Desktop with the newest logs from
+`%LOCALAPPDATA%\dilih-stable\launcher\logs\`, your settings, `bin\BUILD.txt` and your PC's details) and say what you saw.
 
 ## Open
 
@@ -13,7 +13,7 @@ To report a problem, send the newest log (`%LOCALAPPDATA%\larp-launcher\logs\`, 
   it grows over a play session. Reports say it is worse above 1080p.
 - **Known:** it is not caused by the ray-traced sun shadow setting (seen at Low, Medium and High).
   The cause is not found yet; the community repository has no fix either.
-- **Fix: Soft shadows on Low** (F10, or `shadow_soft_shadows = low` in `data\7952987A\settings.ini`). A
+- **Fix: Soft shadows on Low** (F10, or `shadow_soft_shadows = low` in `%LOCALAPPDATA%\dilih-stable\data\7952987A\settings.ini`). A
   player found it; the tiles come from the soft-shadow pass above Low. From the next version larp sets Low
   when the setting is left at default (the game's own value is High); a value you pick is kept.
 - Other things players tried: RT local shadows on Low, Texture detail at full, Series S mode.
@@ -28,14 +28,14 @@ To report a problem, send the newest log (`%LOCALAPPDATA%\larp-launcher\logs\`, 
 - **Seen:** 1.0, RTX 3090 24 GB, driver 621.47, 1440p, every option at default, about 12 minutes in.
 - **Known:** the log ends with `host GPU device removed`; seven compute programs and several mesh programs
   were in flight. That PC did not have larp's NVIDIA profile (larger shader heap) set.
-- **Do:** in the launcher, Advanced > **Set NVIDIA shader heap (admin)** (one admin prompt; Play also checks it
-  before every start), or run `configure.cmd` (it asks Windows for the rights itself). If it happens again, send the log:
+- **Do:** in the launcher, System > NVIDIA shader heap > **Set (admin)** (one admin prompt; Play also checks it
+  before every start). If it happens again, send the log:
   larp turns on GPU breadcrumbs for the next start after a crash, which names the command that failed.
 
 ### Game closes with exit code -2147483645 (0x80000003, a breakpoint)
 - **Known:** something in the process hit a debug break with no debugger attached. Most often this is
   NVIDIA Streamline / DLSS frame generation; one log showed many Streamline "out of order frame" warnings.
-- **Do:** turn frame generation off and see if it stops; send the log and `data\7952987A\crashes.log`.
+- **Do:** turn frame generation off and see if it stops; send a bug report (it has `crashes.log`).
 
 ### "memory allocation of N bytes failed"
 - **Seen:** on a non-dilih larp build at the menu (RTX 4060 Ti, 32 GB, 64 GB page file).

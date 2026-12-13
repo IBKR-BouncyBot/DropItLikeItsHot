@@ -1,5 +1,6 @@
-// The VISE button (owner 2026-12-08: "look into adding this to our game natively"). Downloads the newest Windows runner
-// bundle of github.com/letilav0/VISE (MIT; someone else's script extender, nothing of it ships in the package), checks it
+﻿// The VISE button (owner 2026-12-08: "look into adding this to our game natively"; 12-11: "we should ship with VISE": the
+// package has it since 1.4, scripts\package-testers.ps1 takes the same files). Downloads the newest Windows runner
+// bundle of github.com/letilav0/VISE (MIT; someone else's script extender), checks it
 // against the release's SHA256SUMS.txt and unpacks only VISE's own files into bin\vise\, where larp.exe starts it
 // (apps/larp/src/mods.rs, load_vise). Left out: its xinput1_4.dll (larp starts the core itself), its installer, tools
 // and SDK; nothing from the zip is run. The player's vise.ini, scripts and mods are kept, and each plugin stays where the
@@ -90,6 +91,14 @@ namespace Larp
             return File.Exists(file) ? File.ReadAllText(file).Trim() : "";
         }
 
+        // Remove (the Add-ons tab): VISE's files the record names, if they are as installed, never vise.ini, scripts or
+        // mods. Null: no record (installed by hand: nothing is deleted); else the files left because they were changed.
+        public static List<string> Remove(string larpExe)
+        {
+            string dir = Path.Combine(Path.GetDirectoryName(larpExe), "vise");
+            return Addons.Remove(Path.Combine(dir, Addons.ViseRecord), dir, Addons.ViseKeeps, Path.Combine(dir, VersionFile));
+        }
+
         public static string ButtonText(string installed) { return installed == null ? "VISE" : installed.Length == 0 ? "VISE (installed)" : "VISE " + installed; }
 
         static WebClient Web()
@@ -144,6 +153,8 @@ namespace Larp
             }
             string version = Version(zip);
             File.WriteAllText(Path.Combine(dir, VersionFile), version + "\r\n");
+            // The Add-ons tab's record (Verify, Remove): the files written, from bin\vise\.
+            Addons.Write(Path.Combine(dir, Addons.ViseRecord), dir, files.ConvertAll(f => f.Key.Substring(dir.Length + 1)));
             return version;
         }
 
@@ -174,7 +185,7 @@ namespace Larp
         public static void Get(Form owner, Control button, Action<string> installed)
         {
             string larp = Settings.LarpExe();
-            if (larp == null) { MessageBox.Show(owner, "larp.exe isn't beside the launcher.", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            if (larp == null) { Ask.Tell(owner, Title, "larp.exe isn't beside the launcher."); return; }
             string zip = null, zipSha = null;
             Background(owner, button, delegate
                 {
@@ -186,24 +197,26 @@ namespace Larp
                 },
                 delegate(string latest, string error)
                 {
-                    if (error != null) { MessageBox.Show(owner, "Couldn't reach VISE's releases: " + error, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                    if (error != null) { Ask.Tell(owner, Title, "Couldn't reach VISE's releases: " + error); return; }
                     string have = Installed(larp);
                     string ask = have == null ? "Download VISE " + latest + " from github.com/letilav0/VISE and install it in bin\\vise\\?"
                         : have == latest ? "VISE " + latest + " is installed, the newest. Install it again? Your vise.ini, scripts and mods are kept."
                         : "Update VISE " + (have.Length == 0 ? "" : have + " ") + "to " + latest + "? Your vise.ini, scripts and mods are kept.";
-                    if (MessageBox.Show(owner, ask + "\n\nIt is someone else's script extender and mod loader (MIT licence), not part of larp. "
-                            + "Its own keyboard and mouse plugin goes into plugins\\disabled\\: larp's keyboard and mouse stay in charge.",
-                            Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    if (!Ask.Show(owner, new Question
+                        {
+                            Title = Title, Does = ask, Why = "It is someone else's script extender and mod loader (MIT licence), not part of larp.",
+                            Changes = "VISE's files in bin\\vise\\, checked against the release's SHA256SUMS.txt; its own keyboard and mouse plugin goes into plugins\\disabled\\ (larp's keyboard and mouse stay in charge). The VISE mods switch turned on.",
+                            Undo = "Add-ons > VISE > Remove (your vise.ini, scripts and mods stay).", Go = have == null ? "Install" : "Update", Stay = "Cancel"
+                        }))
                         return;
-                    if (Process.GetProcessesByName("larp").Length > 0) { MessageBox.Show(owner, "larp is running: close it first.", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                    if (CpuLevel.Running()) { Ask.Tell(owner, Title, "larp is running: close it first."); return; }
                     Background(owner, button, delegate { return Install(larp, zip, zipSha); }, delegate(string version, string failed)
                     {
-                        if (failed != null) { MessageBox.Show(owner, "Couldn't install VISE: " + failed, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                        if (failed != null) { Ask.Tell(owner, Title, "Couldn't install VISE: " + failed); return; }
                         button.Text = ButtonText(version);
                         installed(version);
-                        MessageBox.Show(owner, "VISE " + version + " is installed in bin\\vise\\ and turned on (the VISE mods row). Taken at the next start; "
-                            + "F4 or Insert opens its menu in the game. Scripts go in bin\\vise\\scripts\\, file overrides in bin\\vise\\mods\\.",
-                            Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        Ask.Tell(owner, Title, "VISE " + version + " is installed in bin\\vise\\ and turned on. Taken at the next start; "
+                            + "F4 or Insert opens its menu in the game. Scripts go in bin\\vise\\scripts\\, file overrides in bin\\vise\\mods\\.");
                     });
                 });
         }

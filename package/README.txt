@@ -1,57 +1,36 @@
-larp-dilih: CNF's larp (release build) for the game's Xbox Series files, with DropItLikeItsHot's changes.
-BUILD.txt says which commit this is. You need your own copy of the game; nothing of it is in here.
+dilih-stable 1.4
+================
 
-New here? Read HOW-TO-PLAY.txt first.
+dilih-stable runs the Xbox Series version of the game on a Windows PC: larp by CNF with the
+DropItLikeItsHot work and fixes from other larp forks (called larp-dilih before 1.4). You need your own
+copy of the game; nothing of it is in here. bin\BUILD.txt says which build this is.
 
-What is new compared to CNF's larp (larp-dilih 1.2.2; full list in CHANGELOG.md)
-- Ray-tracing and shadow settings default to the console's own (Series S or Series X; soft shadows and ray-tracing
-  detail Low); picking a value the consoles don't use asks first, naming its known issue.
-- Fixes: a GPU hang ("gun shop" crash), black flickering textures and trees, cascade shadow staircases,
-  AMD / Intel fixes with an FSR fallback, safer behaviour on GeForce GTX 10 cards.
-- Memory: the NVIDIA driver's shader cache no longer fills RAM.
-- Shaders prepared before play (launcher button + automatic step), a pipeline cache, no compile freezes.
-- DirectStorage: decoded data kept in a bounded disk cache across runs.
-- The larp launcher: vignette on by default (as the game ships), CAS / luma sharpen / vibrance (off by default), low-end
-  auto-scaling, keyboard and mouse (controls.ini; a simple controller layout in bin\bindings.ini), audio stutter fix.
-Same in-game menus as CNF's larp (F9, F10), same folders, same scripts.
+Quick start
+1. Unzip into a new, empty folder (not the game's folder, not Program Files).
+2. Start dilih-stable.exe. It looks for the game; if it asks, pick game_scarlett_master.exe in the
+   game's folder.
+3. Press Play. On an NVIDIA card say yes to the one administrator prompt (the shader heap).
+4. Wait once while the shaders are prepared (a progress bar; many minutes the first time).
+5. Play. In the game F10 opens larp's menu, F1 or F9 the performance panel.
 
-Start, with the launcher
-1. larp-launcher.exe   asks once for the game's exe (game_scarlett_master.exe in the game's folder).
-2. Set resolution (1440p by default), frame rate, upscaler, frame generation, texture detail; Play.
-   Upscaler, its quality, sharpening, frame generation, frame rate and texture detail are the same
-   settings as the game's F10 menu: a change in either shows in the other. The sidebar has a page each.
-   Its settings: %LOCALAPPDATA%\larp-launcher\launcher.ini; its logs: %LOCALAPPDATA%\larp-launcher\logs.
+Where things live
+- This folder: the program only (dilih-stable.exe, bin\, these texts, guides\, and data\ with the
+  default settings a new user folder starts from).
+- Your saves, settings and shader cache: %LOCALAPPDATA%\dilih-stable (data\, cache\), shared by every
+  version. Coming from an older version, your saves are copied there for you; nothing is overwritten.
+- The launcher's settings and logs: %LOCALAPPDATA%\dilih-stable\launcher.
 
-Start, the way CNF's larp does (no launcher)
-1. configure.cmd   once: asks for the game's folder (the one with game_scarlett_master.exe), then
-                   sets the NVIDIA shader heap (one Windows prompt for administrator rights).
-2. series-x.cmd    starts the game; it sees an Xbox Series X.
-   series-s.cmd    the same, as an Xbox Series S. Either keeps the intro video with -Intro.
-options.ini        the frame-rate cap and the game's budget for streamed textures; read at each launch.
-These write logs\play.log.
+Guides (in guides\)
+  01-getting-started.txt     install, first start, the game, Play, shader preparation
+  02-settings-guide.txt      the launcher's tabs and what the main settings cost
+  03-controls.txt            keyboard and mouse, controllers, changing keys
+  04-frame-generation.txt    DLSS, Skodar, FSR, which cards, the MFG Unlocker
+  05-performance-tips.txt    Windows settings, overlays, 8 to 12 GB cards, Further switches
+  06-troubleshooting.txt     common problems and how to report a bug
+  07-where-files-live.txt    every folder, logs, backups, moving things
+  08-mods-and-autosave.txt   VISE (included, on) and the autosave: every 5 minutes; how to turn it off
+  09-saves.txt               the Saves tab: slots, play an older save, export/import, save sets, backups
 
-In the game: F9 shows the performance panel (frame rate and time, memory); F10 the settings menu:
-the upscaler (DLSS or FSR) with its mode and sharpening, frame generation and Reflex, kept for the next launch.
-
-What runs write stays in this folder: cache\ (translated shaders, made during the first runs, so the first
-loads are slow), data\ (the game's saves and settings), logs\. To report a problem send the log (the
-launcher's newest log, or logs\play.log), BUILD.txt, your card and driver version, and what you saw.
-
-To update: unpack the new package into a new folder beside the old one and start its larp-launcher.exe. It
-offers to bring over your settings and saves (data\), shaders (cache\) and your own controls.ini from the older
-folder: press Yes, or later Folders > Bring over from an older version... Nothing in the old folder is deleted.
-With the scripts only: move data\ (and cache\, game-dir.txt) over by hand.
-
-Needs Windows 10/11 x64 and a current graphics driver; DLSS needs an NVIDIA RTX card. Resizable BAR on in
-the BIOS is recommended.
-
-Files and licences
-- bin\larp.exe, larp-launcher.exe: GPL-3.0-or-later (LICENSE; CREDITS.md names the projects it comes from).
-  The source is not in the package: SOURCE-OFFER.txt says how to get it.
-  larp.exe contains D3D12 Memory Allocator (AMD, MIT) and NVIDIA Image Scaling (NVIDIA, MIT): licenses\d3d12ma, nis.
-- bin\shader-replace\: compiled replacement shaders (when this package has them; BUILD.txt says).
-- bin\D3D12\: Microsoft DirectX 12 Agility SDK runtime (licenses\D3D12).
-- bin\dlss\: NVIDIA DLSS (licenses\dlss). bin\fsr\: AMD FidelityFX (licenses\fsr).
-- bin\msvcp140.dll, vcruntime140*.dll: Microsoft Visual C++ runtime (licenses\vcruntime).
-The Microsoft, NVIDIA and AMD files are not covered by the GPL: by using them you accept their own licence
-terms, in licenses\ (licenses\SOURCES.txt says where each comes from).
+Changes: CHANGELOG.md. Credits: CREDITS.md. Licence: LICENSE (GPL-3.0-or-later); the source is not in this
+package, bin\SOURCE-OFFER.txt says how to get it. The third-party files in bin\ (Microsoft, NVIDIA, AMD) are
+not covered by the GPL: their own licences are in bin\licenses\.

@@ -288,6 +288,13 @@ pub fn not_used(why: &str) {
     let _ = NOT_USED.set(why.to_owned());
 }
 
+/// DLSS Ray Reconstruction denoises this run's picture (its context watches the G-buffer and no
+/// ray reconstruction call failed): for `larp_hle::rt_clarity`'s `raw` and `auto` (as
+/// cuddlyblanket/larp-frontier's `dlss::rr_active`).
+pub fn rr_active() -> bool {
+    crate::gbuffer::watching() && !RR_BROKEN.load(Relaxed)
+}
+
 /// Whether DLSS or FSR is asked for and can answer in place of the title's
 /// own upscaler (`LARP_BYPASS_GAME_TAA`; DelusionFix v1.6.0).
 pub fn external_active() -> bool {
@@ -397,6 +404,7 @@ pub(crate) fn on() -> bool {
 /// first thing it makes again: what is asked is taken from here on.
 pub fn resetting() {
     crate::slotfree::frame_reset();
+    crate::indirect::forget_title_size();
     crate::periodic_reset::reset_ran();
     // `LARP_RR_FIXES=reset`: the G-buffer is made again, and a ray reconstruction failure of the
     // old one is not this one's. Said when it forgives one (larp-frontier's 2026.12.09 RC7 says the
@@ -461,6 +469,13 @@ fn crop_grid_padding(render: [u32; 2], output: [u32; 2]) -> [u32; 2] {
 }
 
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
+    let size = render_size_at(width, height);
+    // (`LARP_INDIRECT_SPLIT`: the parts of screen-tile dispatches follow it.)
+    crate::indirect::note_title_size(size, (width, height));
+    size
+}
+
+fn render_size_at(width: i32, height: i32) -> (i32, i32) {
     let scale = f64::from(f32::from_bits(taken() as u32));
     let most = most_render_scale(width, height);
     if scale > most + 1e-6 {

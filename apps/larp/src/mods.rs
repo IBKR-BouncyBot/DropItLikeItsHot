@@ -10,8 +10,8 @@
 //! - A `winmm.dll` proxy beside `larp.exe` (larp.exe itself imports nothing of `winmm.dll`):
 //!   loaded here, first, by its full path (the log and the run summary say which `winmm.dll`
 //!   was loaded and from where).
-//! - VISE, a script extender (`load_vise`): `bin\vise\vise_core.dll` when installed and
-//!   `LARP_VISE=1` (off by default since 1.3).
+//! - VISE, a script extender (`load_vise`): `bin\vise\vise_core.dll` (the package has it since
+//!   dilih-stable 1.4) unless `LARP_VISE=0` (on by default since 1.4; off in 1.3).
 //! - `LARP_HOST_NAME=<file name>` (`host_name`): the main module goes by that name while all of
 //!   the above load, for mods that only start in a host program they know.
 
@@ -175,11 +175,32 @@ pub fn load_all(host: crate::host_name::Guard) {
     drop(host);
 }
 
-/// VISE, a script extender (github.com/letilav0/VISE, MIT; a third party's, larp ships none):
-/// `bin\vise\vise_core.dll` (the launcher's VISE button installs it there), started as its own
-/// xinput1_4.dll proxy starts it, `vise_core_bootstrap(<its folder>)`. vise.ini, profiles\,
+/// What [`load_vise`] does with VISE's core at `core` there or not and `LARP_VISE` as `switch` (unset: `None`).
+#[derive(Debug, PartialEq, Eq)]
+enum ViseStart {
+    /// No `bin\vise\vise_core.dll`: nothing to load, the game goes on.
+    NotThere,
+    /// `LARP_VISE=0` (the launcher's Load with the game: Off).
+    Off,
+    Load,
+}
+
+fn vise_start(core_there: bool, switch: Option<&std::ffi::OsStr>) -> ViseStart {
+    if !core_there {
+        ViseStart::NotThere
+    } else if !larp_core::switch::value_on_by_default("LARP_VISE", switch) {
+        ViseStart::Off
+    } else {
+        ViseStart::Load
+    }
+}
+
+/// VISE, a script extender (github.com/letilav0/VISE, MIT; someone else's, bundled in bin\vise\ since
+/// dilih-stable 1.4 so its autosave script works out of the box): `bin\vise\vise_core.dll`, started as its
+/// own xinput1_4.dll proxy starts it, `vise_core_bootstrap(<its folder>)`. vise.ini, profiles\,
 /// plugins\, scripts\ and mods\ are in that folder; it waits on a thread of its own until the
-/// game's image is mapped. With `LARP_VISE=1` when installed (off by default since 1.3). Its proxy beside
+/// game's image is mapped. On unless `LARP_VISE=0` (on by default since 1.4). Missing, or failing to load or
+/// start, it is a line in the log and the game goes on without it. Its proxy beside
 /// larp.exe (larp.exe imports xinput1_4.dll, so Windows loads that one at start) starts VISE
 /// itself, from bin\: then it is left to the proxy (the launcher's Off sets
 /// VISE_DISABLE_BOOTSTRAP, which the proxy reads).
@@ -202,14 +223,18 @@ fn load_vise() {
         return;
     };
     let core = dir.join("vise_core.dll");
-    if !core.is_file() {
-        tracing::info!("VISE not loaded: not installed (no {})", core.display());
-        return;
-    }
-    if !larp_core::switch::on("LARP_VISE") {
-        tracing::info!("VISE not loaded: off (LARP_VISE=1, the launcher's VISE mods row, turns it on)");
-        println!("mods           VISE not loaded: off (LARP_VISE=1 turns it on)");
-        return;
+    match vise_start(core.is_file(), std::env::var_os("LARP_VISE").as_deref()) {
+        ViseStart::NotThere => {
+            tracing::info!("VISE not loaded: not there (no {}); the game goes on without it", core.display());
+            println!("mods           VISE not loaded: no {}", core.display());
+            return;
+        }
+        ViseStart::Off => {
+            tracing::info!("VISE not loaded: off (LARP_VISE=0, the launcher's Add-ons > VISE > Load with the game)");
+            println!("mods           VISE not loaded: off (LARP_VISE=0)");
+            return;
+        }
+        ViseStart::Load => {}
     }
     let module = match load_library(&core) {
         Ok(module) => module,
@@ -305,3 +330,20 @@ fn load_winmm(host_name: Option<&str>) {
 
 #[cfg(not(windows))]
 fn load_winmm(_host_name: Option<&str>) {}
+
+#[cfg(test)]
+mod vise_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn vise_is_on_by_default_and_skipped_when_missing() {
+        assert_eq!(vise_start(true, None), ViseStart::Load, "on by default (1.4)");
+        assert_eq!(vise_start(true, Some(OsStr::new("1"))), ViseStart::Load);
+        assert_eq!(vise_start(true, Some(OsStr::new("0"))), ViseStart::Off);
+        assert_eq!(vise_start(true, Some(OsStr::new("off"))), ViseStart::Off);
+        // No bin\vise: nothing to load, whatever the switch says.
+        assert_eq!(vise_start(false, None), ViseStart::NotThere);
+        assert_eq!(vise_start(false, Some(OsStr::new("1"))), ViseStart::NotThere);
+    }
+}

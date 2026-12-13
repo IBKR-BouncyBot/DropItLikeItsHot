@@ -15,6 +15,8 @@
 //! - the game's own: the game's clear (+0x2370e70: override -1, the cycle steps on again), once,
 //!   and only when the weather held is the one set here.
 //! - the clock set (+0x3cde5e0) and the minute length set (+0x30138d0), as the script natives.
+//! - with `LARP_LIVE_TIME_RESET=1` (benches; off by default), the same clock set at each live
+//!   arm flip, back to the time read at the first one (`larp_core::live::ClockReset`).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
@@ -94,6 +96,10 @@ static DAY_OK: AtomicBool = AtomicBool::new(false);
 static DAY_OURS: AtomicU32 = AtomicU32::new(0);
 static DAY_PREV: AtomicU32 = AtomicU32::new(0);
 static DAY_SAID: AtomicU32 = AtomicU32::new(0);
+/// The clock reset at each live arm flip (`LARP_LIVE_TIME_RESET`), and whether a clock that
+/// could not be read was said.
+static LIVE_CLOCK: Mutex<larp_core::live::ClockReset> = Mutex::new(larp_core::live::ClockReset::new());
+static LIVE_CLOCK_SAID: AtomicBool = AtomicBool::new(false);
 
 /// Whether the weather held, `force` (the title's `force_type_idx`), is the one set here: then
 /// the weather fix's free-roam watchdog leaves it alone, so a chosen weather lasts its time.
@@ -187,11 +193,45 @@ fn day_second() -> i32 {
 }
 
 fn set_clock(hour: u32) {
+    set_clock_hms(hour, 0, 0);
+}
+
+fn set_clock_hms(hour: u32, minute: u32, second: u32) {
     // SAFETY: the game's clock set (+0x3cde5e0, checked at install), on its update's thread,
-    // with an hour of 0-23 and no network sync.
+    // with an hour of 0-23, a minute and second of 0-59 and no network sync.
     let f: extern "system" fn(u32, u32, u32, bool) = unsafe { std::mem::transmute(BASE.load(Ordering::Relaxed) + SET_CLOCK) };
-    f(hour, 0, 0, false);
+    f(hour, minute, second, false);
     TIME_LAST.store(day_second(), Ordering::Relaxed);
+}
+
+/// The clock now, if it reads as a time of day.
+fn clock_now() -> Option<larp_core::live::Clock> {
+    let (h, m, s): (i32, i32, i32) = (global(CLOCK_HMS), global(CLOCK_HMS + 4), global(CLOCK_HMS + 8));
+    ((0..24).contains(&h) && (0..60).contains(&m) && (0..60).contains(&s)).then_some((h as u32, m as u32, s as u32))
+}
+
+/// `LARP_LIVE_TIME_RESET=1`, once a frame after the time of day option's: at each live arm
+/// flip the clock goes back to the time read at the first, with the game's clock set.
+fn live_clock_step() {
+    use larp_core::live::{self, ClockStep};
+    if !live::time_reset() {
+        return;
+    }
+    let flips = live::flips();
+    let mut reset = LIVE_CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match reset.step(true, flips, clock_now()) {
+        ClockStep::Nothing => {}
+        ClockStep::Captured((h, m, _)) => tracing::info!(target: "weather", "live: session start clock {h:02}:{m:02} (first arm flip)"),
+        ClockStep::Reset((h, m, s)) => {
+            set_clock_hms(h, m, s);
+            tracing::info!(target: "weather", "live: clock reset to {h:02}:{m:02} (arm flip)");
+        }
+        ClockStep::Unreadable => {
+            if !LIVE_CLOCK_SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!(target: "weather", "live: clock reset: the game's clock does not read as a time; left alone");
+            }
+        }
+    }
 }
 
 /// The time of day option, once a frame before the weather's: a new choice sets the clock
@@ -371,6 +411,7 @@ unsafe extern "C" fn step_called(_regs: *mut Regs) {
     }
     if CLOCK_OK.load(Ordering::Relaxed) {
         clock_step();
+        live_clock_step();
     }
     if DAY_OK.load(Ordering::Relaxed) {
         day_step();
@@ -487,6 +528,9 @@ pub fn install(base: usize, size: usize) {
         }
     };
     tracing::info!(target: "weather", "{line}");
+    if larp_core::live::time_reset() && !CLOCK_OK.load(Ordering::Relaxed) {
+        tracing::warn!(target: "weather", "live: clock reset off: the game's clock set is not the one expected (another build?)");
+    }
     for l in [Line::Weather, Line::Time, Line::Day] {
         world::set_status(l, line.clone());
     }

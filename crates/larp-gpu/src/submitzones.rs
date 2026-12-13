@@ -135,15 +135,60 @@ pub(crate) fn timed() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_SUBMIT_TIMES").is_ok_and(|v| !v.is_empty() && v != "0"))
 }
 
+/// Whether the places are clocked: for [`times_line`] (`LARP_SUBMIT_TIMES`)
+/// or for `crate::preptimes`' line (`LARP_PREP_TIMES`).
+fn clocked() -> bool {
+    timed() || crate::preptimes::on()
+}
+
+/// As [`US`], for `crate::preptimes`' line every 30 s ([`prep_stages`]).
+static PREP_US: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
+
 /// The time since this thread's last mark goes to the place it was in; it
 /// is in `next` from now.
 fn mark(next: Option<Place>) {
     let now = std::time::Instant::now();
     let (was, since) = CLOCK.get();
     if let (Some(place), Some(since)) = (was, since) {
-        US[place as usize].fetch_add((now - since).as_micros() as u64, Relaxed);
+        let us = (now - since).as_micros() as u64;
+        if timed() {
+            US[place as usize].fetch_add(us, Relaxed);
+        }
+        if crate::preptimes::on() {
+            PREP_US[place as usize].fetch_add(us, Relaxed);
+        }
     }
     CLOCK.set((next, Some(now)));
+}
+
+/// Whether `place` is a stage of `Host::submit` (or a part of one), not a
+/// place outside it.
+fn of_submission(place: Place) -> bool {
+    !matches!(
+        place,
+        Place::Queue
+            | Place::Join
+            | Place::Most
+            | Place::Land
+            | Place::Release
+            | Place::Present
+            | Place::Signal
+            | Place::Wait
+            | Place::FrameWait
+    )
+}
+
+/// `crate::preptimes`' line: the stages of `Host::submit` since its last,
+/// ms a frame over `frames`, the heaviest first ("Steps 0.21, ..."), every
+/// count taken.
+pub(crate) fn prep_stages(frames: f64) -> String {
+    let mut by: Vec<(f64, Place)> =
+        ALL.iter().map(|&p| (PREP_US[p as usize].swap(0, Relaxed) as f64 / 1e3 / frames, p)).collect();
+    by.retain(|b| of_submission(b.1) && b.0 >= 0.005);
+    by.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let all = by.iter().fold(0.0, |all, b| all + b.0);
+    let text: Vec<String> = by.iter().map(|(ms, p)| format!("{p:?} {ms:.2}")).collect();
+    format!("{all:.2} ms ({})", if text.is_empty() { "none".to_owned() } else { text.join(", ") })
 }
 
 /// Since the last [`times_line`], title submissions sent ahead by their
@@ -294,13 +339,13 @@ fn of(place: Place) -> Zone {
 pub(crate) struct Opened {
     zone: Option<Zone>,
     outer: Option<Zone>,
-    /// With [`timed`]: the place this one interrupted, `Some` either way.
+    /// With [`clocked`]: the place this one interrupted, `Some` either way.
     was: Option<Option<Place>>,
 }
 
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
-    let was = timed().then(|| {
+    let was = clocked().then(|| {
         let was = CLOCK.get().0;
         mark(Some(place));
         was
@@ -315,7 +360,7 @@ pub(crate) fn enter(place: Place) -> Opened {
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
 pub(crate) fn submission() -> Opened {
-    let was = timed().then(|| {
+    let was = clocked().then(|| {
         let was = CLOCK.get().0;
         mark(Some(Place::Lock));
         was
@@ -349,7 +394,7 @@ impl Drop for Opened {
 /// The next stage of a submission (or the next part of a place).
 #[allow(clippy::drop_non_drop)] // zones need drop with feature `tracy`; the drops end them in order
 pub(crate) fn to(place: Place) {
-    if timed() {
+    if clocked() {
         mark(Some(place));
     }
     // Diagnostics: the memory-map calls' phases split at the same stages.

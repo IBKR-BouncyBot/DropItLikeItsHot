@@ -1463,11 +1463,11 @@ fn entries_in(heap: &crate::descriptor::Heap, table: u64) -> u32 {
 /// kept.
 fn piece_constants(list: &HostList, address: u64, size: u32) -> Option<Constants> {
     let Some(from) = crate::pieces::readable_unwritten(address, u64::from(size), crate::pieces::Reader::Constants) else {
-        crate::host::CARD_CONSTANTS[10].fetch_add(1, Ordering::Relaxed);
+        count_constants(&crate::host::CARD_CONSTANTS[10]);
         return None;
     };
     let Some((buffer, offset, _, to)) = list.scratch_view(u64::from(size)) else {
-        crate::host::CARD_CONSTANTS[11].fetch_add(1, Ordering::Relaxed);
+        count_constants(&crate::host::CARD_CONSTANTS[11]);
         return None;
     };
     // SAFETY: `size` bytes of the list's scratch memory, which it holds
@@ -1517,7 +1517,7 @@ fn table_constants(
     {
         if let Some(units) = host.heap_view(address, size) {
             shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
-            crate::host::CONSTANTS_IN_PLACE.fetch_add(1, Ordering::Relaxed);
+            count_constants(&crate::host::CONSTANTS_IN_PLACE);
             #[cfg(feature = "diagnostics")]
             drawstat::add(drawstat::CONSTANTS_OFF_256, u64::from(!address.is_multiple_of(256)));
             return Some(Constants::InHeap(units));
@@ -1547,25 +1547,25 @@ fn table_constants(
         let gpu = shadow.gpu(address);
         let reason = if !gpu.is_multiple_of(256) {
             if address.is_multiple_of(256) {
-                crate::host::CARD_CONSTANTS[7].fetch_add(1, Ordering::Relaxed);
+                count_constants(&crate::host::CARD_CONSTANTS[7]);
             }
             // Inside a piece: its system copy's bytes, read on the CPU with
             // no copy on the card where no program writes the piece
             // ([`piece_constants`]).
             if shadow.pieces_buffer() {
-                crate::host::CARD_CONSTANTS[8].fetch_add(1, Ordering::Relaxed);
+                count_constants(&crate::host::CARD_CONSTANTS[8]);
                 if let Some(at) = piece_constants(list, address, size) {
-                    crate::host::CARD_CONSTANTS[9].fetch_add(1, Ordering::Relaxed);
+                    count_constants(&crate::host::CARD_CONSTANTS[9]);
                     return Some(at);
                 }
             }
-            crate::host::CARD_CONSTANTS[which + 1].fetch_add(1, Ordering::Relaxed);
+            count_constants(&crate::host::CARD_CONSTANTS[which + 1]);
             "not on 256 bytes of the host buffer"
         } else if shadow.room(address) < u64::from(size).next_multiple_of(256) {
-            crate::host::CARD_CONSTANTS[which + 2].fetch_add(1, Ordering::Relaxed);
+            count_constants(&crate::host::CARD_CONSTANTS[which + 2]);
             "no room for the view in the host buffer"
         } else if let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(256)) {
-            crate::host::CARD_CONSTANTS[which].fetch_add(1, Ordering::Relaxed);
+            count_constants(&crate::host::CARD_CONSTANTS[which]);
             return Some(Constants::At(shadow.buffer.clone(), offset));
         } else {
             "not on 256 bytes of the host buffer's own bytes"
@@ -1625,7 +1625,35 @@ static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
-    DRAWN.load(Ordering::Relaxed)
+    DRAWN.load(Ordering::Relaxed) + COUNTED_PER_THREAD.sum(DRAWS)
+}
+
+/// With `LARP_LOCK_TRIMS=1`, draws and dispatches counted per thread, not
+/// on one shared line ([`count_drawn`]).
+static COUNTED_PER_THREAD: crate::cpuports::Sharded<2> = crate::cpuports::Sharded::new();
+const DRAWS: usize = 0;
+const DISPATCHES: usize = 1;
+
+/// One more draw ([`DRAWS`]) or dispatch ([`DISPATCHES`]) run on the host.
+#[inline]
+fn count_drawn(what: usize) {
+    if crate::cpuports::lock_trims() {
+        COUNTED_PER_THREAD.add(what, 1);
+    } else if what == DRAWS {
+        DRAWN.fetch_add(1, Ordering::Relaxed);
+    } else {
+        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// One more of a table or root constant view's kind (`c`, one of the
+/// `crate::host` counters only a debug line shows): counted only where that
+/// line can show it (diagnostics builds, or debug logging).
+#[inline]
+fn count_constants(c: &AtomicU64) {
+    if cfg!(feature = "diagnostics") || tracing::enabled!(tracing::Level::DEBUG) {
+        c.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// The draws traced since the last present (diagnostics builds, with
@@ -1910,7 +1938,7 @@ fn dropped(pipeline: usize) {
 static DISPATCHED: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn dispatched() -> u64 {
-    DISPATCHED.load(Ordering::Relaxed)
+    DISPATCHED.load(Ordering::Relaxed) + COUNTED_PER_THREAD.sum(DISPATCHES)
 }
 
 /// The host address of a root constant buffer view: its buffer's host
@@ -1940,7 +1968,7 @@ fn root_view(list: &HostList, memo: &mut Memo, refreshes: &mut RefreshCache, add
     if shadow.owned() {
         refreshes.refresh(list, &shadow, address, len, ask);
         if let Some(gpu) = list.card_constants(&shadow, address, len) {
-            crate::host::CARD_CONSTANTS[6].fetch_add(1, Ordering::Relaxed);
+            count_constants(&crate::host::CARD_CONSTANTS[6]);
             return Some(gpu);
         }
         crate::regions::refused(crate::regions::Refused::Constants, address as usize, len as usize);
@@ -2552,13 +2580,20 @@ impl State {
     /// and a slot nothing described asks again at its next bind (the
     /// persistent tables are read once the title has made them).
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
+        self.set_table_noted(compute, slot, handle, crate::tablefill::noted(handle));
+    }
+
+    /// [`Self::set_table`] with the fill noted taken already
+    /// (`crate::tablefill::noted`, on the thread that filled it: a list
+    /// written down is translated on another, `crate::list::thin`).
+    pub(crate) fn set_table_noted(&mut self, compute: bool, slot: u32, handle: u64, noted: Option<u64>) {
         let slots = &mut self.table_slots[usize::from(compute)];
         let s = slot as usize;
         if slots.len() <= s {
             slots.resize_with(s + 1, SlotTable::default);
         }
         let at = &mut slots[s];
-        if let Some(layout) = crate::tablefill::noted(handle) {
+        if let Some(layout) = noted {
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
@@ -3371,11 +3406,15 @@ impl State {
             unsafe { l.SetPipelineState(&p.pso) };
             self.host_pipeline = p.pso.as_raw() as usize;
             // (Once per list each: `crate::bindfast`.)
-            if !crate::bindfast::on() || self.noted.first(list.id(), self.host_pipeline, root, &p.name) {
+            // (`LARP_LOCK_TRIMS=1` skips them as `LARP_BIND_FAST=1` does.)
+            let fast = crate::bindfast::on() || crate::cpuports::lock_trims();
+            if !fast || self.noted.first(list.id(), self.host_pipeline, root, &p.name) {
                 list.used_pipeline(&p.name);
                 // The title may release the pipeline before it submits the list.
                 list.keep(&p.pso);
                 list.keep(&p.root);
+            } else if crate::cpuports::lock_trims() {
+                crate::cpuports::LOCK_TRIMS.add(crate::cpuports::LT_NOTES_SKIPPED, 1);
             }
         }
         // `LARP_DYNAMIC_DEPTH_BIAS`: biased shadow pipelines share one host
@@ -3902,8 +3941,19 @@ impl State {
         // frame.
         // shortcut: what the title writes into such buffers between lists
         // of one frame is seen a frame late.
-        static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         let frame = crate::frame::current();
+        if heap_pass_stamp_after() {
+            static CLAIMED: AtomicU64 = AtomicU64::new(0);
+            static COMPLETED: AtomicU64 = AtomicU64::new(0);
+            static WHOLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let Some(pass) = HeapPass::begin(&CLAIMED, &COMPLETED, &WHOLE, frame) else {
+                return Some(gpu);
+            };
+            Self::heap_pass(heap, host, list, frame);
+            pass.finish();
+            return Some(gpu);
+        }
+        static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         if FRAME.swap(frame, Ordering::Relaxed) == frame {
             return Some(gpu);
         }
@@ -4475,7 +4525,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        count_drawn(DISPATCHES);
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -5290,7 +5340,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn(DRAWS);
             true
         } else {
             false
@@ -5503,6 +5553,12 @@ impl State {
                 .get(usize::from(slot))
                 .filter(|s| s.table == table)
                 .map_or(Described::None, |s| s.described);
+            // (Not while the title rewrites that table, with lists written
+            // down: `crate::list::thin`. None otherwise.)
+            let _table = match described {
+                Described::Persistent(i) => crate::list::table_reading(i),
+                _ => None,
+            };
             let at = match described {
                 Described::None => {
                     once!(
@@ -6701,7 +6757,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn(DRAWS);
             self.after_composite(list);
         }
         self.queried(list, ran);
@@ -6955,8 +7011,9 @@ impl State {
             let (from, to, stride) = (from as usize, to as usize, stride as usize);
             let n = rects as usize;
             list.defer_host_read(from as *const u8, n * 3 * stride, move || {
-                // The vertices are read in place, at submission: no change
-                // of mapping under the read (see
+                // The vertices are read in place, at submission (or at the
+                // list's close, `crate::fillclose`): no change of mapping
+                // under the read (see
                 // `crate::watch::title_memory_reading`).
                 let _mapped = crate::watch::title_memory_reading(from, n * 3 * stride);
                 // SAFETY: the scratch memory is the list's.
@@ -7060,7 +7117,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn(DRAWS);
             self.after_composite(list);
         }
         self.queried(list, ran);
@@ -7302,7 +7359,9 @@ impl State {
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
             if let Some(((param, dword), signature)) = &parts {
-                for part in 0..crate::indirect::SPLIT {
+                // (`LARP_INDIRECT_SPLIT=1`: only the parts the title's size needs; Atlas v1.9 C53.)
+                let n = p.stages.first().map_or(crate::indirect::SPLIT, |s| crate::indirect::parts_of(s.shader.hash.as_str()));
+                for part in 0..n {
                     list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
                     list.list.ExecuteIndirect(signature, 1, &bounded, at, None, 0);
@@ -7330,9 +7389,9 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, kind == DISPATCH, Some(if parts.is_some() { None } else { Some((arguments, len)) }));
         if kind == DISPATCH {
-            DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            count_drawn(DISPATCHES);
         } else {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            count_drawn(DRAWS);
         }
         true
     }
@@ -8082,5 +8141,130 @@ mod pr272_tests {
         assert!(cache.hit_or_record(k2, ptr, address, len));
         cache.clear();
         assert!(!cache.hit_or_record(k2, ptr, address, len));
+    }
+}
+
+/// `LARP_HEAP_PASS_STAMP_AFTER=1` (off; larp #5504 with its fix #5664, as upstream larp has them): the
+/// heap pass of [`State::heap_buffers`] marks its frame done only once it has asked for every
+/// refresh. One recorder a frame claims the pass (no other of that frame waits: #5504 alone held
+/// them all on the pass's lock);
+/// passes of two frames run one after the other, and a pass whose frame a newer finished pass
+/// already passed is skipped. Without it the frame is claimed as the pass starts and a pass of an
+/// older frame arriving late runs again. Read once; live (`larp_core::live`): each way keeps its
+/// own last frame, so a flip at most runs one more pass in a frame.
+fn heap_pass_stamp_after() -> bool {
+    larp_core::live::HEAP_PASS_STAMP_AFTER.on_or(heap_pass_stamp_after_env)
+}
+
+fn heap_pass_stamp_after_env() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_HEAP_PASS_STAMP_AFTER").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("LARP_HEAP_PASS_STAMP_AFTER=1: the heap pass marks its frame done after its refreshes are asked");
+        }
+        on
+    })
+}
+
+/// A frame's heap pass under way ([`heap_pass_stamp_after`]). `claimed` and `completed` hold the
+/// newest frame whose pass was claimed and finished, plus 1 (0: none); the lock is held over the
+/// pass, which [`HeapPass::finish`] marks finished.
+struct HeapPass<'a> {
+    completed: &'a AtomicU64,
+    stamp: u64,
+    _whole: std::sync::MutexGuard<'a, ()>,
+}
+
+impl<'a> HeapPass<'a> {
+    /// The pass of `frame` to make, or none if another recorder claimed it (at once, never
+    /// waiting) or a newer frame's pass finished while this one waited for the lock.
+    fn begin(claimed: &AtomicU64, completed: &'a AtomicU64, whole: &'a std::sync::Mutex<()>, frame: u64) -> Option<Self> {
+        let stamp = frame.saturating_add(1);
+        if claimed.load(Ordering::Acquire) >= stamp || claimed.fetch_max(stamp, Ordering::AcqRel) >= stamp {
+            return None;
+        }
+        let guard = whole.lock().unwrap_or_else(|e| e.into_inner());
+        (completed.load(Ordering::Acquire) < stamp).then_some(HeapPass { completed, stamp, _whole: guard })
+    }
+
+    fn finish(self) {
+        self.completed.fetch_max(self.stamp, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod heap_pass_tests {
+    use super::HeapPass;
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Mutex};
+
+    /// Eight recorders of one frame at once: one makes the pass, the others return at once
+    /// without waiting for its lock (larp #5664).
+    #[test]
+    fn one_recorder_a_frame_and_no_sibling_waits() {
+        const THREADS: usize = 8;
+        let (claimed, completed, whole) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(())));
+        let start = Arc::new(Barrier::new(THREADS));
+        let (winners, skipped) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let threads: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let (claimed, completed, whole) = (claimed.clone(), completed.clone(), whole.clone());
+                let (start, winners, skipped) = (start.clone(), winners.clone(), skipped.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    match HeapPass::begin(&claimed, &completed, &whole, 42) {
+                        Some(pass) => {
+                            winners.fetch_add(1, Ordering::Relaxed);
+                            // Held until every sibling returned: one waiting on the lock never would.
+                            while skipped.load(Ordering::Acquire) < THREADS - 1 {
+                                std::thread::yield_now();
+                            }
+                            pass.finish();
+                        }
+                        None => {
+                            skipped.fetch_add(1, Ordering::Release);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(winners.load(Ordering::Relaxed), 1);
+        assert_eq!(completed.load(Ordering::Acquire), 43);
+    }
+
+    /// Passes of two frames run one after the other; a late pass of an older frame is skipped.
+    #[test]
+    fn frames_pass_in_turn_and_a_late_older_one_is_skipped() {
+        let (claimed, completed, whole) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(())));
+        let pass10 = HeapPass::begin(&claimed, &completed, &whole, 10).unwrap();
+        let entered = Arc::new(AtomicBool::new(false));
+        let next = {
+            let (claimed, completed, whole, entered) = (claimed.clone(), completed.clone(), whole.clone(), entered.clone());
+            std::thread::spawn(move || {
+                let pass11 = HeapPass::begin(&claimed, &completed, &whole, 11).unwrap();
+                entered.store(true, Ordering::Release);
+                pass11.finish();
+            })
+        };
+        while claimed.load(Ordering::Acquire) < 12 {
+            std::thread::yield_now();
+        }
+        // Siblings of both frames return at once while frame 10 holds the lock.
+        assert!(HeapPass::begin(&claimed, &completed, &whole, 10).is_none());
+        assert!(HeapPass::begin(&claimed, &completed, &whole, 11).is_none());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(!entered.load(Ordering::Acquire), "frame 11 ran beside frame 10");
+        pass10.finish();
+        next.join().unwrap();
+        assert!(entered.load(Ordering::Acquire));
+        assert_eq!(completed.load(Ordering::Acquire), 12);
+        // Frame 10 claimed late (frame 11 finished meanwhile): skipped, nothing goes back.
+        let (late_claimed, late_completed, late_whole) = (AtomicU64::new(10), AtomicU64::new(12), Mutex::new(()));
+        assert!(HeapPass::begin(&late_claimed, &late_completed, &late_whole, 10).is_none());
+        assert_eq!(late_completed.load(Ordering::Acquire), 12);
     }
 }

@@ -1,0 +1,79 @@
+dilih-stable 1.4 - controls
+===========================
+
+A controller is recommended, but keyboard and mouse work natively: the game reads the keys itself, as on
+a PC.
+
+
+Keyboard & Mouse or Controller
+------------------------------
+At the top of the launcher's Settings > Controls page, "Play with" picks how you play:
+- Keyboard & Mouse: the mouse and keyboard options and the key buttons below. A controller still works
+  when you pick it up.
+- Controller: rumble, "Hold for 1st person" and the DualSense options; the mouse and keyboard stay out of
+  the game.
+A new install starts on Controller when a controller is connected.
+
+Controllers: Xbox pads work as they are. A DualSense, DualSense Edge or DualShock 4 works over USB or
+Bluetooth, without Steam Input or DS4Windows (adaptive triggers, haptics, light bar, rumble). Button
+prompts follow what you used last: keys, Xbox buttons or PlayStation symbols ("Button prompts" fixes them).
+
+
+Default keys
+------------
+Use the game's Default control scheme (in the game: Settings > Controls > Control scheme). For the
+Classic scheme, press "Classic keys" on the Controls page.
+
+  W A S D              move / drive and steer
+  Mouse                look (1:1), point and click in menus, drag the map
+  Left / right click   shoot / aim
+  Space                jump, climb (handbrake in a vehicle)
+  Shift                run (twice: sprint)
+  Ctrl                 crouch
+  F                    melee
+  E                    interact, get in and out of vehicles
+  R                    reload
+  Q                    cover
+  Tab                  weapon wheel
+  Mouse wheel, 1-9     pick a weapon
+  C                    look behind
+  H                    headlights
+  M                    map
+  Arrow keys           the D-pad (phone up)
+  Esc                  pause
+  Aircraft             W / S throttle, A / D yaw, Num8 / Num5 pitch, Num4 / Num6 roll
+
+larp keeps these for itself: F1 or F9 (performance panel), F2 (free the mouse pointer), F7 (first
+person on and off), F10 (larp's menu).
+
+
+Changing keys
+-------------
+- In the launcher: Settings > Controls > "Change keys..." changes the keys one situation at a time (on
+  foot, driving, cycling, flying, the parachute, menus) and saves them at once.
+- In the game: F10 > Controls. It also has the mouse sensitivity, the sensitivity when aiming and the
+  turn speed cap.
+- "Open bindings.ini" opens the file in your text editor. "Reset controls" puts the default keys back
+  (your old file is kept as a backup).
+
+All of these write the same file: bin\bindings.ini in the install folder. One line per control:
+"control = key, key". A line for a controller button gives its keys everything that button does; a line
+for a named action (INPUT_...) gives only that action. "MenuMouse = off" turns the mouse pointer in menus
+and on the map off.
+
+To use a bindings.ini of your own somewhere else: Settings > Game & Folders > Mouse and keys > Change...
+After an update, "Bring over from an older version..." copies your own bindings.ini from the old folder.
+The old controls.ini of 1.3 is no longer read.
+
+
+First person
+------------
+- F7 switches first person on and off, on foot and in vehicles.
+- On a controller, turn on "Hold for 1st person" (Controls page, or F10): holding the camera button for
+  half a second switches first person; short taps still cycle the third-person views.
+- The launcher's First person row (Game & Folders) and F10 set it too.
+
+
+F10 with a controller
+---------------------
+L3 + Start opens F10. Up and down move, left and right change a value, LB and RB turn pages, B closes.

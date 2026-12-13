@@ -454,35 +454,78 @@ impl Regions {
     }
 }
 
+/// The answers a remembered next page gives before it is forgotten with
+/// `LARP_CONSOLE_INSN_EXPIRE=1` (larpcity/larp #4362, s3lverd), so that a
+/// page freed or protected meanwhile does not stay readable for long: the
+/// same allowance as a region's.
+const ANSWER_USES: u32 = 4096;
+
 /// Answers Windows gave a thread about the page after an instruction's: the
-/// instruction's address, and whether that page is readable.
+/// instruction's address, whether that page is readable, and the answers
+/// left (0: the slot is empty).
 #[derive(Debug, Clone, Copy)]
 struct Answers {
-    slots: [Option<(u64, bool)>; 4],
+    slots: [(u64, bool, u32); 4],
     next: usize,
 }
 
 impl Answers {
     const EMPTY: Answers = Answers {
-        slots: [None; 4],
+        slots: [(0, false, 0); 4],
         next: 0,
     };
 
-    fn get(&self, at: u64) -> Option<bool> {
-        self.slots
-            .iter()
-            .flatten()
-            .find(|(a, _)| *a == at)
-            .map(|(_, readable)| *readable)
+    /// A remembered answer for `at`. With `expire` (`LARP_CONSOLE_INSN_EXPIRE=1`)
+    /// each answer is one of its [`ANSWER_USES`], after which the slot is
+    /// forgotten and the caller asks Windows again; without, it lasts until
+    /// its slot is taken (as before).
+    fn get(&mut self, at: u64, expire: bool) -> Option<bool> {
+        let slot = self.slots.iter_mut().find(|(a, _, uses)| *uses > 0 && *a == at)?;
+        if expire {
+            slot.2 -= 1;
+            if slot.2 == 0 {
+                #[cfg(windows)]
+                ANSWERS_EXPIRED.fetch_add(1, Relaxed);
+            }
+        }
+        Some(slot.1)
     }
 
     fn put(&mut self, at: u64, readable: bool) {
         let i = self.next % self.slots.len();
         if let Some(slot) = self.slots.get_mut(i) {
-            *slot = Some((at, readable));
+            *slot = (at, readable, ANSWER_USES);
         }
         self.next = (i + 1) % self.slots.len();
     }
+}
+
+/// `LARP_CONSOLE_INSN_EXPIRE=1` (off by default; larpcity/larp #4362 by
+/// s3lverd, merged upstream): a remembered next-page answer is forgotten
+/// after [`ANSWER_USES`] answers ([`Answers::get`]). Read by
+/// [`read_switches`], not in the handler.
+static ANSWER_EXPIRE: AtomicBool = AtomicBool::new(false);
+/// With it: answers given from the remembered ones, and those forgotten
+/// after their uses (for its minute line).
+#[cfg(windows)]
+static ANSWERS_REMEMBERED: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static ANSWERS_EXPIRED: AtomicU64 = AtomicU64::new(0);
+
+/// `LARP_CONSOLE_INSN_EXPIRE=1`'s line every minute, on a thread of its own.
+#[cfg(windows)]
+fn answers_line_thread() {
+    let _ = std::thread::Builder::new().name("larp-insn-expire-line".into()).spawn(|| {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            tracing::info!(
+                "cpu ports: LARP_CONSOLE_INSN_EXPIRE last 60 s: next-page answers given from the remembered ones {}, \
+                 forgotten after {ANSWER_USES} uses {}",
+                ANSWERS_REMEMBERED.swap(0, Relaxed),
+                ANSWERS_EXPIRED.swap(0, Relaxed),
+            );
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -505,6 +548,15 @@ pub fn read_switches() {
         tracing::info!(
             "LARP_REGION_KEEP=1: remembered writable regions do not expire (no VirtualQuery every {REGION_USES} answers)"
         );
+    }
+    let expire = std::env::var_os("LARP_CONSOLE_INSN_EXPIRE").is_some_and(|v| v == "1");
+    ANSWER_EXPIRE.store(expire, Relaxed);
+    if expire {
+        tracing::info!(
+            "LARP_CONSOLE_INSN_EXPIRE=1: a remembered next-page answer is asked again after {ANSWER_USES} answers"
+        );
+        #[cfg(windows)]
+        answers_line_thread();
     }
 }
 
@@ -809,7 +861,20 @@ fn writable_end(at: u64) -> Option<u64> {
 /// address and thread.
 #[cfg(windows)]
 fn next_page_readable(rip: u64) -> bool {
-    if let Ok(Some(readable)) = ANSWERS.try_with(|a| a.get().get(rip)) {
+    let expire = ANSWER_EXPIRE.load(Relaxed);
+    let remembered = ANSWERS.try_with(|a| {
+        let mut answers = a.get();
+        let readable = answers.get(rip, expire);
+        // (Only an expiring answer changes its slot.)
+        if expire {
+            a.set(answers);
+        }
+        readable
+    });
+    if let Ok(Some(readable)) = remembered {
+        if expire {
+            ANSWERS_REMEMBERED.fetch_add(1, Relaxed);
+        }
         return readable;
     }
     let page = (rip & !(PAGE - 1)).wrapping_add(PAGE);
@@ -1095,6 +1160,30 @@ unsafe fn jump_over(at: u64, len: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LARP_CONSOLE_INSN_EXPIRE=1`: both answers are forgotten after their
+    /// uses (a stale "unreadable" keeps the emulation off a page that became
+    /// readable); off, they last until the slot is taken.
+    #[test]
+    fn an_answer_is_forgotten_after_its_uses_only_with_expire() {
+        for readable in [true, false] {
+            let mut answers = Answers::EMPTY;
+            answers.put(0x1_000, readable);
+            for _ in 0..ANSWER_USES {
+                assert_eq!(answers.get(0x1_000, true), Some(readable));
+            }
+            assert_eq!(answers.get(0x1_000, true), None);
+            answers.put(0x1_000, !readable);
+            assert_eq!(answers.get(0x1_000, true), Some(!readable));
+
+            let mut answers = Answers::EMPTY;
+            answers.put(0x1_000, readable);
+            for _ in 0..(ANSWER_USES * 2 + 10) {
+                assert_eq!(answers.get(0x1_000, false), Some(readable));
+            }
+            assert_eq!(answers.get(0x2_000, false), None);
+        }
+    }
 
     /// `LARP_REGION_KEEP=1`: a region remembered once answers every question
     /// inside it, however many there are; off, it is forgotten after

@@ -18,6 +18,8 @@ const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh", "cs",
     // Luau scripts the package ships for VISE (bin\\vise\\scripts\\; plain text, ours).
     "luau",
+    // The package's default settings file (package\\data\\7952987A\\settings.ini; plain text, ours).
+    "ini",
     // Third-party C/C++ sources: D3D12 Memory Allocator (AMD, MIT) and NVIDIA Image Scaling (MIT).
     "h", "cpp",
 ];
@@ -148,6 +150,11 @@ fn list_files(root: &Path, staged: bool) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Key lists made from play of the game (`larp-gpu` `pipeline::cutscene`,
+/// `pipeline::created`): built into the program from `LARP_ATLAS_DIR` or kept
+/// in the cache folder, never in the repository.
+const GAME_KEY_LISTS: &[&str] = &["cutscene-pipelines.txt", "cinematic-pipelines.txt", "used-pipelines.txt"];
+
 /// All problems with one file. Pure, for testing.
 pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
@@ -163,6 +170,10 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     // The Atlas tables are made from the game's files: built into the program only (LARP_ATLAS_DIR).
     if name.to_ascii_lowercase().starts_with("atlas-") && ext.as_deref() == Some("txt") {
         problems.push("an Atlas table (game-derived)".to_owned());
+    }
+    // The cutscene list and the runs' key lists are made from play of the game: built in / cache only.
+    if GAME_KEY_LISTS.contains(&name.to_ascii_lowercase().as_str()) {
+        problems.push("a pipeline key list made from play (game-derived)".to_owned());
     }
     if content.len() > MAX_FILE_SIZE {
         problems.push(format!(
@@ -261,6 +272,14 @@ mod tests {
         assert!(
             !check("x/atlas-cells.txt", b"c 0 0 - -\n").is_empty(),
             "an Atlas table"
+        );
+        assert!(
+            !check("data/cutscene-pipelines.txt", b"# keys\n").is_empty(),
+            "the cutscene list"
+        );
+        assert!(
+            !check("x/cinematic-pipelines.txt", b"\n").is_empty(),
+            "a capture list"
         );
         assert!(
             !check("a.rs", &vec![b'a'; 600 * 1024]).is_empty(),

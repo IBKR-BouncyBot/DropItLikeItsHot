@@ -231,9 +231,10 @@ impl Host {
 
     /// [`Host::card_mapped_buffer`], with `uav` one shaders may also write
     /// (unordered access). Uses `D3D12_HEAP_TYPE_GPU_UPLOAD` when advertised,
-    /// or opt-in NVAPI CPU-visible VRAM (`nvapi_cvv = on` / `LARP_CVV=1`) on
-    /// discrete NVIDIA cards whose BAR1 exceeds 256 MiB (e.g. RTX 20 Turing
-    /// with expanded BAR1 or Windows 10 / pre-24H2 RTX 30/40/50 with ReBAR).
+    /// or opt-in NVAPI CPU-visible VRAM (`nvapi_cvv = on` / `LARP_CVV=1`, or
+    /// `LARP_CVV_FALLBACK=1` where upload heaps are missing) on discrete
+    /// NVIDIA cards whose BAR1 exceeds 256 MiB (e.g. RTX 20 Turing with
+    /// expanded BAR1 or Windows 10 / pre-24H2 RTX 30/40/50 with ReBAR).
     pub(crate) fn card_mapped_buffer_as(
         &self,
         pool: Pool,
@@ -247,33 +248,76 @@ impl Host {
         }
         static KIND: OnceLock<Option<Kind>> = OnceLock::new();
         let kind = (*KIND.get_or_init(|| {
+            use crate::nvapi::{NoMap, Way};
             // Testing (owner 2026-12-06, ReBAR + CVV A/B): LARP_CARD_MAP=off keeps all of this in the
-            // PC's memory, as a PC without a large BAR; =cvv skips GPU_UPLOAD so NVAPI CVV (with LARP_CVV=1) is used.
+            // PC's memory, as a PC without GPU upload heaps (Windows 11 22H2/23H2, whatever the BIOS says) does:
+            // the simulation of that player case on a PC that has them (docs/SWITCHES.md, "No GPU upload heaps").
+            // =cvv skips GPU_UPLOAD so NVAPI CVV (with LARP_CVV=1) is used. LARP_CVV_FALLBACK=1: CVV where
+            // there are no upload heaps, simulated (=off) or not (`crate::nvapi::pick_way`).
             let pick = std::env::var("LARP_CARD_MAP").unwrap_or_default();
-            if pick.trim() == "off" {
-                tracing::info!(supported = false, "card memory the CPU maps: off (LARP_CARD_MAP=off)");
-                crate::nvapi::note_status("off (LARP_CARD_MAP=off)");
-                return None;
-            }
-            if crate::hostcaps::of(&self.device).upload_heaps && pick.trim() != "cvv" {
-                tracing::info!(supported = true, way = "GPU_UPLOAD", "card memory the CPU maps");
-                crate::nvapi::note_status("D3D12 GPU_UPLOAD already active (CVV not needed)");
-                Some(Kind::GpuUpload)
-            } else if self.is_discrete_nvidia()
-                && let Some(total) = crate::nvapi::cpu_visible_vidmem(&self.device)
-            {
-                if crate::nvapi::has_expanded_bar(total) {
-                    let mib = total >> 20;
-                    tracing::info!(
-                        supported = true,
-                        way = "NVAPI CVV",
-                        cvv_mib = mib,
-                        "card memory the CPU maps"
-                    );
-                    crate::nvapi::note_status(format!("active: NVAPI CVV ({mib} MiB BAR1)"));
-                    Some(Kind::Cvv)
+            let upload_heaps = crate::hostcaps::of(&self.device).upload_heaps;
+            let fallback = crate::nvapi::fallback_asked();
+            let way = crate::nvapi::pick_way(
+                upload_heaps,
+                &pick,
+                crate::nvapi::cvv_asked(),
+                fallback,
+                self.is_discrete_nvidia(),
+                || crate::nvapi::cpu_visible_vidmem(&self.device),
+            );
+            // The no-upload-heap case, real or simulated: what LARP_CVV_FALLBACK decided, said once.
+            let simulated = upload_heaps && matches!(pick.trim(), "off" | "cvv");
+            if fallback && way != Way::GpuUpload {
+                let why = if simulated {
+                    format!("GPU upload heaps simulated missing (LARP_CARD_MAP={})", pick.trim())
                 } else {
-                    let mib = total >> 20;
+                    "no GPU upload heaps (Windows 11 before 24H2, or no Resizable BAR)".to_owned()
+                };
+                match way {
+                    Way::Cvv { mib, .. } => tracing::info!(
+                        "LARP_CVV_FALLBACK=1: {why}; windows outside buffers, the walks' directory, the lists' scratch \
+                         memory, the views' stride tables and buffer objects written in place (LARP_OBJECT_DIRECT) are \
+                         in the card's memory through NVAPI CPU-visible VRAM ({mib} MiB BAR1) instead of the PC's"
+                    ),
+                    Way::None(no) => tracing::info!(
+                        "LARP_CVV_FALLBACK=1: {why}; NVAPI CPU-visible VRAM not used ({}): those buffers stay in the \
+                         PC's memory",
+                        match no {
+                            NoMap::NotNvidia => "not a discrete NVIDIA card".to_owned(),
+                            NoMap::NoAnswer => "NVAPI did not answer".to_owned(),
+                            NoMap::SmallBar(mib) => format!("BAR1 only {mib} MiB, Resizable BAR off"),
+                            NoMap::CardMapOff | NoMap::NotAsked => "not asked".to_owned(),
+                        }
+                    ),
+                    Way::GpuUpload => {}
+                }
+            } else if fallback {
+                tracing::info!("LARP_CVV_FALLBACK=1: not needed, the host has GPU upload heaps");
+            }
+            match way {
+                Way::GpuUpload => {
+                    tracing::info!(supported = true, way = "GPU_UPLOAD", "card memory the CPU maps");
+                    crate::nvapi::note_status("D3D12 GPU_UPLOAD already active (CVV not needed)");
+                    Some(Kind::GpuUpload)
+                }
+                Way::Cvv { mib, fallback } => {
+                    tracing::info!(supported = true, way = "NVAPI CVV", cvv_mib = mib, fallback, "card memory the CPU maps");
+                    crate::nvapi::note_status(if fallback {
+                        format!("active: NVAPI CVV ({mib} MiB BAR1), fallback for missing GPU upload heaps")
+                    } else {
+                        format!("active: NVAPI CVV ({mib} MiB BAR1)")
+                    });
+                    Some(Kind::Cvv)
+                }
+                Way::None(NoMap::CardMapOff) => {
+                    tracing::info!(
+                        supported = false,
+                        "card memory the CPU maps: off (LARP_CARD_MAP=off), as on a PC without GPU upload heaps"
+                    );
+                    crate::nvapi::note_status("off (LARP_CARD_MAP=off)");
+                    None
+                }
+                Way::None(NoMap::SmallBar(mib)) => {
                     tracing::info!(
                         supported = false,
                         cvv_mib = mib,
@@ -282,10 +326,11 @@ impl Host {
                     crate::nvapi::note_status(format!("inactive: BAR1 only {mib} MiB (needs > 256 MiB)"));
                     None
                 }
-            } else {
-                tracing::info!(supported = false, "card memory the CPU maps");
-                crate::nvapi::note_status("off or unavailable");
-                None
+                Way::None(_) => {
+                    tracing::info!(supported = false, "card memory the CPU maps");
+                    crate::nvapi::note_status("off or unavailable");
+                    None
+                }
             }
         }))?;
         let reported_heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };

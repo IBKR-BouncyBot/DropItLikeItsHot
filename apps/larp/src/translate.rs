@@ -613,6 +613,15 @@ fn check(
     if t.list && shader.root_srvs.contains(&emit::SLOT_SHIFTS) {
         t.lines.push(format!("{}  adds raw view shifts (t253)", label()));
     }
+    // `LARP_LIST_DXIL_DIGEST=1` with `--list`: each emitted shader's digest (FNV-1a 64 of its
+    // DXIL) and size, so two runs with different translation switches tell which programs a
+    // switch changes without writing any shader out.
+    if t.list && std::env::var("LARP_LIST_DXIL_DIGEST").is_ok_and(|v| v.trim() == "1") {
+        let digest = shader.dxil.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        t.lines.push(format!("{}  dxil {digest:016x} {} bytes", label(), shader.dxil.len()));
+    }
     // `LARP_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
         && let Ok(dir) = std::env::var("LARP_EMIT_DUMP")

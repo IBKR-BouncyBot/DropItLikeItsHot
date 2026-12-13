@@ -7,7 +7,7 @@
 //! it is the size in bytes of the driver's heap for shaders (512 MiB by
 //! default), and at that default the title under the layer is reported to
 //! crash on that driver (0x887A0005, device removed). It is set to
-//! [`wanted`] (2048 MiB on cards with 12 GB or more, 1024 MiB below, as
+//! [`wanted`] (2048 MiB on cards sold as 12 GB or more, 1024 MiB below, as
 //! larpcity's `nv-profile --mb`), a larger size set on purpose kept
 //! ([`target`]). Until now
 //! each user set it by hand with NVIDIA Profile Inspector (a profile, the
@@ -34,9 +34,8 @@
 //!   it needs those rights. The launcher runs it as the user before every
 //!   Play on an NVIDIA card and, where it says so, asks once and runs it
 //!   again as administrator (one prompt of Windows'; its Advanced page's
-//!   button "Set NVIDIA shader heap (admin)" does the same on demand); the
-//!   Windows package's `configure.cmd` does the same for the scripts that
-//!   start without the launcher. At each start the game takes the same
+//!   button "Set NVIDIA shader heap (admin)" does the same on demand;
+//!   the package's `configure.cmd` did too, until 1.4). At each start the game takes the same
 //!   steps ([`apply`]): with the setting there they read and write nothing.
 //!
 //! `LARP_NVPROFILE` (from GIMZZY's larp fork v3.0.0, GPL-3.0-or-later) gates only the steps at each start ([`apply`]):
@@ -69,9 +68,11 @@ const SETTING: u32 = 0x001A_BC0F;
 const MIB: u32 = 1 << 20;
 
 /// The heap size for a card with `vram` bytes of its own memory: 2048 MiB
-/// from 12 GB up (0 = not known, taken as a small card), else 1024 MiB.
+/// from 11 GiB up, so cards sold as 12 GB get it too (an RTX 5070 or 4070
+/// reports a little under 12 GiB, #335), else 1024 MiB (0 = not known, taken
+/// as a small card).
 fn wanted(vram: u64) -> u32 {
-    if vram >= 12 << 30 { 2048 * MIB } else { 1024 * MIB }
+    if vram >= 11 << 30 { 2048 * MIB } else { 1024 * MIB }
 }
 
 /// The value to leave in the profile: `before` where it is at least
@@ -501,7 +502,7 @@ pub(crate) fn apply() {
 /// needs administrator rights: the ways to write it once.
 const NEEDS_ADMINISTRATOR: &str = "NVIDIA driver profile: the shader heap setting is not set, and writing it needs \
      administrator rights once: in the launcher, Advanced > Set NVIDIA shader heap (admin); without the launcher, \
-     run configure.cmd (one Windows prompt) or `larp nvprofile` as administrator; or set it by hand in this \
+     run `larp nvprofile` as administrator; or set it by hand in this \
      program's profile (NVIDIA Profile Inspector)";
 
 /// `LARP_NVPROFILE=report` at start: the reads of [`write`] only, and one
@@ -579,8 +580,8 @@ mod tests {
 
     #[test]
     fn administrator_warning_names_the_ways() {
-        // The launcher's button (launcher/Launcher.cs), the package's script and the command itself.
-        for way in ["Advanced > Set NVIDIA shader heap (admin)", "configure.cmd", "`larp nvprofile` as administrator"] {
+        // The launcher's button (launcher/Launcher.cs) and the command itself (the package's configure.cmd went in 1.4).
+        for way in ["Advanced > Set NVIDIA shader heap (admin)", "`larp nvprofile` as administrator"] {
             assert!(NEEDS_ADMINISTRATOR.contains(way), "{way}");
         }
         assert!(!NEEDS_ADMINISTRATOR.contains("  "), "a line join left a double space");
@@ -590,7 +591,8 @@ mod tests {
     fn size_by_card_memory() {
         assert_eq!(wanted(0), 1024 * MIB);
         assert_eq!(wanted(8 << 30), 1024 * MIB);
-        assert_eq!(wanted((12 << 30) - 1), 1024 * MIB);
+        assert_eq!(wanted((11 << 30) - 1), 1024 * MIB, "a 10 or 11 GB card");
+        assert_eq!(wanted(12_227 << 20), 2048 * MIB, "a 12 GB card as it reports itself (#335)");
         assert_eq!(wanted(12 << 30), 2048 * MIB);
         assert_eq!(wanted(16 << 30), 2048 * MIB);
     }

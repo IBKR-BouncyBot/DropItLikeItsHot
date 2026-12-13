@@ -254,6 +254,12 @@ pub(crate) fn after_resolve(list: &crate::host::HostList, state: &mut crate::dra
 /// The frame's depth and motion vectors to frame generation, as the FidelityFX dispatch would give
 /// them on this title.
 fn frame_generation(list: &crate::host::HostList, seen: &[Seen], picked: Picked) {
+    // `LARP_CAMERA_PLACES`: the camera's position for the place service, frame generation or not.
+    if crate::place::camera_wanted()
+        && let Some(c) = crate::dlssfg::camera_now()
+    {
+        crate::place::note_camera(&c.matrix);
+    }
     if crate::dlssfg::generated_each() == 0 {
         return;
     }

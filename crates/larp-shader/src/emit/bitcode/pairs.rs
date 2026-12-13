@@ -809,6 +809,7 @@ impl Pairing<'_> {
                 out.push(i);
                 let sfx = match self.m.types[ty.0 as usize] {
                     TypeDef::Int(32) => "i32",
+                    TypeDef::Half => "f16",
                     TypeDef::Float => "f32",
                     TypeDef::Double => "f64",
                     _ => return Err(REDUCTION),

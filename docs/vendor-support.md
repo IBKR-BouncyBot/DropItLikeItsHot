@@ -77,6 +77,7 @@ generation, Reflex and the driver profile are used where the driver and the mode
   | `LARP_MAD64_CARRY_DWORDS` | The `v_mad_u64_u32` carry is compared dword by dword. AMD's compiler got the 64-bit compare wrong in 124 of 324 cases on an RX 7900 XT. Exact everywhere. | DILIH 79c0c93f9 |
   | `LARP_I64_COMPARE_DWORDS` | Every 64-bit integer compare (`v_cmp_*_u64`/`_i64`) is made dword by dword, high first. AMD's compiler orders 64-bit integers as if their dwords were swapped when the operands share a dword (RX 9070, gfx1036, R9700). Exact everywhere. | tomasoft/larp 1c7f13e89 (Tom Stefanou, after Victory-Nvidia-optimized) |
   | `LARP_BVH_FENCES` | A device memory fence before each atomic in the console's BVH builder programs. | Belobug's AMD fork 72e748ea, Darner `builder_fences`, homie amd-test 63a8adf4b |
+  | `LARP_HEAP_FIRST_LANE` | In pixel programs, a uniform descriptor heap index that is not a constant is read from the first lane before the heap clamp. AMD's compiler could turn the per-lane form into a view-heap address out of bounds (0x887A0006 about five minutes in, RX 9070 XT, #345). | larpcity/larp e63f5f1 (#151, #636; weidana678, after iceboerg00/larp-amd 5d7f95f), ported by simo292a in #345 |
   | `LARP_NO_LIVE_QUADS` | Pixel programs whose killed lanes would go on with their quad are translated with them leaving at the kill. The first form removed the device on AMD's Windows driver (0x887A0006, page fault inside no allocation; #286, RX 7800 XT drawing some weapons). Also takes a comma list of 16-digit shader hashes. | larpcity/larp #353, #430 (`release/amd-v1.2.4`), ported in #286 by jacklmfa0 |
 
 - **FSR switches** (any card, off unless set): `LARP_FSR_VERSION=3` (or `3.1`, `4.0.2`, ...) takes
@@ -149,7 +150,7 @@ By tester:
   - Run once more with `LARP_HOST_MAX_WAVE=32`: is it faster or slower than native wave64, and does the
     picture differ?
   - If something looks wrong, turn the AMD switches off one at a time (`LARP_LOOP_EXIT=0`,
-    `LARP_JOIN_EDGES=0`, `LARP_MAD64_CARRY_DWORDS=0`, `LARP_I64_COMPARE_DWORDS=0`, `LARP_BVH_FENCES=0`, `LARP_NO_LIVE_QUADS=0`) and say which one changes
+    `LARP_JOIN_EDGES=0`, `LARP_MAD64_CARRY_DWORDS=0`, `LARP_I64_COMPARE_DWORDS=0`, `LARP_BVH_FENCES=0`, `LARP_HEAP_FIRST_LANE=0`, `LARP_NO_LIVE_QUADS=0`) and say which one changes
     it.
   - On RDNA 4 with dark shadows, try `LARP_FSR_AUTO_EXPOSURE=0` and `LARP_FSR_PRE_EXPOSURE=0.25`.
 - **Intel Arc card:**

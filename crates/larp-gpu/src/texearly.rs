@@ -18,6 +18,11 @@
 //! tries again. With both switches on, this one is taken.
 //!
 //! Off, nothing here runs: [`on`] is read before every use.
+//!
+//! Live (`larp_core::live`): [`on`] decides only whether a texture is given
+//! to be made early ([`give`]); once any was, the takes, drains and drops
+//! that settle what was made early ask [`used`] instead, so turning it off
+//! mid-run leaves no texture made early untaken, unretired or uncounted.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::atomic::Ordering::Relaxed;
@@ -27,19 +32,82 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
 use crate::texevents::Hosted;
 
-/// `LARP_TEX_EARLY=1`, read once.
+/// `LARP_TEX_EARLY=1` (or `=guarded`), read once (or the live file's).
 pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = larp_core::switch::on("LARP_TEX_EARLY");
-        if on {
+    mode() != Mode::Off
+}
+
+/// Whether any texture was given to be made early ([`give`]): what was made
+/// early is settled (taken, drained, retired) while this holds, whatever
+/// [`on`] says now.
+pub(crate) fn used() -> bool {
+    USED.load(Relaxed)
+}
+
+static USED: AtomicBool = AtomicBool::new(false);
+
+/// `LARP_TEX_EARLY=guarded` (or `=2`): [`Mode::Guarded`].
+pub(crate) fn guarded() -> bool {
+    mode() == Mode::Guarded
+}
+
+/// What `LARP_TEX_EARLY` asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Off,
+    /// `=1`: made early whenever there is room among those waiting.
+    On,
+    /// `=guarded` or `=2` (after Nerr 4.0 r5's `make_ahead`, from Dan's
+    /// 1d3ebf0): as `=1`, and only while the card has room for one more
+    /// block of the texture heap (`crate::cardmem::may_grow`); else the
+    /// drain makes it, as with none made early.
+    Guarded,
+}
+
+/// [`Mode`] from `LARP_TEX_EARLY`'s value: `guarded` or `2` (case and
+/// surrounding space ignored), else as an on/off switch.
+fn mode_of(value: Option<&std::ffi::OsStr>) -> Mode {
+    let guarded = value
+        .and_then(|v| v.to_str())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| v == "guarded" || v == "2");
+    if guarded {
+        Mode::Guarded
+    } else if value.is_some() && larp_core::switch::value_on_by_default("LARP_TEX_EARLY", value) {
+        Mode::On
+    } else {
+        Mode::Off
+    }
+}
+
+fn mode() -> Mode {
+    match larp_core::live::TEX_EARLY.get() {
+        None => mode_env(),
+        Some(0) => Mode::Off,
+        Some(2) => Mode::Guarded,
+        Some(_) => Mode::On,
+    }
+}
+
+fn mode_env() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = mode_of(std::env::var_os("LARP_TEX_EARLY").as_deref());
+        if mode != Mode::Off {
             tracing::info!(
                 "mip handles: textures are made ahead of their drain on one thread of their own, at most {EARLY_MOST} \
                  and {} MB waiting (LARP_TEX_EARLY=1)",
                 EARLY_BYTES_MOST >> 20
             );
         }
-        on
+        if mode == Mode::Guarded {
+            tracing::info!(
+                "mip handles: a texture is made early only while the card has room for another {} MB block of the \
+                 texture heap, else by its drain (LARP_TEX_EARLY=guarded)",
+                crate::texheap::BLOCK >> 20
+            );
+        }
+        mode
     })
 }
 
@@ -74,7 +142,13 @@ pub(crate) struct Slot {
 /// wait for their drain once made early; past that, and if there is no
 /// thread, it is left to the drain.
 pub(crate) fn give(hosted: &Arc<Hosted>) {
-    if hosted.made().is_some() || hosted.unmade() || !hosted.early().track.give() {
+    if hosted.made().is_some() || hosted.unmade() {
+        return;
+    }
+    if !USED.load(Relaxed) {
+        USED.store(true, Relaxed);
+    }
+    if !hosted.early().track.give() {
         return;
     }
     static MAKER: OnceLock<Option<Ahead<Arc<Hosted>>>> = OnceLock::new();
@@ -105,6 +179,16 @@ fn make_early(hosted: Arc<Hosted>) {
         add(if full { HELD_BACK } else { HELD_BYTES });
         hosted.early().track.not_given();
         return;
+    }
+    // (`LARP_TEX_EARLY=guarded`: not past the card's memory; the drain makes
+    // it then, as with none made early.)
+    if guarded() {
+        let room = crate::cardmem::may_grow(crate::texheap::BLOCK);
+        crate::cpuports::TEX_GUARD.add(if room { crate::cpuports::TG_PASSED } else { crate::cpuports::TG_NO_ROOM }, 1);
+        if !room {
+            hosted.early().track.dealt_with();
+            return;
+        }
     }
     add(match hosted.make_early() {
         MadeEarly::Made => MADE,
@@ -475,7 +559,20 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ahead, Early, EarlyTrack, Given, MadeEarly, Undrained, make_early_counted};
+    use super::{Ahead, Early, EarlyTrack, Given, MadeEarly, Mode, Undrained, make_early_counted, mode_of};
+
+    /// `=1` stays as it was; `guarded` and `2` add the card's check.
+    #[test]
+    fn guarded_is_its_own_value_and_1_is_unchanged() {
+        let m = |v: &str| mode_of(Some(std::ffi::OsStr::new(v)));
+        assert_eq!(mode_of(None), Mode::Off);
+        assert_eq!(m("0"), Mode::Off);
+        assert_eq!(m("1"), Mode::On);
+        assert_eq!(m("on"), Mode::On);
+        assert_eq!(m("guarded"), Mode::Guarded);
+        assert_eq!(m(" Guarded "), Mode::Guarded);
+        assert_eq!(m("2"), Mode::Guarded);
+    }
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use std::sync::{Arc, Mutex, OnceLock, mpsc};
 

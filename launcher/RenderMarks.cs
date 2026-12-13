@@ -19,7 +19,7 @@ namespace Larp
 
         public static readonly Entry[] All = {
             new Entry { Key = "global_illumination_quality", Label = "Global illumination quality", S = 1, X = 1, Larp = -1, From = 3, Issue = "PR #248", What = "an 8 x 8 grid on cars and glass" },
-            new Entry { Key = "bvh_quality", Label = "Ray-tracing structure quality", S = 0, X = 2, Larp = 0, From = -1 },
+            new Entry { Key = "bvh_quality", Label = "Ray-tracing structure quality", S = 0, X = 2, Larp = -1, From = -1 },
             new Entry { Key = "rt_directional_shadows", Label = "Ray-traced sun shadows", S = 0, X = 0, Larp = -1, From = 1, Issue = "", What = "hair casts no shadow in the sun" },
             new Entry { Key = "rt_local_shadows", Label = "Ray-traced local shadows", S = 0, X = 0, Larp = -1, From = 1, Issue = "#244", What = "black 16 x 16 blocks in lamp shadows" },
             new Entry { Key = "rt_lod_light_shadows", Label = "Ray-traced distant lights", S = 0, X = 0, Larp = -1, From = -1 },
@@ -36,15 +36,35 @@ namespace Larp
         }
 
         // What value `text` of `key` is, as F10 says it before applying it ("Ray-traced local shadows medium: known
-        // issue #244, ..."), without the question; null: unmarked (larp's or a console's default, or not one of these).
+        // issue, ..."; no issue number, owner 1.3.4), without the question; null: unmarked (larp's or a console's
+        // default, or not one of these).
         public static string Why(string key, string text)
         {
             Entry e = Array.Find(All, x => x.Key == key);
             double v = Number(text);
             if (e == null || v < 0 || v == e.S || v == e.X || v == e.Larp) return null;
             if (e.From >= 0 && v >= e.From)
-                return e.Label + " " + text + ": known issue" + (e.Issue.Length > 0 ? " " + e.Issue : "") + ", " + e.What;
+                return e.Label + " " + text + ": known issue, " + e.What;
             return e.Label + " " + text + ": not a console default";
+        }
+
+        // Whether value `text` of `key` is in its known issue's range (the console-default presets never use one).
+        public static bool Known(string key, string text)
+        {
+            Entry e = Array.Find(All, x => x.Key == key);
+            double v = Number(text);
+            return e != null && v >= 0 && e.From >= 0 && v >= e.From;
+        }
+
+        // The console tag beside value `text` of `key` where Series S's and Series X's defaults differ (owner,
+        // 1.3.4; larp-game settings.rs ConsoleDefault::tag): "Series S" or "Series X"; null where both consoles use
+        // one value, or for a value neither uses.
+        public static string Tag(string key, string text)
+        {
+            Entry e = Array.Find(All, x => x.Key == key);
+            double v = Number(text);
+            if (e == null || v < 0 || e.S == e.X) return null;
+            return v == e.S ? "Series S" : v == e.X ? "Series X" : null;
         }
 
         // The question before row `o` takes `value` (null: it asks none): for a key of these, F10's; for a row over

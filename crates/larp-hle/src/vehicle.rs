@@ -1,36 +1,139 @@
-//! The vehicle camera's auto-centre against the 1:1 mouse (`crate::mouselook`), retail
-//! b99f876b only (installed with the look hook, which checks the build; RVAs from the
-//! preferred base `0x140000000`).
+//! Opt-in vehicle camera auto-centre switch, build 1.0.2.1 only (RVAs from
+//! the preferred base `0x140000000`; the image's BLAKE3 hash is checked, and
+//! the bytes of the one call hooked). GIMZZY: `auto` by default, set live in F10.
 //!
-//! The follow camera pulls the view back behind the vehicle, which fights a mouse that turns
-//! the camera directly. Its call to the auto-centre update (`0x1407c5ee1`) is hooked; while the
-//! player is in a vehicle (`vehicle_auto_center` in `controls.ini`, or
-//! `LARP_VEHICLE_AUTO_CENTER`):
-//! - `auto` (the default): the camera stays where the mouse left it until the mouse has been
-//!   still 1.5 s, then the title centres it (GTA V on PC)
-//! - `off`: the camera stays where the mouse left it
-//! - `on`: the title's own auto-centre, as with a pad
+//! `controls.ini` `vehicle_auto_center` (or `LARP_VEHICLE_AUTO_CENTER`):
+//! `1`/`on` stock; `0`/`off` the follow camera's auto-center update is
+//! bypassed while the player is in a vehicle (the camera stays where the
+//! player left it, its springs at rest); `auto` holds it free for 1.5 s
+//! after mouse motion, then lets it centre smoothly.
 //!
-//! Ported (reduced: no keyboard driving, handbrake, cinematic camera or F8) from
-//! gamingwithhomie/larp `vehicle.rs` (cb4b72167 by r32601366, the `auto` mode 449414335 by
-//! greedtv92), from Darner's `mousehook.rs` (TrustNo1, GPL-3.0): the in-vehicle read of the
-//! title's entity state and the auto-centre hold.
+//! Ported (reduced: no keyboard driving, no F8 hotkey) from
+//! gamingwithhomie/larp (`crates/larp-hle/src/vehicle.rs`, GPL-3.0-or-later,
+//! main at 459db13), itself from Darner (`darner-hle/src/mousehook.rs`,
+//! GPL-3.0, TrustNo1): the seat read from the title's entity / component
+//! state, and the auto-center bypass.
 
 use std::cell::RefCell;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use larp_loader::callhook::{self, Regs};
 
+/// How the vehicle camera auto-centres.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AutoCenterMode {
+    /// Stock title behavior.
+    #[default]
+    On = 0,
+    /// Hold the camera free for 1.5 s after mouse motion, then centre smoothly.
+    Auto = 1,
+    /// Never auto-centre while in a vehicle.
+    Off = 2,
+}
+
+impl AutoCenterMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Auto => "auto",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Auto,
+            2 => Self::Off,
+            _ => Self::On,
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "auto" | "delay" | "pc" => Some(Self::Auto),
+            "0" | "off" | "false" | "no" => Some(Self::Off),
+            "1" | "on" | "true" | "yes" => Some(Self::On),
+            _ => None,
+        }
+    }
+}
+
+/// `vehicle_auto_center` from `controls.ini` (`LARP_CONTROLS_INI`, else the
+/// folder above `larp.exe`'s, else `larp.exe`'s own), else
+/// `LARP_VEHICLE_AUTO_CENTER`; `auto` (GIMZZY) when neither is set; F10 changes it live.
+fn configured_mode() -> AutoCenterMode {
+    let mut from_ini = None;
+    if let Ok(exe) = std::env::current_exe() {
+        let candidates = [
+            std::env::var_os("LARP_CONTROLS_INI").map(std::path::PathBuf::from),
+            exe.parent().and_then(|p| p.parent()).map(|r| r.join("controls.ini")),
+            exe.parent().map(|p| p.join("controls.ini")),
+        ];
+        for path in candidates.into_iter().flatten() {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                // larp-dilih 1.3's sectioned controls.ini is not read (`gameinput::mouse`).
+                if !crate::modules::gameinput::old_dilih_controls(&text) {
+                    from_ini = ini_mode(&text);
+                }
+                break;
+            }
+        }
+    }
+    from_ini
+        .or_else(|| {
+            std::env::var("LARP_VEHICLE_AUTO_CENTER").ok().and_then(|v| AutoCenterMode::parse(&v))
+        })
+        .unwrap_or(AutoCenterMode::Auto)
+}
+
+fn ini_mode(text: &str) -> Option<AutoCenterMode> {
+    text.lines()
+        .filter_map(|line| line.split([';', '#']).next().unwrap_or("").split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("vehicle_auto_center"))
+        .and_then(|(_, v)| AutoCenterMode::parse(v))
+}
+
+/// The first 16 hex digits of build 1.0.2.1's BLAKE3 hash.
+const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
+
+const UI_FRONTEND_ACTIVE: usize = 0x0984_8c01;
+const USER_PAUSE: usize = 0x0abb_e2e0;
+const MENU_PAUSE: usize = 0x0abb_e2e1;
+const SYS_PAUSE: usize = 0x0744_6278;
 const LOCAL_PLAYER: usize = 0x0ab5_6e38;
-/// The follow camera's call to its auto-centre update (`0x1407c5ee1: call 0x140b69900`).
+
+/// The follow camera's call to its auto-center update
+/// (`0x1407c5ee1: call 0x140b69900`).
 const AUTO_CENTER_CALL_SITE: usize = 0x007c_5ee1;
 const AUTO_CENTER_UPDATE: usize = 0x00b6_9900;
-/// `auto`: the camera is held this long after the mouse last moved.
-const AUTO_CENTER_IDLE_US: u64 = 1_500_000;
+/// `camInterface` camera director globals (`0x145715680`, `0x144e747b0`, `0x1450ea1c0`):
+/// - `CAM_GAMEPLAY_DIRECTOR` (`0x099f_ece8`): `camGameplayDirector` (`0x3e9ed27f`)
+/// - `CAM_CINEMATIC_DIRECTOR` (`0x098c_1470`): `camCinematicDirector` (`0xd9b9a56e`)
+/// - `CAM_CINEMATIC_ALT_DIRECTOR` (`0x098c_1478`): secondary cinematic director (`0xfe7349f3`)
+/// - `CAM_DOMINANT_DIRECTOR` (`0x098c_14e8`): `camInterface::ms_DominantRenderedDirector`
+const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
+const CAM_CINEMATIC_DIRECTOR: usize = 0x098c_1470;
+const CAM_CINEMATIC_ALT_DIRECTOR: usize = 0x098c_1478;
+const CAM_DOMINANT_DIRECTOR: usize = 0x098c_14e8;
+/// `camBaseDirector::m_RenderState` (`0=rendering, 1=in, 2=out, 3=not rendering`; `0x1401a1f1c`, `0x1420096c3`).
+const CAM_DIR_RENDER_STATE_OFF: u64 = 0x258;
+const CAM_DIR_PAUSED_OFF: u64 = 0x25e;
+/// In `auto` mode, hold the vehicle camera free for 1.5 s after mouse motion,
+/// then let the title smoothly auto-center behind the vehicle (GTA V PC feel).
+const AUTO_CENTER_IDLE_DELAY_US: u64 = 1_500_000;
 
 const ENTITY_TYPE_VEHICLE: u8 = 2;
 const ENTITY_TYPE_PED: u8 = 3;
 const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
+/// The vehicle's model info (`[veh + 0x20]`): `(u8 [+0x99] & 7) == 5` is a
+/// vehicle's; `u32 [+0x1dc]` its type (1 plane, 5 helicopter, 6 blimp).
+const MODEL_TYPE_MASK: u8 = 0x07;
+const MODEL_TYPE_VEHICLE: u8 = 5;
+const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
+const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
 /// The peds' component table: stride (u32), map (*u16), pools.
 const PED_COMP_STRIDE: usize = 0x0abb_eecc;
 const PED_COMP_MAP: usize = 0x0abb_eed8;
@@ -38,67 +141,100 @@ const PED_COMP_POOLS: usize = 0x0abb_eee8;
 const PED_COMP_VEH_ALT: usize = 0x46;
 const PED_COMP_VEHICLE: usize = 0x47;
 const PED_IN_VEHICLE_BIT: u32 = 0x20;
+/// The ped pool, and the entity pools' ped entry.
+const PED_POOL: usize = 0x0abb_6918;
+const ENTITY_POOL_PED: usize = 0x0abb_e7d8;
+/// The per-entity-type component registry; `+0x77` the seat component's slot.
+const GLOBAL_COMP_REGISTRY: usize = 0x0abb_f3b0;
+const GLOBAL_COMP_REG_STRIDE: usize = 0x238;
+const VEH_SEAT_COMP_SLOT_OFF: usize = 0x77;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AutoCenter {
-    On = 0,
-    Auto = 1,
-    Off = 2,
-}
-
-impl AutoCenter {
-    /// `on` / `1`, `off` / `0`, anything else `auto`.
-    fn parse(value: Option<&str>) -> Self {
-        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-            Some("on" | "1" | "true") => Self::On,
-            Some("off" | "0" | "false") => Self::Off,
-            _ => Self::Auto,
-        }
-    }
-
-    /// Whether the title's auto-centre is held back now, the mouse last moved at `last_move`
-    /// (µs; 0 never).
-    fn holds(self, last_move: u64, now: u64) -> bool {
-        match self {
-            Self::On => false,
-            Self::Off => true,
-            Self::Auto => last_move != 0 && now.saturating_sub(last_move) < AUTO_CENTER_IDLE_US,
-        }
-    }
-}
-
+/// The image, once it is known to be build 1.0.2.1 and a feature is on (0: off).
 static BASE: AtomicUsize = AtomicUsize::new(0);
-/// The image, for [`seat_kind`] (the keymap's contexts), whether or not the
-/// auto-centre is hooked.
-static PLAY_BASE: AtomicUsize = AtomicUsize::new(0);
-static AFTER: AtomicUsize = AtomicUsize::new(0);
-static MODE: AtomicU8 = AtomicU8::new(AutoCenter::On as u8);
-static HOOKED: AtomicBool = AtomicBool::new(false);
-static LAST_MOVE_US: AtomicU64 = AtomicU64::new(0);
-
-thread_local! {
-    /// Auto-centre updates under way on this thread, held: `(real_ret, auto_center, heading, pitch)`.
-    static CALLS: RefCell<Vec<(u64, u64, f32, f32)>> = const { RefCell::new(Vec::new()) };
-}
+static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
+static AC_HOOKED: AtomicBool = AtomicBool::new(false);
+static AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::On as u8);
+static LAST_MOUSE_MOVE_US: AtomicU64 = AtomicU64::new(0);
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn now_us() -> u64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
+    START.elapsed().as_micros() as u64 + 1
 }
 
-fn mode() -> AutoCenter {
-    match MODE.load(Ordering::Relaxed) {
-        1 => AutoCenter::Auto,
-        2 => AutoCenter::Off,
-        _ => AutoCenter::On,
-    }
-}
-
-/// The mouse turned the look (`crate::mouselook`), for `auto`.
+/// Records live mouse motion for `vehicle_auto_center = auto` (1.5 s hold).
 pub fn note_mouse_motion() {
-    if HOOKED.load(Ordering::Relaxed) {
-        LAST_MOVE_US.store(now_us(), Ordering::Relaxed);
+    if AC_HOOKED.load(Ordering::Relaxed)
+        && AUTO_CENTER_MODE.load(Ordering::Relaxed) == AutoCenterMode::Auto as u8
+    {
+        LAST_MOUSE_MOVE_US.store(now_us(), Ordering::Relaxed);
     }
+}
+
+/// Whether the vehicle camera auto-center call hook is installed (`F8` cycling available).
+pub fn auto_center_hook_active() -> bool {
+    AC_HOOKED.load(Ordering::Relaxed)
+}
+
+fn should_bypass_auto_center_at(mode: AutoCenterMode, last_move_us: u64, now: u64) -> bool {
+    match mode {
+        AutoCenterMode::Off => true,
+        AutoCenterMode::On => false,
+        AutoCenterMode::Auto => {
+            last_move_us != 0 && now.saturating_sub(last_move_us) < AUTO_CENTER_IDLE_DELAY_US
+        }
+    }
+}
+
+fn should_bypass_auto_center() -> bool {
+    let mode = AutoCenterMode::from_u8(AUTO_CENTER_MODE.load(Ordering::Relaxed));
+    should_bypass_auto_center_at(mode, LAST_MOUSE_MOVE_US.load(Ordering::Relaxed), now_us())
+}
+
+/// Updates the live vehicle camera auto-center mode (used by `F10 -> Controls`).
+pub fn set_auto_center_mode(mode: AutoCenterMode) {
+    AUTO_CENTER_MODE.store(mode as u8, Ordering::Release);
+}
+
+/// Cycles vehicle camera auto-center mode live (`F8`: `auto -> off -> on -> auto`).
+pub fn cycle_auto_center() -> AutoCenterMode {
+    let mut cur = AUTO_CENTER_MODE.load(Ordering::Acquire);
+    let next = loop {
+        let next_mode = match AutoCenterMode::from_u8(cur) {
+            AutoCenterMode::Auto => AutoCenterMode::Off,
+            AutoCenterMode::Off => AutoCenterMode::On,
+            AutoCenterMode::On => AutoCenterMode::Auto,
+        };
+        match AUTO_CENTER_MODE.compare_exchange_weak(
+            cur,
+            next_mode as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => break next_mode,
+            Err(observed) => cur = observed,
+        }
+    };
+    tracing::info!(
+        mode = next.as_str(),
+        "vehicle controls: camera auto-center cycled (F8)"
+    );
+    next
+}
+
+thread_local! {
+    /// Auto-center updates under way on this thread, bypassed:
+    /// `(real_ret, auto_center, heading, pitch)`.
+    static AC_CALLS: RefCell<Vec<(u64, u64, f32, f32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where the local player sits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Seat {
+    #[default]
+    None,
+    Driver,
+    AircraftPilot,
+    Passenger,
 }
 
 fn ptr_ok(at: u64) -> bool {
@@ -109,80 +245,107 @@ fn ptr_ok_u16(at: u64) -> bool {
     at >= 0x1_0000 && (at >> 47) == 0 && (at & 1) == 0
 }
 
-/// Hooks the auto-centre call unless `vehicle_auto_center = on`.
+/// Turns on what `controls.ini` / the environment ask for, if the image is
+/// build 1.0.2.1 (`blake3_hex`).
 ///
 /// # Safety
-/// `base` is the mapped title image of `crate::mouselook::BUILD`, and no title thread runs.
-pub unsafe fn install(base: usize) {
-    PLAY_BASE.store(base, Ordering::Release);
-    let mode = AutoCenter::parse(crate::modules::gameinput::setting("vehicle_auto_center", "LARP_VEHICLE_AUTO_CENTER").as_deref());
-    if mode == AutoCenter::On {
-        tracing::info!("vehicle camera: the title's auto-centre (vehicle_auto_center = on)");
+/// `base` is the mapped title image and no title thread runs yet.
+pub unsafe fn install(blake3_hex: &str, base: usize) {
+    let ac_mode = configured_mode();
+    if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
+        tracing::warn!(
+            "vehicle controls: not for this build, the auto-center switch stays off"
+        );
         return;
     }
-    let stub = match callhook::after_stub(returned) {
+    // The seat ([`seat`]) is read for the mouse and keyboard's vehicle keys
+    // whatever the camera's mode.
+    BASE.store(base, Ordering::Release);
+    if ac_mode == AutoCenterMode::On {
+        return;
+    }
+    AUTO_CENTER_MODE.store(ac_mode as u8, Ordering::Release);
+    // SAFETY: the caller's promise.
+    unsafe { install_auto_center(base, ac_mode) };
+}
+
+/// # Safety
+/// As [`install`].
+unsafe fn install_auto_center(base: usize, mode: AutoCenterMode) {
+    let stub = match callhook::after_stub(ac_returned) {
         Ok(stub) => stub,
         Err(e) => {
-            tracing::warn!("vehicle camera: the title's auto-centre stays, its return stub was not made: {e}");
+            tracing::warn!(error = %e, "vehicle controls: auto-center not hooked (after_stub failed)");
             return;
         }
     };
-    AFTER.store(stub, Ordering::Relaxed);
-    BASE.store(base, Ordering::Release);
-    MODE.store(mode as u8, Ordering::Relaxed);
-    // SAFETY: the caller's promise; `redirect_call` checks the 5 bytes are that call.
-    match unsafe { callhook::redirect_call(base + AUTO_CENTER_CALL_SITE, base + AUTO_CENTER_UPDATE, entered) } {
+    AC_AFTER.store(stub, Ordering::Relaxed);
+    // SAFETY: the caller's promise; `redirect_call` checks the 5 bytes are
+    // that call before it writes anything.
+    match unsafe {
+        callhook::redirect_call(
+            base + AUTO_CENTER_CALL_SITE,
+            base + AUTO_CENTER_UPDATE,
+            ac_entered,
+        )
+    } {
         Ok(()) => {
-            HOOKED.store(true, Ordering::Release);
-            tracing::info!(?mode, "vehicle camera: auto-centre held while the mouse turns it");
+            AC_HOOKED.store(true, Ordering::Release);
+            tracing::info!(
+                mode = mode.as_str(),
+                "vehicle controls: camera auto-center hook installed "
+            );
         }
         Err(e) => {
-            BASE.store(0, Ordering::Release);
-            tracing::warn!("vehicle camera: the title's auto-centre stays, its call is not the code expected: {e}");
+            tracing::warn!(error = %e, "vehicle controls: auto-center call not hooked, the title's auto-center stays")
         }
     }
 }
 
-/// Before the auto-centre update (`rcx` the auto-centre, `dl` a flag): when it is to be held,
-/// the heading and pitch it follows now are kept and its return taken.
-unsafe extern "C" fn entered(regs: *mut Regs) {
-    // SAFETY: `callhook`'s saved registers and return slot.
+/// Before the auto-center update `(rcx = auto_center, dl = flag)`: when it is
+/// to be bypassed, the heading / pitch it follows now are kept and its
+/// return taken, so [`ac_returned`] can put them back.
+unsafe extern "C" fn ac_entered(regs: *mut Regs) {
+    // SAFETY: `callhook`'s saved volatile registers and stack return slot.
     let regs = unsafe { &mut *regs };
-    let Ok(Some((h, p))) = std::panic::catch_unwind(|| held_state(regs.rcx, regs.rdx)) else {
+    let Ok(Some((h, p))) = std::panic::catch_unwind(|| auto_center_state(regs.rcx, regs.rdx))
+    else {
         return;
     };
-    CALLS.with(|c| c.borrow_mut().push((regs.ret, regs.rcx, h, p)));
-    regs.ret = AFTER.load(Ordering::Relaxed) as u64;
+    AC_CALLS.with(|c| c.borrow_mut().push((regs.ret, regs.rcx, h, p)));
+    regs.ret = AC_AFTER.load(Ordering::Relaxed) as u64;
 }
 
-unsafe extern "C" fn returned(_rax: u64, slot: *mut u64) {
-    let Some((ret, ac, h, p)) = CALLS.with(|c| c.borrow_mut().pop()) else {
+unsafe extern "C" fn ac_returned(_rax: u64, slot: *mut u64) {
+    let Some((ret, ac, h, p)) = AC_CALLS.with(|c| c.borrow_mut().pop()) else {
         std::process::abort();
     };
-    // SAFETY: the stub's return-address slot.
+    // SAFETY: the after stub's return-address slot on the stack.
     unsafe { *slot = ret };
     let _ = std::panic::catch_unwind(|| {
-        // SAFETY: `ac` was checked in `held_state` for this call.
+        // SAFETY: `ac` was checked in `auto_center_state` for this call.
         unsafe { hold(ac, h, p) };
     });
 }
 
-/// The heading and pitch the auto-centre at `ac` follows, when its update is to be held
-/// (flag 0, the player in a vehicle, the mode says so).
-fn held_state(ac: u64, flag: u64) -> Option<(f32, f32)> {
-    if !mode().holds(LAST_MOVE_US.load(Ordering::Relaxed), now_us()) || flag & 0xff != 0 || !ptr_ok(ac) || !in_vehicle()
-    {
+/// The heading / pitch the auto-center at `ac` follows, when its update is
+/// to be bypassed (flag 0, the player in a vehicle).
+fn auto_center_state(ac: u64, flag: u64) -> Option<(f32, f32)> {
+    if !should_bypass_auto_center() || (flag & 0xff) != 0 || !ptr_ok(ac) || seat() == Seat::None {
         return None;
     }
-    // SAFETY: `ac + 0xd8` / `ac + 0xe0` point at the current heading and pitch (the
-    // auto-centre's layout in this build), each checked.
+    // SAFETY: `ac + 0xd8` / `ac + 0xe0` hold pointers to the current heading
+    // and pitch (the auto-center's layout in 1.0.2.1), each checked.
     let (h, p) = unsafe {
         let h_ptr = ((ac + 0xd8) as *const u64).read_unaligned();
         let p_ptr = ((ac + 0xe0) as *const u64).read_unaligned();
         if !ptr_ok(h_ptr) || !ptr_ok(p_ptr) {
             return None;
         }
-        ((h_ptr as *const f32).read_unaligned(), (p_ptr as *const f32).read_unaligned())
+        (
+            (h_ptr as *const f32).read_unaligned(),
+            (p_ptr as *const f32).read_unaligned(),
+        )
     };
     (h.is_finite() && p.is_finite()).then_some((h, p))
 }
@@ -201,10 +364,10 @@ unsafe fn reset_spring(spring: *mut u8, val: f32) {
     }
 }
 
-/// The auto-centre's outputs held at `(h, p)`, its springs at rest.
+/// The auto-center's outputs held at `(h, p)`, its springs at rest.
 ///
 /// # Safety
-/// `ac` is the live auto-centre whose update just returned.
+/// `ac` is the live auto-center whose update just returned.
 unsafe fn hold(ac: u64, h: f32, p: f32) {
     let out = [h, p, 0.0f32, 0.0f32];
     // SAFETY: the caller's; the output pointer is checked before use.
@@ -223,125 +386,163 @@ unsafe fn hold(ac: u64, h: f32, p: f32) {
     }
 }
 
-/// The local player sits in a vehicle (in play: no menu, pause or map).
-fn in_vehicle() -> bool {
-    let base = BASE.load(Ordering::Acquire);
-    base != 0 && crate::mouselook::menu_or_paused().is_none() && vehicle_of_player(base).is_some()
-}
-
-/// What the local player sits in, for the keymap's contexts (`gameinput::binds`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seat {
-    /// A car, a motorbike, a boat or any other vehicle.
-    Vehicle,
-    /// A plane, a helicopter or a blimp.
-    Aircraft,
-    Bicycle,
-}
-
-/// What the local player sits in: `None` on foot, out of play or before the look hook is placed.
-pub fn seat_kind() -> Option<Seat> {
-    let base = PLAY_BASE.load(Ordering::Acquire);
-    if base == 0 || crate::mouselook::menu_or_paused().is_some() {
-        return None;
+/// The title is in play: no front end, pause or map, and a local player.
+fn in_play(base: usize) -> bool {
+    if crate::mouselook::map_active() {
+        return false;
     }
-    vehicle_of_player(base).map(|veh| seat_of(vehicle_type(veh)))
-}
-
-/// The vehicle the local player is in, if any.
-fn vehicle_of_player(base: usize) -> Option<u64> {
-    let (main, alt) = vehicles_of_player(base);
-    main.or(alt)
+    // SAFETY: `.data` globals of the 1.0.2.1 image.
+    unsafe {
+        *((base + UI_FRONTEND_ACTIVE) as *const u8) == 0
+            && *((base + USER_PAUSE) as *const u8) == 0
+            && *((base + MENU_PAUSE) as *const u8) == 0
+            && *((base + SYS_PAUSE) as *const u8) == 0
+            && ((base + LOCAL_PLAYER) as *const u64).read_unaligned() != 0
+    }
 }
 
 /// The local player's two vehicle states, menus or not (`crate::firstperson` watches both, as
 /// which one changes first when getting in or out is not known; Skodar's): whether the vehicle
 /// component and the other component each say the player is in a vehicle. Both false before
-/// the look hook is placed.
-pub(crate) fn seat() -> (bool, bool) {
-    match PLAY_BASE.load(Ordering::Acquire) {
-        0 => (false, false),
-        base => {
-            let (main, alt) = vehicles_of_player(base);
-            (main.is_some(), alt.is_some())
-        }
+/// [`install`]. larp-dilih's (its first-person camera is not keyboard and mouse), read with
+/// larp-frontier's component lookup.
+pub(crate) fn seat_states() -> (bool, bool) {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return (false, false);
     }
-}
-
-/// The vehicle of the local player by the vehicle component, and by the other component.
-fn vehicles_of_player(base: usize) -> (Option<u64>, Option<u64>) {
     // SAFETY: the image's local player, then its entity state, each pointer checked.
     unsafe {
         let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
         if !ptr_ok(player) || ((player + 0x30) as *const u8).read() != ENTITY_TYPE_PED {
-            return (None, None);
+            return (false, false);
         }
         let handle = ((player + 0x9c) as *const u32).read_unaligned();
         let is_vehicle = |veh: u64| ptr_ok(veh) && ((veh + 0x30) as *const u8).read() == ENTITY_TYPE_VEHICLE;
-        let main = ped_comp(base, handle, PED_COMP_VEHICLE).and_then(|comp| {
+        let main = ped_comp(base, handle, PED_COMP_VEHICLE).is_some_and(|comp| {
             let veh = ((comp + 0x898) as *const u64).read_unaligned();
-            (((comp + 0x10) as *const u32).read_unaligned() & PED_IN_VEHICLE_BIT != 0 && is_vehicle(veh)).then_some(veh)
+            ((comp + 0x10) as *const u32).read_unaligned() & PED_IN_VEHICLE_BIT != 0 && is_vehicle(veh)
         });
-        let alt = ped_comp(base, handle, PED_COMP_VEH_ALT).and_then(|comp| {
+        let alt = ped_comp(base, handle, PED_COMP_VEH_ALT).is_some_and(|comp| {
             let veh = ((comp + 0xda0) as *const u64).read_unaligned();
-            (((comp + 0xdb2) as *const u8).read() & 1 != 0 && is_vehicle(veh)).then_some(veh)
+            ((comp + 0xdb2) as *const u8).read() & 1 != 0 && is_vehicle(veh)
         });
         (main, alt)
     }
 }
 
-/// A vehicle's model info (`[veh + 0x20]`): `(u8 [+0x99] & 7) == 5` is a
-/// vehicle's; `u32 [+0x1dc]` its type, 1 plane, 5 helicopter, 6 blimp
-/// (larp-frontier's `vehicle.rs` `is_aircraft`, GPL-3.0-or-later, from
-/// gamingwithhomie/larp and Darner), 8 a bicycle (the type list of Darner's
-/// mousehook by Elijah Rosen, 2f0b541b5 in SandBar-developer/VIctory-SandBar,
-/// GPL-3.0: 0 car, 1 plane, 2 quad, 5 heli, 6 blimp, 7 bike, 8 bicycle, 9-11 boat,
-/// 12-13 train).
-const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
-const VEH_TYPE_BICYCLE: u32 = 8;
-
-/// The vehicle `veh`'s type, where its model info reads.
-fn vehicle_type(veh: u64) -> Option<u32> {
-    // SAFETY: the vehicle's model info, pointer-checked.
-    unsafe {
-        let info = ((veh + 0x20) as *const u64).read_unaligned();
-        if !ptr_ok(info) || ((info + 0x99) as *const u8).read() & 7 != 5 {
-            return None;
+/// Where the local player sits: none on foot, out of play, or when neither
+/// feature is on.
+pub fn seat() -> Seat {
+    static LAST: AtomicU8 = AtomicU8::new(0);
+    let base = BASE.load(Ordering::Acquire);
+    let seat = if base == 0 || !in_play(base) {
+        Seat::None
+    } else {
+        // SAFETY: the 1.0.2.1 image's local player, then its entity state,
+        // each pointer checked before it is read through.
+        unsafe {
+            let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+            if !ptr_ok(player) {
+                Seat::None
+            } else {
+                let handle = ((player + 0x9c) as *const u32).read_unaligned();
+                match vehicle_ped_is_in(base, player, handle) {
+                    None => Seat::None,
+                    Some(veh) if is_driver_of(base, veh, player) => {
+                        if is_aircraft(veh) {
+                            Seat::AircraftPilot
+                        } else {
+                            Seat::Driver
+                        }
+                    }
+                    Some(_) => Seat::Passenger,
+                }
+            }
         }
-        Some(((info + 0x1dc) as *const u32).read_unaligned())
+    };
+    let code = seat as u8;
+    if LAST.swap(code, Ordering::Relaxed) != code {
+        tracing::debug!(?seat, "vehicle controls: seat changed");
+    }
+    seat
+}
+
+unsafe fn director_rendering(dir: u64, dominant: u64) -> bool {
+    if !ptr_ok(dir) {
+        return false;
+    }
+    if dir == dominant {
+        return true;
+    }
+    // SAFETY: `dir` is a pointer-checked `camBaseDirector*` from `.data`; `+0x258` is
+    // `m_RenderState` (`< 3` = rendering / blending) and `+0x25e` is `m_Paused` (`0x1420096c3`).
+    unsafe {
+        let render_state = ((dir + CAM_DIR_RENDER_STATE_OFF) as *const u32).read_unaligned();
+        let paused = ((dir + CAM_DIR_PAUSED_OFF) as *const u8).read();
+        paused == 0 && render_state < 3
     }
 }
 
-/// The seat for a vehicle of type `kind` (unread: a vehicle).
-fn seat_of(kind: Option<u32>) -> Seat {
-    match kind {
-        Some(k) if k <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> k) & 1 != 0 => Seat::Aircraft,
-        Some(VEH_TYPE_BICYCLE) => Seat::Bicycle,
-        _ => Seat::Vehicle,
+unsafe fn cinematic_camera_active_in(base: usize) -> (bool, &'static str) {
+    // SAFETY: caller guarantees `base` points to the validated v1.0.2.1 image
+    // (or a test arena covering all director pointer slots).
+    unsafe {
+        let dominant = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
+        let gameplay = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
+        let cin_a = ((base + CAM_CINEMATIC_DIRECTOR) as *const u64).read_unaligned();
+        let cin_b = ((base + CAM_CINEMATIC_ALT_DIRECTOR) as *const u64).read_unaligned();
+        if director_rendering(cin_a, dominant) {
+            (true, "cinematic_1470")
+        } else if director_rendering(cin_b, dominant) {
+            (true, "cinematic_1478")
+        } else if ptr_ok(dominant) && ptr_ok(gameplay) && dominant != gameplay {
+            (true, "non_gameplay")
+        } else {
+            (false, "gameplay")
+        }
     }
+}
+
+/// Returns `true` when GTA VI's Cinematic Camera (or another non-gameplay camera
+/// director) is rendering (`0x144e747b0`, `0x1420096c3`, `0x14123ede3`).
+pub fn is_cinematic_camera_active() -> bool {
+    static LAST: AtomicBool = AtomicBool::new(false);
+    let base = BASE.load(Ordering::Acquire);
+    let (active, director) = if base == 0 || !in_play(base) {
+        (false, "inactive")
+    } else {
+        // SAFETY: `BASE` is set only for build 1.0.2.1; all director globals lie in `.data`.
+        unsafe { cinematic_camera_active_in(base) }
+    };
+    if LAST.swap(active, Ordering::Relaxed) != active {
+        tracing::debug!(cinematic = active, director, "vehicle controls: cinematic camera changed");
+    }
+    active
 }
 
 /// # Safety
-/// `base` is the title's image.
-unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> {
-    if ped_handle & 0x003e_0000 != 0x0006_0000 {
+/// `map` and `pools` may be any values.
+unsafe fn ecs_slot_ptr(
+    ent_idx: usize,
+    stride: usize,
+    map: u64,
+    pools: u64,
+    comp_id: usize,
+) -> Option<u64> {
+    if ent_idx == INVALID_HANDLE_IDX as usize
+        || !(1..=512).contains(&stride)
+        || comp_id >= stride
+        || !ptr_ok_u16(map)
+        || !ptr_ok(pools)
+    {
         return None;
     }
-    let ent_idx = (ped_handle & INVALID_HANDLE_IDX) as usize;
-    // SAFETY: `.data` globals of the image, then pointer-shaped tables, checked.
+    // SAFETY: pointer-shaped tables, the component below the stride.
     unsafe {
-        let stride = ((base + PED_COMP_STRIDE) as *const u32).read_unaligned() as usize;
-        let map = ((base + PED_COMP_MAP) as *const u64).read_unaligned();
-        let pools = ((base + PED_COMP_POOLS) as *const u64).read_unaligned();
-        if ent_idx == INVALID_HANDLE_IDX as usize
-            || !(1..=512).contains(&stride)
-            || comp_id >= stride
-            || !ptr_ok_u16(map)
-            || !ptr_ok(pools)
-        {
-            return None;
-        }
-        let slot = (map as *const u16).add(ent_idx * stride + comp_id).read_unaligned();
+        let slot = (map as *const u16)
+            .add(ent_idx * stride + comp_id)
+            .read_unaligned();
         if slot == 0xffff {
             return None;
         }
@@ -355,33 +556,233 @@ unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> 
     }
 }
 
+/// # Safety
+/// `base` is the 1.0.2.1 image.
+unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> {
+    if (ped_handle & 0x003e_0000) != 0x0006_0000 {
+        return None;
+    }
+    // SAFETY: `.data` globals of the image.
+    unsafe {
+        let stride = ((base + PED_COMP_STRIDE) as *const u32).read_unaligned() as usize;
+        let map = ((base + PED_COMP_MAP) as *const u64).read_unaligned();
+        let pools = ((base + PED_COMP_POOLS) as *const u64).read_unaligned();
+        ecs_slot_ptr(
+            (ped_handle & INVALID_HANDLE_IDX) as usize,
+            stride,
+            map,
+            pools,
+            comp_id,
+        )
+    }
+}
+
+/// # Safety
+/// `base` is the 1.0.2.1 image.
+unsafe fn ped_from_pool_ref(base: usize, ped_ref: u32) -> Option<u64> {
+    let idx = ped_ref & INVALID_HANDLE_IDX;
+    if idx == INVALID_HANDLE_IDX {
+        return None;
+    }
+    // SAFETY: the ped pool (a `.data` global), its fields pointer-checked.
+    unsafe {
+        let mut pool = ((base + PED_POOL) as *const u64).read_unaligned();
+        if !ptr_ok(pool) {
+            pool = ((base + ENTITY_POOL_PED) as *const u64).read_unaligned();
+        }
+        if !ptr_ok(pool) {
+            return None;
+        }
+        let storage = (pool as *const u64).read_unaligned();
+        let elem_size = u64::from(((pool + 0x08) as *const u32).read_unaligned());
+        let flags_ptr = ((pool + 0x28) as *const u64).read_unaligned();
+        let occ_mask = ((pool + 0x30) as *const u32).read_unaligned();
+        if !ptr_ok(storage)
+            || !ptr_ok(flags_ptr)
+            || occ_mask == 0
+            || !(1..=0x4_0000).contains(&elem_size)
+        {
+            return None;
+        }
+        let flag = ((flags_ptr + u64::from(idx) * 4) as *const u32).read_unaligned();
+        if (flag & occ_mask) != occ_mask || (flag & 0x07fe_0000) != (ped_ref & 0xfffe_0000) {
+            return None;
+        }
+        let ped = storage.checked_add(u64::from(idx).checked_mul(elem_size)?)?;
+        (ptr_ok(ped) && ((ped + 0x30) as *const u8).read() == ENTITY_TYPE_PED).then_some(ped)
+    }
+}
+
+/// # Safety
+/// `base` is the 1.0.2.1 image; `player` a checked pointer.
+unsafe fn vehicle_ped_is_in(base: usize, player: u64, ped_handle: u32) -> Option<u64> {
+    // SAFETY: the player checked a ped, then its vehicle components.
+    unsafe {
+        if ((player + 0x30) as *const u8).read() != ENTITY_TYPE_PED {
+            return None;
+        }
+        if let Some(comp) = ped_comp(base, ped_handle, PED_COMP_VEHICLE) {
+            let flags = ((comp + 0x10) as *const u32).read_unaligned();
+            let veh = ((comp + 0x898) as *const u64).read_unaligned();
+            if flags & PED_IN_VEHICLE_BIT != 0
+                && ptr_ok(veh)
+                && ((veh + 0x30) as *const u8).read() == ENTITY_TYPE_VEHICLE
+            {
+                return Some(veh);
+            }
+        }
+        if let Some(comp) = ped_comp(base, ped_handle, PED_COMP_VEH_ALT)
+            && ((comp + 0xdb2) as *const u8).read() & 1 != 0
+        {
+            let veh = ((comp + 0xda0) as *const u64).read_unaligned();
+            if ptr_ok(veh) && ((veh + 0x30) as *const u8).read() == ENTITY_TYPE_VEHICLE {
+                return Some(veh);
+            }
+        }
+        None
+    }
+}
+
+/// # Safety
+/// `base` is the 1.0.2.1 image.
+unsafe fn veh_seat_comp(base: usize, veh_handle: u32) -> Option<u64> {
+    if (veh_handle & 0x003e_0000) != 0x0004_0000 {
+        return None;
+    }
+    let ent_idx = (veh_handle & INVALID_HANDLE_IDX) as usize;
+    let type_idx = ((veh_handle >> 17) & 0x1f) as usize;
+    // SAFETY: the registry, in the image's `.data` (32 entries).
+    unsafe {
+        let reg = base + GLOBAL_COMP_REGISTRY + type_idx * GLOBAL_COMP_REG_STRIDE;
+        let stride = ((reg + 0x14) as *const u32).read_unaligned() as usize;
+        let comp_slot = ((reg + VEH_SEAT_COMP_SLOT_OFF) as *const u8).read() as usize;
+        if comp_slot == 0xff {
+            return None;
+        }
+        let map = ((reg + 0x20) as *const u64).read_unaligned();
+        let pools = ((reg + 0x30) as *const u64).read_unaligned();
+        ecs_slot_ptr(ent_idx, stride, map, pools, comp_slot)
+    }
+}
+
+/// # Safety
+/// `base` is the 1.0.2.1 image; `veh` a checked vehicle.
+unsafe fn is_driver_of(base: usize, veh: u64, player: u64) -> bool {
+    // SAFETY: the vehicle's seat manager (`seat_comp + 0x40`) and its driver's ped.
+    unsafe {
+        let veh_handle = ((veh + 0x9c) as *const u32).read_unaligned();
+        let Some(seat_comp) = veh_seat_comp(base, veh_handle) else {
+            return false;
+        };
+        let seat_mgr = seat_comp + 0x40;
+        let driver_seat = (seat_mgr as *const u8).read() as usize;
+        if driver_seat > 0x0f {
+            return false;
+        }
+        let ped_ref = ((seat_mgr + 0x44 + (driver_seat * 4) as u64) as *const u32).read_unaligned();
+        ped_from_pool_ref(base, ped_ref) == Some(player)
+    }
+}
+
+/// # Safety
+/// `veh` may be any value.
+unsafe fn is_aircraft(veh: u64) -> bool {
+    let veh = veh & !0x0f;
+    if !ptr_ok(veh) {
+        return false;
+    }
+    // SAFETY: the vehicle's model info, pointer-checked.
+    unsafe {
+        let model_info = ((veh + 0x20) as *const u64).read_unaligned();
+        if !ptr_ok(model_info)
+            || ((model_info + 0x99) as *const u8).read() & MODEL_TYPE_MASK != MODEL_TYPE_VEHICLE
+        {
+            return false;
+        }
+        let veh_type = ((model_info + VEH_MODEL_TYPE_OFF) as *const u32).read_unaligned();
+        veh_type <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1 != 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn seats_by_vehicle_type() {
-        for k in [1, 5, 6] {
-            assert_eq!(seat_of(Some(k)), Seat::Aircraft);
-        }
-        assert_eq!(seat_of(Some(8)), Seat::Bicycle);
-        for k in [0, 2, 3, 4, 7, 9, 12, 40] {
-            assert_eq!(seat_of(Some(k)), Seat::Vehicle);
-        }
-        assert_eq!(seat_of(None), Seat::Vehicle);
+    fn write_u64(buf: &mut [u8], off: usize, val: u64) {
+        buf[off..off + 8].copy_from_slice(&val.to_ne_bytes());
+    }
+
+    fn write_u32(buf: &mut [u8], off: usize, val: u32) {
+        buf[off..off + 4].copy_from_slice(&val.to_ne_bytes());
     }
 
     #[test]
-    fn auto_holds_for_1_5_s_after_the_mouse_moves() {
-        assert_eq!(AutoCenter::parse(None), AutoCenter::Auto);
-        assert_eq!(AutoCenter::parse(Some(" ON ")), AutoCenter::On);
-        assert_eq!(AutoCenter::parse(Some("1")), AutoCenter::On);
-        assert_eq!(AutoCenter::parse(Some("0")), AutoCenter::Off);
-        assert!(!AutoCenter::On.holds(100, 200));
-        assert!(AutoCenter::Off.holds(0, 10_000_000));
-        // No mouse motion yet: the title centres.
-        assert!(!AutoCenter::Auto.holds(0, 500_000));
-        assert!(AutoCenter::Auto.holds(1_000_000, 2_499_999));
-        assert!(!AutoCenter::Auto.holds(1_000_000, 2_500_000));
+    fn auto_center_mode_delays_for_1_5s_and_cycles() {
+        assert!(!should_bypass_auto_center_at(AutoCenterMode::On, 100, 200));
+        assert!(should_bypass_auto_center_at(AutoCenterMode::Off, 0, 10_000_000));
+        // Auto mode: no mouse motion yet -> allow centering.
+        assert!(!should_bypass_auto_center_at(AutoCenterMode::Auto, 0, 500_000));
+        // Within 1.5 s of mouse motion -> hold camera free.
+        assert!(should_bypass_auto_center_at(
+            AutoCenterMode::Auto,
+            1_000_000,
+            2_499_999
+        ));
+        // At/after 1.5 s idle -> smoothly auto-center.
+        assert!(!should_bypass_auto_center_at(
+            AutoCenterMode::Auto,
+            1_000_000,
+            2_500_000
+        ));
+        AUTO_CENTER_MODE.store(AutoCenterMode::On as u8, Ordering::SeqCst);
+        assert_eq!(cycle_auto_center(), AutoCenterMode::Auto);
+        assert_eq!(cycle_auto_center(), AutoCenterMode::Off);
+        assert_eq!(cycle_auto_center(), AutoCenterMode::On);
+    }
+
+    #[test]
+    fn cinematic_camera_active_matches_dominant_director_pointer() {
+        let mut arena = vec![0u8; CAM_GAMEPLAY_DIRECTOR + 16];
+        let base = arena.as_ptr() as usize;
+        let mut cin_a = vec![0u64; 0x60];
+        let mut cin_b = vec![0u64; 0x60];
+        let gameplay = vec![0u64; 0x60];
+        let other = vec![0u64; 0x60];
+        let set_rs = |dir: &mut Vec<u64>, val: u32| {
+            // SAFETY: `dir` holds 0x60 u64s (0x300 bytes), covering `+0x258`.
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(dir.as_mut_ptr().cast::<u8>(), dir.len() * 8)
+            };
+            write_u32(bytes, CAM_DIR_RENDER_STATE_OFF as usize, val);
+        };
+        set_rs(&mut cin_a, 3);
+        set_rs(&mut cin_b, 3);
+        let cin_a_ptr = cin_a.as_ptr() as u64;
+        let cin_b_ptr = cin_b.as_ptr() as u64;
+        let game_ptr = gameplay.as_ptr() as u64;
+        let other_ptr = other.as_ptr() as u64;
+        unsafe {
+            assert!(!cinematic_camera_active_in(base).0);
+            write_u64(&mut arena, CAM_GAMEPLAY_DIRECTOR, game_ptr);
+            write_u64(&mut arena, CAM_CINEMATIC_DIRECTOR, cin_a_ptr);
+            write_u64(&mut arena, CAM_CINEMATIC_ALT_DIRECTOR, cin_b_ptr);
+            write_u64(&mut arena, CAM_DOMINANT_DIRECTOR, game_ptr);
+            assert!(!cinematic_camera_active_in(base).0);
+            write_u64(&mut arena, CAM_DOMINANT_DIRECTOR, cin_a_ptr);
+            assert_eq!(cinematic_camera_active_in(base), (true, "cinematic_1470"));
+            write_u64(&mut arena, CAM_DOMINANT_DIRECTOR, cin_b_ptr);
+            assert_eq!(cinematic_camera_active_in(base), (true, "cinematic_1478"));
+            write_u64(&mut arena, CAM_DOMINANT_DIRECTOR, game_ptr);
+            set_rs(&mut cin_b, 1);
+            assert_eq!(cinematic_camera_active_in(base), (true, "cinematic_1478"));
+            set_rs(&mut cin_b, 3);
+            write_u64(&mut arena, CAM_DOMINANT_DIRECTOR, other_ptr);
+            assert_eq!(cinematic_camera_active_in(base), (true, "non_gameplay"));
+            write_u64(&mut arena, CAM_GAMEPLAY_DIRECTOR, 0);
+            write_u64(&mut arena, CAM_CINEMATIC_DIRECTOR, 0x100);
+            write_u64(&mut arena, CAM_CINEMATIC_ALT_DIRECTOR, 0x100);
+            write_u64(&mut arena, CAM_DOMINANT_DIRECTOR, 0x100);
+            assert!(!cinematic_camera_active_in(base).0);
+        }
     }
 }

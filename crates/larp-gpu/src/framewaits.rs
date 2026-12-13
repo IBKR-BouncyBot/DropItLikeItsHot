@@ -248,13 +248,17 @@ thread_local! {
 /// The title called `Sleep(ms)` from `at` (the return address's offset in
 /// its image; 0: from below it), and `sleep` makes the call.
 pub fn title_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
-    if !crate::cardzones::times() {
+    let times = crate::cardzones::times();
+    // `LARP_WAIT_PROFILE`: the loops' exits against the fence's sets (`crate::waitprof`).
+    let profile = crate::waitprof::on();
+    if !times && !profile {
         return sleep();
     }
     let key = at + 1;
-    let sums = place(key);
     let began = Instant::now();
-    if let Some((last, returned)) = LAST_SLEEP.get()
+    let sums = times.then(|| place(key));
+    if let Some(sums) = sums
+        && let Some((last, returned)) = LAST_SLEEP.get()
         && last == key
     {
         let gap = began.duration_since(returned);
@@ -264,10 +268,15 @@ pub fn title_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
     }
     sleep();
     let returned = Instant::now();
-    sums[0].fetch_add(1, Relaxed);
-    sums[1].fetch_add(returned.duration_since(began).as_nanos() as u64, Relaxed);
-    sums[3].fetch_max(u64::from(ms), Relaxed);
-    LAST_SLEEP.set(Some((key, returned)));
+    if let Some(sums) = sums {
+        sums[0].fetch_add(1, Relaxed);
+        sums[1].fetch_add(returned.duration_since(began).as_nanos() as u64, Relaxed);
+        sums[3].fetch_max(u64::from(ms), Relaxed);
+        LAST_SLEEP.set(Some((key, returned)));
+    }
+    if profile {
+        crate::waitprof::slept(key, ms, began, returned);
+    }
 }
 
 /// The report's line for the title's `Sleep` calls.

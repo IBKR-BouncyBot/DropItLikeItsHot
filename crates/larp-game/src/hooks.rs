@@ -1293,6 +1293,18 @@ pub struct SpatialAudioInit {
     pub force_stereo_rva: usize,
 }
 
+/// The title's wait for one of its fences to reach a value, a spin on the
+/// fence's value (`LARP_FENCE_WAITONADDRESS`, larpcity/larp #4477), and the
+/// comparison its usual callers pass.
+#[derive(Debug, Clone, Copy)]
+pub struct FenceWait {
+    /// `wait(fence, value, desc, mode)` (`rcx`, `rdx`, `r8`, `r9b`).
+    pub wait: Function,
+    /// Offset in the image of the default comparison helper named by
+    /// `desc`'s second word.
+    pub default_compare: usize,
+}
+
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
@@ -1321,6 +1333,8 @@ pub struct Hooks {
     /// `WaitFrameEventX(origin)`. A record that has its token passes it,
     /// and the item makes no device call.
     pub post_frame_token: Option<Function>,
+    /// The title's fence wait ([`FenceWait`]).
+    pub fence_wait: Option<FenceWait>,
     pub global_tables: Option<GlobalTables>,
     pub descriptor_tables: Option<DescriptorTables>,
     pub wcheap: Option<WcHeapWrites>,
@@ -1392,8 +1406,12 @@ pub struct Hooks {
     /// (SAS CNF LARP LAUNCHER 1.4.2, GPL-3.0, its `sas` branch, 3c3ed03).
     pub turn_limit: Option<Load>,
     /// PR #248's (sov87) ray-tracing tuning: the Ultra row's QNaN guard, GI High+ and the
-    /// denoisers' clarity (`larp_hle::rt_clarity`), each off unless asked.
+    /// denoisers' clarity (`larp_hle::rt_clarity`), each off unless asked but the Ultra guard (on
+    /// unless `LARP_RT_Q3_NAN_GUARD=0`).
     pub rt_clarity: Option<RtClarity>,
+    /// The title's population density getters, which the crowd and traffic density options scale
+    /// (`apps/larp` `hooks.rs` `population`; vodka's, skuza-oss 225e47f).
+    pub population: Option<Population>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -1584,6 +1602,15 @@ const HOOKS: &[Hooks] = &[Hooks {
     // `push rsi`, `sub rsp, 30h`; `mov rsi, rcx` and a call follow.
     ingame_tick: Some(Function { rva: 0x81_2620, entry: &[0x56, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] }),
     // `sub rsp, 58h`, `mov rax, cs:g_frame_index`.
+    // Eight pushes and `sub rsp, 58h` (larpcity #4477).
+    fence_wait: Some(FenceWait {
+        wait: Function {
+            rva: 0x4FB_0AD0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x58],
+            rip_relative: &[],
+        },
+        default_compare: 0x10_A330,
+    }),
     post_frame_token: Some(Function {
         rva: 0x248_44D0,
         entry: &[0x48, 0x83, 0xEC, 0x58, 0x48, 0x8B, 0x05, 0x2D, 0x9E, 0x86, 0x04],
@@ -2293,8 +2320,10 @@ const HOOKS: &[Hooks] = &[Hooks {
             entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
             rip_relative: &[],
         },
+        tier_table: 0x6B4_D760,
         q2_ssr_steps: 0x6B4_D9A0,
         q2_atlas_dim: 0x6B4_DA50,
+        q2_rough: 0x6B4_D9D0,
         q3_probe_spacing: 0x6B4_DA60,
         q3_probe_mult: 0x6B4_DA64,
         q3_probe_scale: 0x6B4_DA6C,
@@ -2321,8 +2350,59 @@ const HOOKS: &[Hooks] = &[Hooks {
         rtgi_hyst: [0x6B4_DD94, 0x6B4_DD9C, 0x6B4_DE28],
         rtgi_iters: 0x6B4_DE20,
         rtgi_batch: 0x6B4_DE24,
+        ls_blend: [0x6B5_31DC, 0x6B5_321C, 0x6B5_3224],
+    }),
+    // vodka (skuza-oss) 225e47f's addresses for this build, each entry compared before its detour.
+    population: Some(Population {
+        // sub rsp, 48h; vmovaps [rsp+30h], xmm7.
+        ped_desired_scale: Function {
+            rva: 0x4_0580,
+            entry: &[0x48, 0x83, 0xEC, 0x48, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x30],
+            rip_relative: &[],
+        },
+        // vmovss xmm0, [rip+disp32] (a leaf: the density in xmm0).
+        ped_density: Function {
+            rva: 0x4ED_4F00,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x09, 0xF0, 0x01],
+            rip_relative: &[4],
+        },
+        // vmovss xmm0, [rip+disp32].
+        ped_scenario_density: Function {
+            rva: 0xE_9F40,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x3C, 0xB9, 0xCE, 0x06],
+            rip_relative: &[4],
+        },
+        // vmovss xmm0, [rip+disp32].
+        vehicle_density: Function {
+            rva: 0x513_F300,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x0C, 0x8A, 0x36, 0x05],
+            rip_relative: &[4],
+        },
+        // vmovss xmm0, [rip+disp32].
+        vehicle_parked_density: Function {
+            rva: 0x4F5_66A0,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05],
+            rip_relative: &[4],
+        },
     }),
 }];
+
+/// The title's population density getters (vodka by skuza-oss, 225e47f): each returns an `f32`
+/// in `xmm0` that the title's population code multiplies its spawn targets by. The crowd and
+/// traffic density options scale what they return (`larp_hle::population`).
+#[derive(Debug, Clone, Copy)]
+pub struct Population {
+    /// The share of the people pool the title wants active (0 to 1).
+    pub ped_desired_scale: Function,
+    /// The ambient people density.
+    pub ped_density: Function,
+    /// The scenario people density (people in scenes: sitting, working, standing about).
+    pub ped_scenario_density: Function,
+    /// The road vehicle density.
+    pub vehicle_density: Function,
+    /// The parked vehicle density.
+    pub vehicle_parked_density: Function,
+}
 
 /// Ultra RT 2.0: the Ultra row's complete QNaN + full-res direct SR + `SR_Destroy` guards,
 /// decoupled Q3 ScreenProbes density, clean GI High+, and the RT denoisers' clarity
@@ -2339,10 +2419,18 @@ pub struct RtClarity {
     /// Stochastic reflections resource teardown: pre-hook clears aliased Q3 tile buffer/view
     /// pointers (`sr_tile_buf_a == sr_tile_buf_b`) before freeing to avoid a double-free.
     pub sr_destroy: Function,
+    /// The RT quality table: four rows of 0x100 bytes (Low, Medium, High, Ultra) the reset copies
+    /// the chosen GI tier's row from. Read only, for the log's `rt tiers:` lines (a row's `+0x00`
+    /// probe spacing, `+0x04` probes multiplier, `+0x0C` probe scale, `+0x40` SSR steps, `+0x60`
+    /// and `+0x70` roughness vectors, `+0x80..+0xA0` remap vectors, `+0xF0` radiance atlas).
+    pub tier_table: usize,
     /// High's row: SSR max march steps (`24`; Ultra's `32`).
     pub q2_ssr_steps: usize,
     /// High's row: radiance cache world probe atlas size (`16`; Ultra's `32`).
     pub q2_atlas_dim: usize,
+    /// High's row: the roughness cutoff's first two values (`[0.5, 0.75]`, `+0x70`), read only: one
+    /// of the values checked before any clarity value is written (as cuddlyblanket/larp-frontier).
+    pub q2_rough: usize,
     /// Ultra's row: RTGI ScreenProbes spacing (`8` px stock; High's `32`), probes/cell multiplier
     /// (`1` stock; High's `4`), and probe scale (`4.0` stock; High's `2.0`).
     pub q3_probe_spacing: usize,
@@ -2393,6 +2481,9 @@ pub struct RtClarity {
     /// GI probe update iterations (`1`) and batch (`8`).
     pub rtgi_iters: usize,
     pub rtgi_batch: usize,
+    /// RT local shadows' blend and two bases (`[1.0, 0.25, 0.75]`; `rt_clarity = max` writes
+    /// `[0.88, 0.35, 0.82]`, cuddlyblanket/larp-frontier's `LS_BLEND`, `LS_BASE1`, `LS_BASE2`).
+    pub ls_blend: [usize; 3],
 }
 
 /// The title's first-person view, which no control of its reaches
@@ -2608,6 +2699,28 @@ mod tests {
         }
     }
 
+    /// The population getters' detours displace whole instructions, and the leaves' one
+    /// RIP-relative load has its displacement where the table says.
+    #[test]
+    fn population_prologues_are_whole_instructions() {
+        let p = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.population)
+            .expect("the build's population entry");
+        for f in [&p.ped_desired_scale, &p.ped_density, &p.ped_scenario_density, &p.vehicle_density, &p.vehicle_parked_density] {
+            assert!((5..=19).contains(&f.entry.len()), "title+{:#x}: detour prologue length {}", f.rva, f.entry.len());
+            assert!(larp_loader::whole_instructions(f.entry), "title+{:#x}: the prologue ends inside an instruction", f.rva);
+            for &at in f.rip_relative {
+                assert!(at + 4 <= f.entry.len());
+            }
+        }
+        for f in [&p.ped_density, &p.ped_scenario_density, &p.vehicle_density, &p.vehicle_parked_density] {
+            // vmovss xmm0, [rip+disp32]: the leaf's whole body before its ret.
+            assert_eq!(f.entry[..4], [0xC5, 0xFA, 0x10, 0x05], "title+{:#x}", f.rva);
+            assert_eq!(f.rip_relative, &[4]);
+        }
+        assert!(p.ped_desired_scale.rip_relative.is_empty());
+    }
+
     /// Weather detours' RIP-relative displacements point at the globals they
     /// name, and the overtime persist patch is a same-length 3-byte rewrite.
     #[test]
@@ -2665,8 +2778,15 @@ mod tests {
             assert_eq!(at % 8, 0, "{at:#x} not on 8 bytes");
         }
         const TABLE: usize = 0x6B4_D760;
+        assert_eq!(r.tier_table, TABLE);
         let row = |at: usize| (at - TABLE) / 0x100;
-        for at in [r.q2_ssr_steps, r.q2_atlas_dim] {
+        assert_eq!(r.q2_ssr_steps - (TABLE + 2 * 0x100), 0x40, "a row's SSR steps at +0x40");
+        assert_eq!(r.q2_atlas_dim - (TABLE + 2 * 0x100), 0xF0, "a row's atlas at +0xF0");
+        assert_eq!(r.q3_probe_spacing - (TABLE + 3 * 0x100), 0x00, "a row's probe spacing at +0x00");
+        assert_eq!(r.q3_probe_mult - (TABLE + 3 * 0x100), 0x04, "a row's probe multiplier at +0x04");
+        assert_eq!(r.q3_probe_scale - (TABLE + 3 * 0x100), 0x0C, "a row's probe scale at +0x0C");
+        assert_eq!(r.q2_rough - (TABLE + 2 * 0x100), 0x70, "a row's roughness cutoff at +0x70");
+        for at in [r.q2_ssr_steps, r.q2_atlas_dim, r.q2_rough] {
             assert_eq!(row(at), 2, "High's row: {at:#x}");
         }
         for at in [r.q3_probe_spacing, r.q3_probe_mult, r.q3_probe_scale] {
@@ -2680,6 +2800,7 @@ mod tests {
         let mut all: Vec<(usize, usize)> = vec![
             (r.q2_ssr_steps, 4),
             (r.q2_atlas_dim, 4),
+            (r.q2_rough, 8),
             (r.q3_probe_spacing, 4),
             (r.q3_probe_mult, 4),
             (r.q3_probe_scale, 4),
@@ -2701,6 +2822,7 @@ mod tests {
             (r.rtgi_iters, 4),
             (r.rtgi_batch, 4),
         ];
+        all.extend(r.ls_blend.map(|a| (a, 4)));
         all.extend(r.q3_rough_table.map(|a| (a, 16)));
         all.extend(r.q3_nan_table.map(|a| (a, 16)));
         all.extend(r.sr_live_rough.map(|a| (a, 16)));

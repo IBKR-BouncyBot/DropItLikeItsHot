@@ -477,12 +477,12 @@ pub unsafe fn selecting(mode: *mut u32) {
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// Whether the player is getting in or out of a vehicle: either of its two states
-/// (`crate::vehicle::seat`) changed less than [`SETTLE`] ago. The first-person camera, inside
+/// (`crate::vehicle::seat_states`) changed less than [`SETTLE`] ago. The first-person camera, inside
 /// the head, swings with the get-in and get-out animations, which the title films from outside;
 /// meanwhile its own view is kept (Skodar's). Each change is logged.
 fn settling() -> bool {
     static LAST: std::sync::Mutex<(Option<(bool, bool)>, Option<std::time::Instant>)> = std::sync::Mutex::new((None, None));
-    let seat = crate::vehicle::seat();
+    let seat = crate::vehicle::seat_states();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.0.is_some_and(|was| was != seat) {
         tracing::info!("first person: vehicle state {:?} -> {seat:?}; the game's own view for {} ms", last.0.unwrap_or_default(), SETTLE.as_millis());

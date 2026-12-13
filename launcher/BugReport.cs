@@ -1,8 +1,9 @@
-// "Save a bug report" (owner, 1.3: one player log explains a bug, sent in one click): one zip on the Desktop with
-// the newest larp log (and the one before it when it is from the last 24 h), the game's settings.ini and crashes.log, controls.ini,
+﻿// "Save a bug report" (owner, 1.3: one player log explains a bug, sent in one click): one zip on the Desktop with
+// the newest larp log (and the one before it when it is from the last 24 h), precompile.log, the game's settings.ini and crashes.log,
 // the bindings.ini in use (the default or a picked one), launcher.ini, BUILD.txt and a system.txt (Windows, processor, RAM, card and
 // driver, the NVIDIA shader heap's state, displays, versions). No saves, no cache, nothing of the game's folder, no file over 50 MB (said in
-// system.txt). The Windows user name in the copied text becomes <user>. Nothing is uploaded.
+// system.txt). The Windows user name in the copied text becomes <user>. Nothing is uploaded. 1.4 (#350): a saves-tree.txt with
+// the names under the saves folder beside the settings.ini sent, names only (SavesGuard.Tree).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -43,18 +44,49 @@ namespace Larp
         // `text` with the user name `user` in paths (\Users\name, /Users/name, the profile folder wherever it is) as <user>.
         public static string Scrub(string text, string user, string profile)
         {
-            if (string.IsNullOrEmpty(user)) return text;
+            foreach (Regex r in Patterns(user, profile)) text = r.Replace(text, "$1<user>");
+            return text;
+        }
+
+        // What Scrub takes out, made once for LineScrub: the profile folder's parent with each separator, then any
+        // \Users\ or /Users/, each followed by the user name (as a whole name: not Bob in Bobby).
+        static List<Regex> Patterns(string user, string profile)
+        {
+            List<Regex> patterns = new List<Regex>();
+            if (string.IsNullOrEmpty(user)) return patterns;
             if (!string.IsNullOrEmpty(profile) && Path.GetFileName(profile).Equals(user, StringComparison.OrdinalIgnoreCase))
             {
                 string parent = Path.GetDirectoryName(profile);
                 foreach (string sep in new string[] { "\\", "/", "\\\\" })
-                    text = Regex.Replace(text, "(" + Regex.Escape(parent.Replace("\\", sep) + sep) + ")" + Regex.Escape(user) + @"(?![\w.-])", "$1<user>", RegexOptions.IgnoreCase);
+                    patterns.Add(new Regex("(" + Regex.Escape(parent.Replace("\\", sep) + sep) + ")" + Regex.Escape(user) + @"(?![\w.-])", RegexOptions.IgnoreCase));
             }
-            return Regex.Replace(text, @"([\\/]Users[\\/]+)" + Regex.Escape(user) + @"(?![\w.-])", "$1<user>", RegexOptions.IgnoreCase);
+            patterns.Add(new Regex(@"([\\/]Users[\\/]+)" + Regex.Escape(user) + @"(?![\w.-])", RegexOptions.IgnoreCase));
+            return patterns;
+        }
+
+        // Scrub for the logs the launcher writes line by line (precompile.log and the game's larp-*.log; issue #309: the
+        // folders in them had the Windows user name), with its patterns made once: a line without the name is
+        // given back as it is.
+        public static Func<string, string> LineScrub(string user, string profile)
+        {
+            List<Regex> patterns = Patterns(user, profile);
+            return delegate(string line)
+            {
+                if (line == null || patterns.Count == 0 || line.IndexOf(user, StringComparison.OrdinalIgnoreCase) < 0) return line;
+                foreach (Regex r in patterns) line = r.Replace(line, "$1<user>");
+                return line;
+            };
+        }
+
+        // LineScrub for this PC's user.
+        public static Func<string, string> LineScrub()
+        {
+            return LineScrub(Environment.UserName, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         }
 
         // Writes `zip`: each file read shared (the game may still be writing its log) and scrubbed, one over `max`
-        // bytes left out and said at the end of system.txt, which comes last.
+        // bytes left out and said at the end of system.txt, which comes last. With a settings.ini, saves-tree.txt: the names
+        // under the saves folder beside it (#350), names only.
         public static void Write(string zip, List<KeyValuePair<string, string>> files, string system, long max, string user, string profile)
         {
             StringBuilder skipped = new StringBuilder();
@@ -70,6 +102,8 @@ namespace Larp
                     using (StreamReader sr = new StreamReader(r, Encoding.UTF8)) text = sr.ReadToEnd();
                     Entry(z, f.Key, Scrub(text, user, profile));
                 }
+                KeyValuePair<string, string> ini = files.Find(f => f.Key.Equals("settings.ini", StringComparison.OrdinalIgnoreCase));
+                if (ini.Value != null) Entry(z, "saves-tree.txt", Scrub(SavesGuard.Tree(Path.Combine(Path.GetDirectoryName(ini.Value), "saves"), user, SavesGuard.MostNames), user, profile));
                 Entry(z, "system.txt", Scrub(system + skipped, user, profile));
             }
         }
@@ -88,6 +122,9 @@ namespace Larp
             s.AppendLine("Launcher: " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
             try { if (buildTxt != null && File.Exists(buildTxt)) s.AppendLine("Build: " + File.ReadAllLines(buildTxt)[0]); } catch (Exception) { }
             s.AppendLine("larp.exe: " + (larp ?? "not found"));
+            // The program Play started this session (1.4: larp.exe or larp-v3.exe, CpuLevel.cs).
+            CpuLevel.Choice cpu = CpuLevel.Last;
+            s.AppendLine("CPU build: " + (cpu != null ? cpu.Line : larp == null ? "no larp.exe" : "not chosen yet this session (" + (File.Exists(CpuLevel.V3Beside(larp)) ? "" : "no ") + CpuLevel.V3Name + " beside larp.exe)"));
             s.AppendLine("Windows: " + Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName") + " " + Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion")
                 + " (build " + Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild") + "." + Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "UBR") + ")");
             s.AppendLine("Processor: " + Reg(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").Trim() + ", " + Environment.ProcessorCount + " threads");
@@ -96,6 +133,7 @@ namespace Larp
             string card = Machine.Card(out vram);
             s.AppendLine(string.Format("Card larp picks: {0}, {1:0.0} GB", card ?? "none found", vram));
             s.AppendLine("NVIDIA shader heap: " + MainForm.HeapWord(heap, MainForm.HeapCheck(card)));
+            s.AppendLine("Windows Developer Mode: " + WinDevMode.Word(WinDevMode.On()));
             try
             {
                 using (System.Management.ManagementObjectSearcher q = new System.Management.ManagementObjectSearcher("SELECT Name, DriverVersion, DriverDate, ConfigManagerErrorCode FROM Win32_VideoController"))
@@ -118,17 +156,23 @@ namespace Larp
             catch (Exception) { return "?"; }
         }
 
+        // The files of a bug report: the logs, precompile.log (1.4: the shader preparation's own log), the game's
+        // settings.ini and crashes.log (larp's line per crash), the bindings.ini in use, launcher.ini and BUILD.txt.
+        public static List<KeyValuePair<string, string>> Collect(Store store, string larp, string build)
+        {
+            string ini = larp == null ? null : Settings.IniFile(store, larp);
+            return Files(Store.LogDir, DateTime.Now, Path.Combine(Store.LogDir, "precompile.log"), Path.Combine(Store.LogDir, "launcher.log"),
+                ini, ini == null ? null : Path.Combine(Path.GetDirectoryName(ini), "crashes.log"),
+                larp == null ? null : Settings.BindingsFile(store, Settings.Options(), larp), Path.Combine(Store.Dir, "launcher.ini"), build);
+        }
+
         // The zip on the Desktop for this launcher's folders; its path.
         public static string Save(Store store, string larp)
         {
-            string root = larp == null ? null : Settings.Root(larp), here = Path.GetDirectoryName(Application.ExecutablePath);
-            string build = root != null && File.Exists(Path.Combine(root, "BUILD.txt")) ? Path.Combine(root, "BUILD.txt") : Path.Combine(here, "BUILD.txt");
+            string build = Settings.BuildTxt(larp);
             string ini = larp == null ? null : Settings.IniFile(store, larp);
-            // crashes.log (beside settings.ini): larp's line per crash of the game.
-            List<KeyValuePair<string, string>> files = Files(Store.LogDir, DateTime.Now,
-                ini, ini == null ? null : Path.Combine(Path.GetDirectoryName(ini), "crashes.log"), larp == null ? null : KeyBindings.IniPath(larp),
-                larp == null ? null : Settings.BindingsFile(store, Settings.Options(), larp), Path.Combine(Store.Dir, "launcher.ini"), build);
-            string zip = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "larp-bug-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip");
+            List<KeyValuePair<string, string>> files = Collect(store, larp, build);
+            string zip = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "dilih-stable-bug-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip");
             Write(zip, files, System_(larp, build, Settings.Dev(store), store.Get("heap", "")), MaxBytes, Environment.UserName, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
             return zip;
         }

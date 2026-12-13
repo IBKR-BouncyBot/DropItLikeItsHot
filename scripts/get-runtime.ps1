@@ -18,7 +18,7 @@
 #       repository, JetBrains Mono from its own (v2.304). Without them the overlay uses Windows' Segoe UI and
 #       Consolas.
 #
-# The same sources as package\licenses\SOURCES.txt. Downloads are kept in -Cache and not fetched again.
+# The same sources as package\bin\licenses\SOURCES.txt. Downloads are kept in -Cache and not fetched again.
 # FSR's and DLSS's files are pinned by SHA-256 and must be signed by AMD / NVIDIA; the fonts are pinned by SHA-256.
 #
 # The replacement shaders are not part of it: they are compiled by the build, from LARP_SHADERS_DIR

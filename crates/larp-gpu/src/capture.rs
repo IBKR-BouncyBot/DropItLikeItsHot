@@ -240,8 +240,9 @@ pub(crate) fn frame_drew(frame: u64, drawn: u64) {
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let before = LAST.swap(drawn, Relaxed);
     let world = drawn.saturating_sub(before) >= 500;
-    if world {
-        IN_WORLD.store(true, Relaxed);
+    if world && !IN_WORLD.load(Relaxed) && !IN_WORLD.swap(true, Relaxed) {
+        // The minimal log keeps only its kept lines from here (and the summaries' counters stop).
+        larp_core::logging::world_entered();
     }
     if world_on()
         && world

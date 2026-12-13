@@ -60,6 +60,8 @@ struct Block {
     layout: Layout,
     /// From the non-cached heap (`APU_ALLOC_NONCACHED`).
     non_cached: bool,
+    /// Held in the process's working set (`LARP_AUDIO_LOCK`).
+    locked: bool,
 }
 
 struct Heap {
@@ -171,8 +173,16 @@ fn heap_alloc(size: usize, align: usize, non_cached: bool) -> Result<(*mut u8, u
         });
     }
     heap.blocks
-        .insert(ptr as usize, Block { size, apu, layout, non_cached });
+        .insert(ptr as usize, Block { size, apu, layout, non_cached, locked: false });
     heap.by_apu.insert(apu, ptr as usize);
+    drop(heap);
+    // `LARP_AUDIO_LOCK`: outside the heap's lock, as it brings the pages in. The block is not
+    // the title's yet, so nothing frees it meanwhile.
+    if lock_audio_pages(ptr, layout.size())
+        && let Some(block) = lock(&HEAP).blocks.get_mut(&(ptr as usize))
+    {
+        block.locked = true;
+    }
     // The big ones are named in the log: they are the title's audio memory
     // given out of our allocator, which the memory line counts as ours.
     if size >= 32 << 20 {
@@ -189,8 +199,114 @@ fn heap_free(ptr: *mut u8) {
     heap.by_apu.remove(&block.apu);
     heap.give_back(block.apu, block.apu + block.layout.size() as u32);
     drop(heap);
+    if block.locked {
+        unlock_audio_pages(ptr, block.layout.size());
+    }
     // SAFETY: allocated by `heap_alloc` with this layout.
     unsafe { std::alloc::dealloc(ptr, block.layout) };
+}
+
+/// `LARP_AUDIO_LOCK=1` (off unless set; ported from larpcity/larp 69d088d8c): the APU heap's
+/// blocks (the title's XMA input buffers and output rings) are held in the process's working
+/// set, at most [`AUDIO_LOCK_CAP`] in all. When a long session has paged much of larp's memory
+/// out, a burst of new voices (a camera turn, a scene change) can otherwise wait on those
+/// pages and the mix comes late, heard as crackle that grows over the session. It does not
+/// stop the memory growth itself.
+fn audio_lock() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = audio_lock_value(std::env::var("LARP_AUDIO_LOCK").ok().as_deref());
+        if on {
+            tracing::info!("audio heap kept in the working set (LARP_AUDIO_LOCK=1)");
+        }
+        on
+    })
+}
+
+/// `LARP_AUDIO_LOCK`'s value: on for `1`, `on` or `true`.
+fn audio_lock_value(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        let v = v.trim();
+        v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
+    })
+}
+
+/// Bytes of the APU heap held in the working set (`LARP_AUDIO_LOCK`).
+static AUDIO_LOCKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// At most this much of the APU heap is held in the working set.
+const AUDIO_LOCK_CAP: usize = 1 << 30;
+
+/// Takes `size` bytes for a locked block out of the cap: false when it is full.
+fn take_audio_lock_budget(size: usize) -> bool {
+    AUDIO_LOCKED
+        .fetch_update(SeqCst, SeqCst, |held| held.checked_add(size).filter(|&n| n <= AUDIO_LOCK_CAP))
+        .is_ok()
+}
+
+/// Holds a new APU heap block in the working set: false when the switch is off, the cap is
+/// reached or Windows refused (the block is then an ordinary one).
+fn lock_audio_pages(ptr: *mut u8, size: usize) -> bool {
+    if size == 0 || !audio_lock() {
+        return false;
+    }
+    if !take_audio_lock_budget(size) {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, SeqCst) {
+            tracing::warn!(size, "audio heap block not kept in the working set: 1 GiB is (LARP_AUDIO_LOCK)");
+        }
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::VirtualLock;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetProcessWorkingSetSize, SetProcessWorkingSetSize,
+        };
+        // The working-set quota grows by the block's pages (and 64 MiB of room the first
+        // time), or VirtualLock is refused past the default minimum.
+        static ROOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let room = if ROOM.swap(true, SeqCst) { 0 } else { 64 << 20 };
+        let need = size.div_ceil(4096).saturating_add(1).saturating_mul(4096).saturating_add(room);
+        // SAFETY: the current process's pseudo handle.
+        let process = unsafe { GetCurrentProcess() };
+        let (mut min, mut max) = (0usize, 0usize);
+        // SAFETY: this process, and two outputs for its working-set quota.
+        if unsafe { GetProcessWorkingSetSize(process, &mut min, &mut max) } != 0 {
+            let min = min.saturating_add(need);
+            let max = max.max(min).saturating_add(need);
+            // SAFETY: this process; the sizes are its quota plus the block.
+            unsafe { SetProcessWorkingSetSize(process, min, max) };
+        }
+        // SAFETY: a heap block just allocated, of `size` bytes.
+        if unsafe { VirtualLock(ptr.cast(), size) } != 0 {
+            if size >= 1 << 20 {
+                tracing::info!(mb = size >> 20, "audio heap block kept in the working set (LARP_AUDIO_LOCK)");
+            }
+            return true;
+        }
+        static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !REFUSED.swap(true, SeqCst) {
+            tracing::warn!(size, "VirtualLock of an audio heap block was refused (LARP_AUDIO_LOCK; said once)");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = ptr;
+    AUDIO_LOCKED.fetch_sub(size, SeqCst);
+    false
+}
+
+/// Lets a block [`lock_audio_pages`] held go back to being paged as any other. A page the
+/// block shares with a neighbour is let go too (VirtualLock is by page, not counted).
+fn unlock_audio_pages(ptr: *mut u8, size: usize) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::VirtualUnlock;
+        // SAFETY: a block `lock_audio_pages` held, still allocated.
+        unsafe { VirtualUnlock(ptr.cast(), size) };
+    }
+    #[cfg(not(windows))]
+    let _ = ptr;
+    AUDIO_LOCKED.fetch_sub(size, SeqCst);
 }
 
 /// Sizes the heap once, before anything is allocated from it. The console
@@ -492,8 +608,11 @@ pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
 //   the voices' level, not the mix's: many loud voices boosted together can
 //   still reach full scale in the mix. Hooking the host stream's buffers
 //   would be the upgrade.
-// - `LARP_AUDIO_REVERB=0` (on): the title's reverb (the DSP's wet-only
-//   convolutions, `dsp.rs`) puts out silence; the dry sound is unchanged.
+// - `LARP_AUDIO_REVERB=0` (on): the title's reverb (the DSP's long
+//   convolutions, `dsp.rs`) puts out silence; the dry sound is unchanged. A
+//   short convolution or one of mostly direct sound is computed all the same:
+//   it may be a voice's only path (a phone, a radio; issue #346, where every
+//   convolution went silent and dialogue with it).
 //
 // The overlap buffer (word 8) is how one voice's consecutive contexts go
 // on from each other: the title copies it from one to the next. A context
@@ -502,7 +621,7 @@ pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
 // goes on from it, so the seam is not decoded from a cold state.
 //
 // The title sizes the buffer for the hardware's own state, which need not
-// hold our decoder's carry (half a frame per channel, about 1 KiB stereo):
+// hold our decoder's carry (half a frame per channel, 2 KiB stereo):
 // writing it all ran past the buffer into the title's memory (a 1.2.2 bug,
 // larpcity 29ba7abf8), or did not fit the buffer's heap block and was lost.
 // So the carry itself stays with us, and the buffer holds only a small
@@ -1135,6 +1254,10 @@ fn minute_line() {
         late_us / 1000,
         count::total(&count::JOINED),
     );
+    let line = match super::dsp::reverb_off_line() {
+        Some(off) => format!("{line}; {off}"),
+        None => line,
+    };
     // Warned, so that a log at LARP_LOG=warn shows a minute with dropouts.
     if drained + late != 0 {
         tracing::warn!("{line}");
@@ -2197,6 +2320,27 @@ mod tests {
             }
         });
         assert_eq!(word.load(SeqCst) >> 20 & 1, 1, "a flip of the title's was lost");
+    }
+
+    #[test]
+    fn audio_lock_is_off_until_asked() {
+        for off in [None, Some(""), Some("0"), Some(" off "), Some("False"), Some("2")] {
+            assert!(!audio_lock_value(off), "{off:?}");
+        }
+        for on in [Some("1"), Some(" 1 "), Some("on"), Some("TRUE")] {
+            assert!(audio_lock_value(on), "{on:?}");
+        }
+    }
+
+    #[test]
+    fn audio_lock_budget_stops_at_the_cap() {
+        // Other tests' blocks are never locked (the switch is off in tests), so the count
+        // is this test's alone.
+        let before = AUDIO_LOCKED.load(SeqCst);
+        assert!(take_audio_lock_budget(AUDIO_LOCK_CAP - before));
+        assert!(!take_audio_lock_budget(1), "past the cap");
+        AUDIO_LOCKED.fetch_sub(AUDIO_LOCK_CAP - before, SeqCst);
+        assert_eq!(AUDIO_LOCKED.load(SeqCst), before);
     }
 
     #[test]

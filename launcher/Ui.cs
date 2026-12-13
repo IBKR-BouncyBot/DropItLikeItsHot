@@ -13,11 +13,11 @@ using System.Windows.Forms;
 
 namespace Larp
 {
-    // launcher.ini (%LOCALAPPDATA%\larp-launcher; LARP_LAUNCHER_DIR puts it elsewhere, for tests): key=value lines; in a value a line break is written as \n, a backslash as two.
+    // launcher.ini (%LOCALAPPDATA%\dilih-stable\launcher since 1.4, %LOCALAPPDATA%\larp-launcher before; LARP_LAUNCHER_DIR puts
+    // it elsewhere, for tests): key=value lines; in a value a line break is written as \n, a backslash as two.
     class Store
     {
-        public static readonly string Dir = Environment.GetEnvironmentVariable("LARP_LAUNCHER_DIR")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "larp-launcher");
+        public static readonly string Dir = Environment.GetEnvironmentVariable("LARP_LAUNCHER_DIR") ?? Home();
         public static readonly string LogDir = Path.Combine(Dir, "logs");
         readonly Dictionary<string, string> values = new Dictionary<string, string>();
         // The keys this launcher set since it last read or wrote the file, and the file's time then. When another
@@ -27,6 +27,50 @@ namespace Larp
         readonly Dictionary<string, bool> changed = new Dictionary<string, bool>();
         DateTime written = DateTime.MinValue;
         static string File_ { get { return Path.Combine(Dir, "launcher.ini"); } }
+
+        // A line in the launcher's own log (logs\launcher.log: what it did by itself, as the saves copied into the user
+        // folder); the bug report takes it.
+        public static void Note(string line)
+        {
+            try
+            {
+                Directory.CreateDirectory(LogDir);
+                File.AppendAllText(Path.Combine(LogDir, "launcher.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + line + "\r\n", Encoding.UTF8);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        // The launcher's folder (1.4, the rename to dilih-stable): %LOCALAPPDATA%\dilih-stable\launcher, with the older
+        // launcher's launcher.ini and backups\ copied in once from %LOCALAPPDATA%\larp-launcher (CarryFrom).
+        static string Home()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string dir = Path.Combine(Path.Combine(local, "dilih-stable"), "launcher");
+            try { CarryFrom(Path.Combine(local, "larp-launcher"), dir); }
+            catch (Exception) { }   // the older folder stays as it is; this launcher starts with its own defaults
+            return dir;
+        }
+
+        // Once, when `dir` has no launcher.ini and `old` has one: launcher.ini and backups\ (the save backups) copied from
+        // `old` into `dir`, each file checked (size and SHA-256) before it counts; launcher.ini last, so a copy cut short
+        // is done again at the next start. Logs are not copied. Nothing in `old` is changed or deleted (an older launcher
+        // still uses it). True: copied now.
+        public static bool CarryFrom(string old, string dir)
+        {
+            string ini = Path.Combine(dir, "launcher.ini"), oldIni = Path.Combine(old, "launcher.ini");
+            if (File.Exists(ini) || !File.Exists(oldIni)) return false;
+            Directory.CreateDirectory(dir);
+            string backups = Path.Combine(old, "backups");
+            if (Directory.Exists(backups))
+                foreach (string f in Directory.GetFiles(backups, "*", SearchOption.AllDirectories))
+                {
+                    string to = Path.Combine(Path.Combine(dir, "backups"), f.Substring(backups.Length).TrimStart('\\'));
+                    if (!File.Exists(to)) Seed.CopyChecked(f, to);
+                }
+            Seed.CopyChecked(oldIni, ini);
+            return true;
+        }
 
         public static Store Load()
         {
@@ -89,8 +133,12 @@ namespace Larp
             changed[key] = true;
         }
 
-        public void Save()
+        // Why the last Save failed (null: it did not): the window says so instead of losing the change quietly.
+        public string Error;
+
+        public bool Save()
         {
+            Error = null;
             try
             {
                 Directory.CreateDirectory(Dir);
@@ -108,14 +156,16 @@ namespace Larp
                 File.WriteAllLines(File_, lines.ToArray(), new UTF8Encoding(false));
                 written = WriteTime();
                 changed.Clear();
+                return true;
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (IOException e) { Error = e.Message; }
+            catch (UnauthorizedAccessException e) { Error = e.Message; }
+            return false;
         }
     }
 
     // Where a row is shown: the page of the window's sidebar it is on.
-    enum Group { Game, Display, Upscaling, FrameGen, Picture, Controls, Keyboard, Advanced }
+    enum Group { Game, Display, Upscaling, FrameGen, Picture, Controls, Keyboard, Advanced, Addons }
 
     // A row's control: a drop-down list, the values side by side, or a slider over them.
     enum Kind { List, Segments, Slider }
@@ -143,6 +193,10 @@ namespace Larp
         public Func<string, string> Custom;   // asks for such a value when "custom" is picked: the new one, or null (kept)
         public string[] PlayerValues;   // with some values locked in a player's run: the ones it takes (null: every value)
         public string Mode;     // the Controls page's mode it is shown in (Settings.ShownIn): "pad" for Controller only (null: either; Group.Keyboard's rows: Keyboard & Mouse only)
+        // Why the row does nothing with the other rows as they are now (null: it does something). The row is greyed out
+        // and its help starts with the reason; unlike Disabled its value is still given to the game. One rule for every
+        // page (1.4): "rows that do nothing in the current combination are greyed out".
+        public Func<Store, string> Idle;
         public Opt(Group group, string key, string label, string otherwise, string[] values, string[] names, string hint)
         {
             Group = group; Key = key; Label = label; Otherwise = otherwise; Values = values; Names = names; Hint = hint;
@@ -190,7 +244,7 @@ namespace Larp
             o.Kind = Kind == Kind.Segments && keep.Count > 3 ? Kind.List : Kind; o.Notes = only(Notes); o.Tags = only(Tags);
             o.Presets = Presets == null ? null : keep.ConvertAll(n => Presets[n]).ToArray();
             o.NamesFor = NamesFor == null ? null : (Func<Store, string[]>)(st => only(full.NamesFor(st)));
-            o.Takes = Takes; o.Custom = Custom; o.PlayerValues = PlayerValues;
+            o.Takes = Takes; o.Custom = Custom; o.PlayerValues = PlayerValues; o.Idle = Idle; o.Mode = Mode;
             return o;
         }
 
@@ -201,10 +255,15 @@ namespace Larp
         }
     }
 
+    // The display's scaling and Windows' text size (1.4: "follows Windows' scaling per display, Windows' text size and
+    // High Contrast"). The process is per-monitor DPI aware (Program.Main): Dpi is the scaling of the display the main
+    // window is on, set again when the window moves to another (MainForm, WM_DPICHANGED); Text is Windows' "Make text
+    // bigger" (Settings > Accessibility > Text size, 100% to 225%), which every font is multiplied by.
     static class Scaling
     {
         static readonly float screen = ScreenDpi();
-        public static readonly float Dpi = TestDpi() > 0 ? TestDpi() : screen;
+        public static float Dpi = TestDpi() > 0 ? TestDpi() : screen;
+        public static float Text = TextScale();
 
         static float ScreenDpi()
         {
@@ -212,17 +271,51 @@ namespace Larp
             catch (Exception) { return 96f; }
         }
 
-        static float TestDpi()
+        static float TestDpi() { return Env("LARP_LAUNCHER_TEST_DPI", 72f, 480f); }
+
+        // A test's value of a variable between lo and hi (0: not set).
+        static float Env(string name, float lo, float hi)
         {
             float v;
-            string t = Environment.GetEnvironmentVariable("LARP_LAUNCHER_TEST_DPI");
-            return t != null && float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= 72f && v <= 480f ? v : 0f;
+            string t = Environment.GetEnvironmentVariable(name);
+            return t != null && float.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out v) && v >= lo && v <= hi ? v : 0f;
         }
 
-        // A font of `points` as it looks at Dpi (the screen's own unless testing).
+        // Whether a test fixed the scaling (LARP_LAUNCHER_TEST_DPI): the display's own is not followed then.
+        public static bool Fixed { get { return TestDpi() > 0; } }
+
+        // Windows' text size as a factor (1 to 2.25): HKCU\Software\Microsoft\Accessibility TextScaleFactor (percent),
+        // or LARP_LAUNCHER_TEST_TEXT (percent) for a test.
+        public static float TextScale()
+        {
+            float test = Env("LARP_LAUNCHER_TEST_TEXT", 100f, 225f);
+            if (test > 0) return test / 100f;
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Accessibility"))
+                {
+                    object v = k == null ? null : k.GetValue("TextScaleFactor");
+                    if (v is int && (int)v >= 100 && (int)v <= 225) return (int)v / 100f;
+                }
+            }
+            catch (Exception) { }
+            return 1f;
+        }
+
+        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+
+        // The scaling of the display a window is on (Dpi when Windows cannot say, before Windows 10 1607).
+        public static float DpiOf(IntPtr window)
+        {
+            if (Fixed) return Dpi;
+            try { uint d = GetDpiForWindow(window); return d > 0 ? d : Dpi; }
+            catch (EntryPointNotFoundException) { return Dpi; }
+        }
+
+        // A font of `points` as it looks at Dpi (the display's own unless testing), times Windows' text size.
         public static Font Font(string name, float points)
         {
-            return new Font(name, points * Dpi / screen);
+            return new Font(name, points * Dpi / screen * Text);
         }
 
         public static void Fit(Form f)
@@ -270,44 +363,187 @@ namespace Larp
 
     enum ButtonKind { Primary, Secondary, Ghost }
 
-    // The look of every window: one dark palette with one accent colour, the fonts, and the drawing
-    // helpers the custom-drawn controls below share. Sizes given to S() are pixels of a 96-DPI screen.
+    // The look of every window: a palette of the theme picked (Settings > Advanced > Theme and Accent colour, 1.4; Dark
+    // and orange by default, the look before themes), the fonts, and the drawing helpers the custom-drawn controls below
+    // share. Every colour of the launcher is set here (Colours). Sizes given to S() are pixels of a 96-DPI screen.
     static class Theme
     {
-        // One neutral near-black ramp, darkest at the sidebar. Depth comes from these steps and hairlines,
-        // not from shadows.
-        public static readonly Color Back = Color.FromArgb(14, 14, 15);        // the sidebar and the window's frame
-        public static readonly Color Base = Color.FromArgb(18, 18, 19);        // the page beside it
-        public static readonly Color Surface = Color.FromArgb(24, 24, 25);     // the cards on the page
-        public static readonly Color Panel = Color.FromArgb(18, 18, 19);       // fields and lists, set into a card
-        public static readonly Color Raised = Color.FromArgb(36, 36, 38);      // secondary buttons
-        public static readonly Color Border = Color.FromArgb(40, 40, 42);      // hairlines of cards and fields
-        public static readonly Color BorderHot = Color.FromArgb(72, 72, 75);
-        public static readonly Color Line = Color.FromArgb(31, 31, 33);        // hairlines between areas
-        public static readonly Color Text = Color.FromArgb(236, 236, 237);
-        public static readonly Color Dim = Color.FromArgb(160, 160, 163);
-        public static readonly Color Faint = Color.FromArgb(106, 106, 110);
-        // The one accent, from the flame: Play, and the ring of keyboard focus.
-        public static readonly Color Accent = Color.FromArgb(244, 138, 46);
-        public static readonly Color OnAccent = Color.FromArgb(28, 17, 6);     // text on the accent
-        // The value picked and the page shown: a small tone step down one neutral, with a hairline.
-        public static readonly Color PickedTop = Color.FromArgb(44, 44, 46);
-        public static readonly Color PickedBottom = Color.FromArgb(32, 32, 34);
-        public static readonly Color PickedEdge = Color.FromArgb(56, 56, 59);
+        // One neutral ramp, darkest (lightest in Light) at the sidebar. Depth comes from these steps and hairlines,
+        // not from shadows. With Windows' High Contrast on, Windows' own colours instead (Colours).
+        public static Color Back, Base, Surface, Panel, Raised, Border, BorderHot, Line, Text, Dim, Faint, Accent, OnAccent, PickedTop, PickedBottom, PickedEdge;
+        // The System page's tags and Further switches' lines with a problem: OK, Warning, Problem.
+        public static Color Good, Warn, Bad;
+        // The log's panel on the Console page: a step darker than the page.
+        public static Color Deep;
+        // What a hover mixes in: white on a dark palette, black on Light.
+        public static Color Lift;
+        // A high-contrast look (Windows' High Contrast, or the High contrast theme): no tints, an outline on the page shown.
+        public static bool HighContrast;
+        // Windows' High Contrast is on: its colours, whatever the theme; no frame or scroll bars of our own.
+        public static bool WindowsContrast;
+        // The Light theme: a light frame and Windows' own light scroll bars.
+        public static bool Light;
+
+        // The themes and accents, as launcher.ini (theme=, accent=), settings.ini's ui_theme / ui_accent and LARP_THEME /
+        // LARP_ACCENT spell them (larp-gpu overlay\theme.rs has the same, in the same order); the theme and accent in use.
+        public static readonly string[] Presets = { "dark", "light", "contrast", "oled" };
+        public static readonly string[] Accents = { "orange", "blue", "green", "purple", "red", "pink" };
+        public static string Preset = "dark", AccentName = "orange";
 
         // Bahnschrift (Windows' own DIN, there since Windows 10 1709) for the words, Cascadia Mono for figures.
         static readonly string Words = Face("Bahnschrift", "Segoe UI");
         static readonly string Semibold = Face("Bahnschrift SemiBold", "Segoe UI Semibold", "Segoe UI");
         static readonly string MonoFace = Face("Cascadia Mono", "Consolas");
-        public static readonly Font Body = Scaling.Font(Words, 9.5f);
-        public static readonly Font Small = Scaling.Font(Words, 8.5f);
-        public static readonly Font Help = Scaling.Font(Words, 9f);
-        public static readonly Font Strong = Scaling.Font(Semibold, 10.5f);
-        public static readonly Font Brand = Scaling.Font(Semibold, 12f);
-        public static readonly Font Title = Scaling.Font(Words, 19f);
-        public static readonly Font Mono = Scaling.Font(MonoFace, 9f);
-        // Figures beside a name: render sizes, "RTX 50", "default", the values in the sidebar.
-        public static readonly Font Figures = Scaling.Font(MonoFace, 8f);
+        public static Font Body, Small, Help, Strong, Brand, Title, Mono, Figures;
+
+        static Theme() { Load(); }
+
+        // The theme and accent to use (unknown names: Dark, orange); whether either changed. Load applies them.
+        public static bool Use(string preset, string accent)
+        {
+            preset = Array.IndexOf(Presets, preset) >= 0 ? preset : "dark";
+            accent = Array.IndexOf(Accents, accent) >= 0 ? accent : "orange";
+            bool changed = preset != Preset || accent != AccentName;
+            Preset = preset; AccentName = accent;
+            return changed;
+        }
+
+        // Whether Windows' High Contrast is on (LARP_LAUNCHER_TEST_HC=1 for a test).
+        public static bool WindowsHighContrast() { return SystemInformation.HighContrast || Environment.GetEnvironmentVariable("LARP_LAUNCHER_TEST_HC") == "1"; }
+
+        // The palette and the fonts for the scaling now (Scaling.Dpi, Scaling.Text), the theme (Use) and Windows' High
+        // Contrast. Called again when the window moves to a display of another scaling, Windows' text size or contrast
+        // changes, or the theme does; the window then makes its controls again.
+        public static void Load()
+        {
+            Colours(Preset, AccentName, WindowsHighContrast());
+            Body = Scaling.Font(Words, 9.5f);
+            Small = Scaling.Font(Words, 8.5f);
+            Help = Scaling.Font(Words, 9f);
+            Strong = Scaling.Font(Semibold, 10.5f);
+            Brand = Scaling.Font(Semibold, 12f);
+            Title = Scaling.Font(Words, 19f);
+            Mono = Scaling.Font(MonoFace, 9f);
+            // Figures beside a name: render sizes, "RTX 50", "default", the values in the sidebar.
+            Figures = Scaling.Font(MonoFace, 8f);
+        }
+
+        // The colours of theme `preset` with accent `accent`; Windows' own with `windowsContrast`. Dark with orange is the
+        // look before themes, colour for colour.
+        public static void Colours(string preset, string accent, bool windowsContrast)
+        {
+            WindowsContrast = windowsContrast;
+            HighContrast = windowsContrast || preset == "contrast";
+            Light = !windowsContrast && preset == "light";
+            Lift = Light ? Color.Black : Color.White;
+            if (windowsContrast)
+            {
+                Back = Base = Surface = Panel = Deep = SystemColors.Window;
+                Raised = SystemColors.Control;
+                Border = Line = SystemColors.WindowText;
+                BorderHot = PickedEdge = SystemColors.Highlight;
+                Text = Dim = SystemColors.WindowText;
+                Faint = SystemColors.GrayText;
+                Accent = SystemColors.Highlight;
+                OnAccent = SystemColors.HighlightText;
+                PickedTop = PickedBottom = SystemColors.Window;
+                Good = Warn = Bad = SystemColors.WindowText;
+                return;
+            }
+            Back = Color.FromArgb(14, 14, 15);        // the sidebar and the window's frame
+            Base = Color.FromArgb(18, 18, 19);        // the page beside it
+            Surface = Color.FromArgb(24, 24, 25);     // the cards on the page
+            Panel = Color.FromArgb(18, 18, 19);       // fields and lists, set into a card
+            Deep = Color.FromArgb(10, 10, 11);
+            Raised = Color.FromArgb(36, 36, 38);      // secondary buttons
+            Border = Color.FromArgb(40, 40, 42);      // hairlines of cards and fields
+            BorderHot = Color.FromArgb(72, 72, 75);
+            Line = Color.FromArgb(31, 31, 33);        // hairlines between areas
+            Text = Color.FromArgb(236, 236, 237);
+            Dim = Color.FromArgb(160, 160, 163);
+            Faint = Color.FromArgb(106, 106, 110);
+            // The one accent, from the flame: Play, and the ring of keyboard focus.
+            Accent = Color.FromArgb(244, 138, 46);
+            OnAccent = Color.FromArgb(28, 17, 6);     // text on the accent
+            // The value picked and the page shown: a small tone step down one neutral, with a hairline.
+            PickedTop = Color.FromArgb(44, 44, 46);
+            PickedBottom = Color.FromArgb(32, 32, 34);
+            PickedEdge = Color.FromArgb(56, 56, 59);
+            Good = Color.FromArgb(96, 200, 128);
+            Warn = Color.FromArgb(236, 196, 72);
+            Bad = Color.FromArgb(240, 96, 88);
+            switch (preset)
+            {
+                case "oled":   // pure black behind everything; the cards a step up, so they still read as cards
+                    Back = Base = Panel = Deep = Color.FromArgb(0, 0, 0);
+                    Surface = Color.FromArgb(12, 12, 13);
+                    Raised = Color.FromArgb(30, 30, 32);
+                    Border = Color.FromArgb(36, 36, 38);
+                    Line = Color.FromArgb(26, 26, 28);
+                    Faint = Color.FromArgb(118, 118, 122);
+                    PickedTop = Color.FromArgb(38, 38, 40);
+                    PickedBottom = Color.FromArgb(26, 26, 28);
+                    PickedEdge = Color.FromArgb(52, 52, 55);
+                    break;
+                case "light":   // a light grey ramp, white cards, near-black text
+                    Back = Color.FromArgb(232, 232, 235);
+                    Base = Color.FromArgb(243, 243, 245);
+                    Surface = Color.FromArgb(255, 255, 255);
+                    Panel = Color.FromArgb(246, 246, 248);
+                    Deep = Color.FromArgb(236, 236, 239);
+                    Raised = Color.FromArgb(229, 229, 233);
+                    Border = Color.FromArgb(214, 214, 219);
+                    BorderHot = Color.FromArgb(150, 150, 158);
+                    Line = Color.FromArgb(222, 222, 226);
+                    Text = Color.FromArgb(24, 24, 27);
+                    Dim = Color.FromArgb(84, 84, 92);
+                    Faint = Color.FromArgb(118, 118, 126);
+                    PickedTop = Color.FromArgb(226, 226, 231);
+                    PickedBottom = Color.FromArgb(216, 216, 222);
+                    PickedEdge = Color.FromArgb(188, 188, 196);
+                    Good = Color.FromArgb(20, 120, 56);
+                    Warn = Color.FromArgb(138, 92, 0);
+                    Bad = Color.FromArgb(186, 32, 40);
+                    break;
+                case "contrast":   // black, white and yellow, as the game's panels (Windows' High Contrast off)
+                    Back = Base = Surface = Panel = Deep = PickedTop = PickedBottom = Color.FromArgb(0, 0, 0);
+                    Raised = Color.FromArgb(20, 20, 20);
+                    Border = Color.FromArgb(255, 255, 255);
+                    BorderHot = PickedEdge = Color.FromArgb(255, 224, 0);
+                    Line = Color.FromArgb(200, 200, 200);
+                    Text = Color.FromArgb(255, 255, 255);
+                    Dim = Color.FromArgb(235, 235, 235);
+                    Faint = Color.FromArgb(200, 200, 200);
+                    Accent = Color.FromArgb(255, 224, 0);
+                    OnAccent = Color.FromArgb(0, 0, 0);
+                    Good = Color.FromArgb(110, 235, 140);
+                    Warn = Color.FromArgb(255, 224, 0);
+                    Bad = Color.FromArgb(255, 120, 110);
+                    return;   // its accent is always yellow
+            }
+            if (Light)
+                switch (accent)
+                {
+                    case "blue": Accent = Color.FromArgb(0, 95, 204); break;
+                    case "green": Accent = Color.FromArgb(0, 122, 61); break;
+                    case "purple": Accent = Color.FromArgb(112, 64, 204); break;
+                    case "red": Accent = Color.FromArgb(196, 30, 40); break;
+                    case "pink": Accent = Color.FromArgb(194, 24, 106); break;
+                    default: Accent = Color.FromArgb(176, 74, 0); break;
+                }
+            else
+                switch (accent)
+                {
+                    case "blue": Accent = Color.FromArgb(77, 163, 255); break;
+                    case "green": Accent = Color.FromArgb(61, 214, 140); break;
+                    case "purple": Accent = Color.FromArgb(179, 140, 255); break;
+                    case "red": Accent = Color.FromArgb(255, 107, 107); break;
+                    case "pink": Accent = Color.FromArgb(255, 102, 168); break;
+                }
+            // Text on the accent: white on Light's darker accents; on the bright ones a near-black of the accent's hue.
+            if (Light) OnAccent = Color.White;
+            else if (accent != "orange") OnAccent = Mix(Color.Black, Accent, 0.12);
+        }
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr window, string app, string ids);
@@ -526,6 +762,28 @@ namespace Larp
                     case "Folders":   // a folder
                         shape(true, new PointF[] { p(3, 4), p(9, 4), p(11, 7), p(21, 7), p(21, 19), p(3, 19) });
                         break;
+                    case "Play":   // a play triangle
+                        shape(true, new PointF[] { p(7, 4), p(20, 12), p(7, 20) });
+                        break;
+                    case "System":   // a chip with its pins
+                        box(6, 6, 12, 12, 2);
+                        line(9, 2, 9, 6); line(15, 2, 15, 6); line(9, 18, 9, 22); line(15, 18, 15, 22);
+                        line(2, 9, 6, 9); line(2, 15, 6, 15); line(18, 9, 22, 9); line(18, 15, 22, 15);
+                        break;
+                    case "Add-ons":   // a box with a plus
+                        box(3, 3, 18, 18, 3);
+                        line(12, 8, 12, 16); line(8, 12, 16, 12);
+                        break;
+                    case "Saves":   // a disk
+                        shape(true, new PointF[] { p(4, 3), p(17, 3), p(21, 7), p(21, 21), p(4, 21) });
+                        shape(false, new PointF[] { p(8, 3), p(8, 8), p(15, 8), p(15, 3) });
+                        box(8, 13, 9, 8, 1);
+                        break;
+                    case "Console":   // a terminal
+                        box(2, 4, 20, 16, 2);
+                        shape(false, new PointF[] { p(6, 9), p(9, 12), p(6, 15) });
+                        line(12, 15, 17, 15);
+                        break;
                     default:   // sliders
                         line(21, 4, 14, 4); line(10, 4, 3, 4); line(14, 2, 14, 6);
                         line(21, 12, 12, 12); line(8, 12, 3, 12); line(8, 10, 8, 14);
@@ -559,14 +817,15 @@ namespace Larp
             return appIcon;
         }
 
-        // A dark title bar in the window's own colour, where Windows has one (10 from 1809, 11).
+        // A dark title bar (a light one in Light) in the window's own colour, where Windows has one (10 from 1809, 11).
+        // With Windows' High Contrast, Windows' own frame: a window themed before is put back.
         public static void DarkFrame(IntPtr window)
         {
             try
             {
-                int on = 1;
+                int on = WindowsContrast || Light ? 0 : 1;
                 if (DwmSetWindowAttribute(window, 20, ref on, 4) != 0) DwmSetWindowAttribute(window, 19, ref on, 4);
-                int colour = Back.R | Back.G << 8 | Back.B << 16;
+                int colour = WindowsContrast ? unchecked((int)0xFFFFFFFF) : Back.R | Back.G << 8 | Back.B << 16;   // DWMWA_COLOR_DEFAULT
                 DwmSetWindowAttribute(window, 35, ref colour, 4);   // the caption (Windows 11)
             }
             catch (Exception) { }
@@ -577,6 +836,7 @@ namespace Larp
 
         public static void DarkScroll(IntPtr window)
         {
+            if (WindowsContrast || Light) return;
             try { SetWindowTheme(window, "DarkMode_Explorer", null); }
             catch (Exception) { }
         }
@@ -673,13 +933,13 @@ namespace Larp
             Color fill, edge, ink;
             if (kind == ButtonKind.Primary)
             {
-                fill = down ? Theme.Mix(Theme.Accent, Color.Black, 0.14) : hover ? Theme.Mix(Theme.Accent, Color.White, 0.16) : Theme.Accent;
+                fill = down ? Theme.Mix(Theme.Accent, Color.Black, 0.14) : hover ? Theme.Mix(Theme.Accent, Theme.Lift, 0.16) : Theme.Accent;
                 edge = fill; ink = Theme.OnAccent;
             }
             else if (kind == ButtonKind.Secondary)
             {
-                fill = down ? Theme.Panel : hover ? Theme.Mix(Theme.Raised, Color.White, 0.08) : Theme.Raised;
-                edge = hover ? Theme.BorderHot : Theme.Mix(Theme.Raised, Color.White, 0.10); ink = Theme.Text;
+                fill = down ? Theme.Panel : hover ? Theme.Mix(Theme.Raised, Theme.Lift, 0.08) : Theme.Raised;
+                edge = hover ? Theme.BorderHot : Theme.Mix(Theme.Raised, Theme.Lift, 0.10); ink = Theme.Text;
             }
             else
             {
@@ -717,6 +977,12 @@ namespace Larp
             }
             TextRenderer.DrawText(g, Text, Font, new Rectangle(left + mark + gap, 0, Width - left - mark - gap - Theme.S(4), Height), ink, flags | TextFormatFlags.EndEllipsis);
         }
+    }
+
+    // The mouse wheel on a row's control: it changes the value only while the control has the focus.
+    static class Wheel
+    {
+        public static bool Takes(bool focused) { return focused; }
     }
 
     // What a row's control tells the panel: which of the row's values is picked.
@@ -761,6 +1027,19 @@ namespace Larp
             ComboInfo i = new ComboInfo();
             i.Size = Marshal.SizeOf(typeof(ComboInfo));
             if (GetComboBoxInfo(Handle, ref i)) Theme.DarkScroll(i.List);
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wparam, IntPtr lparam);
+
+        // A wheel over the closed list without the focus scrolls the page instead of changing the value (1.4).
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x020A && !DroppedDown && !Wheel.Takes(Focused) && Parent != null)
+            {
+                SendMessage(Parent.Handle, m.Msg, m.WParam, m.LParam);
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         string Note(int i) { return row.Notes != null ? row.Notes[i] : null; }
@@ -812,7 +1091,7 @@ namespace Larp
             Color behind = Theme.Behind(Parent);
             g.Clear(behind);
             bool lit = Enabled && (hover || Focused || DroppedDown);
-            Color fill = !Enabled ? Theme.Mix(behind, Theme.Panel, 0.45) : hover || DroppedDown ? Theme.Mix(Theme.Panel, Color.White, 0.04) : Theme.Panel;
+            Color fill = !Enabled ? Theme.Mix(behind, Theme.Panel, 0.45) : hover || DroppedDown ? Theme.Mix(Theme.Panel, Theme.Lift, 0.04) : Theme.Panel;
             Color edge = !Enabled ? Theme.Mix(behind, Theme.Border, 0.6) : Focused && ShowFocusCues && !DroppedDown ? Theme.Accent : lit ? Theme.BorderHot : Theme.Border;
             Theme.FillRound(g, new Rectangle(0, 0, Width - 1, Height - 1), Theme.S(8), fill, edge);
             int arrow = Theme.S(28);
@@ -909,7 +1188,15 @@ namespace Larp
             base.OnKeyDown(e);
         }
 
-        protected override void OnMouseWheel(MouseEventArgs e) { Picked += e.Delta > 0 ? WheelUp : -WheelUp; }
+        // The wheel changes the value only while the control has the focus (1.4): a wheel turned over it while the page
+        // scrolls past goes on to the page (Windows passes a wheel no control took to the parent).
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (!Wheel.Takes(Focused)) { base.OnMouseWheel(e); return; }
+            Picked += e.Delta > 0 ? WheelUp : -WheelUp;
+            HandledMouseEventArgs h = e as HandledMouseEventArgs;
+            if (h != null) h.Handled = true;
+        }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
@@ -993,7 +1280,7 @@ namespace Larp
             using (Pen track = new Pen(Enabled ? Theme.Border : Theme.Mix(Theme.Behind(Parent), Theme.Border, 0.6), Theme.S(4)))
             using (Pen filled = new Pen(lit, Theme.S(4)))
             using (SolidBrush dot = new SolidBrush(Theme.Faint))
-            using (SolidBrush thumb = new SolidBrush(!Enabled ? Theme.Faint : Hover >= 0 || Focused ? Color.White : Theme.Text))
+            using (SolidBrush thumb = new SolidBrush(!Enabled ? Theme.Faint : Hover >= 0 || Focused ? Theme.Lift : Theme.Text))
             using (Pen ring = new Pen(Theme.Accent, Theme.S(2)))
             {
                 track.StartCap = track.EndCap = filled.StartCap = filled.EndCap = LineCap.Round;
@@ -1143,50 +1430,179 @@ namespace Larp
         }
     }
 
-    // What the setting in hand does: its name and its text, which scrolls when it is long. A card under the
-    // page's rows.
+    // A row's help, short and scannable (1.4): why it is greyed out first (when it is), what it does (its first
+    // sentence), its default ("Recommended: ...") and a few facts as bullets, and the rest of its text behind "More".
+    static class HelpText
+    {
+        public const string F10 = " Also in the game's F10 menu: a change made there shows here.";
+
+        // `text`'s first sentence (two when the first is short) and the rest ("" for none).
+        public static string Split(string text, out string rest)
+        {
+            text = (text ?? "").Trim();
+            int end = SentenceEnd(text, 0);
+            if (end > 0 && end < 50) { int next = SentenceEnd(text, end + 1); if (next > 0 && next < 200) end = next; }
+            if (end < 0 || end >= text.Length - 1) { rest = ""; return text; }
+            rest = text.Substring(end + 1).Trim();
+            return text.Substring(0, end + 1).Trim();
+        }
+
+        // Where the sentence from `from` ends (a full stop, question or exclamation mark before a space; not a decimal
+        // point); -1 none.
+        static int SentenceEnd(string text, int from)
+        {
+            for (int i = from; i < text.Length - 1; i++)
+                if ((text[i] == '.' || text[i] == '?' || text[i] == '!') && text[i + 1] == ' ' && !(i > 0 && char.IsDigit(text[i - 1]) && i + 2 < text.Length && char.IsDigit(text[i + 2])))
+                    return i;
+            return -1;
+        }
+
+        // The first sentences of `rest` (up to `most`, each short enough to scan) as bullets; what is left stays in `rest`.
+        public static List<string> Bullets(ref string rest, int most)
+        {
+            List<string> bullets = new List<string>();
+            while (bullets.Count < most && rest.Length > 0)
+            {
+                string after, one = Split1(rest, out after);
+                if (one.Length > 130) break;
+                bullets.Add(one);
+                rest = after;
+            }
+            return bullets;
+        }
+
+        static string Split1(string text, out string rest)
+        {
+            int end = SentenceEnd(text, 0);
+            if (end < 0) { rest = ""; return text.Trim(); }
+            rest = text.Substring(end + 1).Trim();
+            return text.Substring(0, end + 1).Trim();
+        }
+
+        // Why row `o` is greyed out now (null: it is not): held or not there on this PC (Disabled), else what makes it
+        // do nothing with the other rows as they are (Idle).
+        public static string Why(Opt o, Store s)
+        {
+            if (o.Disabled != null) return o.Disabled;
+            return o.Idle == null ? null : o.Idle(s);
+        }
+
+        // The parts of row `o`'s help: the reason it is greyed out (null: it is not), what it does, its lines (the
+        // default, the value now and its note, a few facts), whether F10 has it too, and the rest of its text.
+        public static void For(Opt o, Store s, out string why, out string summary, out List<string> lines, out bool f10, out string rest)
+        {
+            string hint = o.Hint ?? "";
+            f10 = hint.Contains(F10) || o.Ini != null || o.Inis != null;
+            summary = Split(hint.Replace(F10, ""), out rest);
+            why = Why(o, s);
+            if (why != null) why = (o.Disabled != null ? "Greyed out: " : "Does nothing now: ") + why;
+            string[] names = o.NamesFor != null ? o.NamesFor(s) : o.Names;
+            int now = Array.IndexOf(o.Values, o.Of(s)), def = Array.IndexOf(o.Values, Defaults.Of(o, s));
+            lines = new List<string>();
+            if (def >= 0) lines.Add("Recommended: " + Short(names[def]) + ".");
+            if (now >= 0 && now != def) lines.Add("• Now: " + Short(names[now]) + (o.Notes != null && o.Notes[now] != null ? ": " + o.Notes[now] : "."));
+            foreach (string b in Bullets(ref rest, 3)) lines.Add("• " + b);
+        }
+
+        static string Short(string name) { int dot = name.IndexOf(" · ", StringComparison.Ordinal); return dot < 0 ? name : name.Substring(0, dot); }
+    }
+
+    // What the setting in hand does (1.4, as the reference design has it): its name with "Also in F10" and More at the
+    // right; why it is greyed out (if it is); a short line; "Recommended: ..." and a few bullets; More for the rest.
+    // Docked under the page it is as tall as its text (never cut off: it says when its height changed, and the window
+    // lays it out again); as a column beside the page it keeps the height it is given.
     class HelpPane : Card
     {
-        public const string Hint = "Select a setting to read what it does. A right click on a setting puts it back to its default.";
-        readonly Label heading, body;
-        readonly Panel scroll = new Panel();
+        public const string Hint = "Select a setting to read what it does. A dot marks one not at its default; a right click puts it back.";
+        readonly Label heading, tag, more, why, body, lines, extra;
+        bool open;
+        public bool Column;   // a column beside the page: its height is the window's, not its text's
+        public event Action Resized;
 
         public HelpPane()
         {
             heading = Theme.Label("", Theme.Strong, Theme.Text);
-            heading.AutoSize = false; heading.AutoEllipsis = true;
-            body = Theme.Label("", Theme.Help, Theme.Dim);
-            body.Location = new Point(0, 0);
-            scroll.BackColor = Theme.Surface;
-            scroll.AutoScroll = true;
-            scroll.Controls.Add(body);
-            scroll.HandleCreated += delegate { Theme.DarkScroll(scroll); };
-            scroll.Layout += delegate { Wrap(); };
-            Controls.Add(heading);
-            Controls.Add(scroll);
+            tag = Theme.Label("Also in F10", Theme.Figures, Theme.Faint);
+            more = Theme.Label("More ▸", Theme.Small, Theme.Dim);
+            more.Cursor = Cursors.Hand;
+            more.Click += delegate { open = !open; Arrange(); };
+            more.MouseEnter += delegate { more.ForeColor = Theme.Text; };
+            more.MouseLeave += delegate { more.ForeColor = Theme.Dim; };
+            why = Theme.Label("", Theme.Help, Theme.Warn);
+            body = Theme.Label("", Theme.Body, Theme.Text);
+            lines = Theme.Label("", Theme.Small, Theme.Dim);
+            extra = Theme.Label("", Theme.Small, Theme.Dim);
+            foreach (Label l in new Label[] { heading, tag, more, why, body, lines, extra }) Controls.Add(l);
             Set("Settings", Hint);
         }
 
-        // In pixels of the 96-DPI layout, before the form is scaled.
-        public void Place(int x, int y, int width, int height)
-        {
-            SetBounds(x, y, width, height);
-            heading.SetBounds(20, 16, width - 40, 24);
-            scroll.SetBounds(20, 44, width - 24, height - 44 - 12);
-        }
-
-        // The text's lines end before the place of the scroll bar.
-        void Wrap()
-        {
-            int width = Math.Max(60, scroll.Width - SystemInformation.VerticalScrollBarWidth - Theme.S(4));
-            if (body.MaximumSize.Width != width || body.MaximumSize.Height != 0) body.MaximumSize = new Size(width, 0);
-        }
+        // In pixels of the 96-DPI layout (the old pages' Place; the window places it in its own pixels now).
+        public void Place(int x, int y, int width, int height) { SetBounds(x, y, width, height); Arrange(); }
 
         public void Set(string title, string text)
         {
+            string rest, summary = HelpText.Split(text, out rest);
+            Show(title, null, summary, new List<string>(), false, rest);
+        }
+
+        // Row `o`'s help, with what greys it out first.
+        public void Row(Opt o, Store s)
+        {
+            string w, summary, rest;
+            List<string> l;
+            bool f10;
+            HelpText.For(o, s, out w, out summary, out l, out f10, out rest);
+            Show(o.Label, w, summary, l, f10, rest);
+        }
+
+        // What it shows now, for the tests: the title, why, the line, the lines and the rest.
+        public string Shown { get { return heading.Text + "|" + why.Text + "|" + body.Text + "|" + lines.Text + "|" + extra.Text; } }
+
+        void Show(string title, string whyText, string summary, List<string> said, bool f10, string rest)
+        {
             heading.Text = title;
-            body.Text = text;
-            scroll.AutoScrollPosition = new Point(0, 0);
+            why.Text = whyText ?? "";
+            body.Text = summary ?? "";
+            lines.Text = string.Join("\n", said.ToArray());
+            tag.Visible = f10;
+            tag.Tag = f10;
+            extra.Text = rest ?? "";
+            open = false;
+            Arrange();
+        }
+
+        protected override void OnResize(EventArgs e) { base.OnResize(e); Arrange(); }
+
+        // The parts one under the other at this width; docked, the card as tall as they are.
+        void Arrange()
+        {
+            int pad = Theme.S(22), w = Math.Max(Theme.S(80), Width - 2 * pad), y = Theme.S(18);
+            more.Text = open ? "Less ▾" : "More ▸";
+            bool hasMore = extra.Text.Length > 0;
+            more.Visible = hasMore;
+            int right = Width - pad;
+            if (hasMore) { more.Location = new Point(right - more.PreferredWidth, y + Theme.S(2)); right = more.Left - Theme.S(24); }
+            bool f10 = tag.Tag is bool && (bool)tag.Tag;
+            tag.Visible = f10;
+            if (f10) { tag.Location = new Point(right - tag.PreferredWidth, y + Theme.S(3)); right = tag.Left - Theme.S(12); }
+            heading.MaximumSize = new Size(Math.Max(Theme.S(60), right - pad), 0);
+            heading.Location = new Point(pad, y);
+            y += heading.PreferredSize.Height + Theme.S(12);
+            Action<Label, bool, int> put = delegate(Label l, bool on, int after)
+            {
+                bool shown = on && l.Text.Length > 0;
+                l.Visible = shown;
+                if (!shown) return;
+                l.MaximumSize = new Size(w, 0);
+                l.Location = new Point(pad, y);
+                y += l.PreferredSize.Height + after;
+            };
+            put(why, true, Theme.S(6));
+            put(body, true, Theme.S(6));
+            put(lines, true, Theme.S(4));
+            put(extra, open, Theme.S(4));
+            int want = y + Theme.S(14);
+            if (!Column && Height != want) { Height = want; if (Resized != null) Resized(); }
         }
     }
 
@@ -1209,15 +1625,17 @@ namespace Larp
         }
     }
 
-    // The rows of options: a label and the row's control each (a list, segments or a slider). A right click on
-    // a row puts it back to its default.
+    // The rows of options: a label and the row's control each (a list, segments or a slider). A dot before a row says
+    // it is not at its default; a right click on a row puts it back to its default. A row that does nothing with the
+    // other rows as they are (Opt.Idle) or is held (Opt.Disabled) is greyed out, its help saying why first.
     class OptionsPanel : Panel
     {
         // The render-value warning's question (RenderMarks): a pop-up with Cancel the default; the launcher tests
         // answer it themselves, so no window waits on a click.
         public static Func<IWin32Window, string, string, bool> AskRender = delegate (IWin32Window owner, string text, string title)
         {
-            return MessageBox.Show(owner, text, title, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+            return Ask.Show(owner, new Question { Title = title, Does = text, Go = "Apply anyway", Stay = "Keep the old value",
+                Undo = "Pick the old value again, or right-click the row for its default." });
         };
 
         readonly Store store;
@@ -1230,53 +1648,63 @@ namespace Larp
         // Each row as it is shown (Opt.Shown: null while it is locked and Developer mode is off; else the row, or a
         // copy with only the values a player's run takes).
         readonly Dictionary<string, Opt> shown = new Dictionary<string, Opt>();
-        public const int LabelWidth = 140, RowHeight = 28, RowPitch = 36, LabelGap = 8;
-        readonly int designWidth;   // the width given, in the 96-DPI layout's pixels (the form scales it later)
+        // The rows not at their default (a dot before them), and where each shown row's line is (for the dots and the
+        // help under the mouse).
+        readonly Dictionary<string, bool> moved = new Dictionary<string, bool>();
+        readonly List<KeyValuePair<Opt, Rectangle>> lines = new List<KeyValuePair<Opt, Rectangle>>();
+        // In pixels of a 96-DPI screen at 100% text, scaled by H, Pitch and LabelW.
+        public const int LabelWidth = 140, RowHeight = 28, RowPitch = 36, LabelGap = 8, DotWidth = 14;
         readonly Action changed;
         // After the rows were laid out again with another height (a locked row shown or hidden): by how much.
         public event Action<int> HeightChanged;
+
+        // A row's height at the scaling and text size now: at least its 28 pixels, more for a larger text.
+        public static int H { get { return Math.Max(Theme.S(RowHeight), Theme.Body.Height + Theme.S(10)); } }
+        // From one row's top to the next one's.
+        public static int Pitch { get { return H + Theme.S(RowPitch - RowHeight); } }
+        // The labels' column in a panel `width` wide (the dot's gutter included): 140 pixels, wider for a larger text,
+        // never more than 45% of the panel.
+        public static int LabelW(int width) { return Math.Min(width * 45 / 100, (int)Math.Round(Theme.S(LabelWidth) * Math.Max(1f, Scaling.Text * 0.9f))); }
+        // A panel of `rows` rows: its height.
+        public static int HeightFor(int rows) { return rows == 0 ? 0 : rows * Pitch - (Pitch - H); }
 
         // `changed`: after a row's new value is in the store. Every window's panel writes the game's
         // settings.ini there (a panel that did not lost its choice to the file's old value: Advanced, 1.2.x).
         public OptionsPanel(Store store, HelpPane help, int width, Opt[] list, Action changed)
         {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             this.store = store;
             this.help = help;
             this.changed = changed;
             options = list;
             BackColor = Theme.Surface;
             Width = width;
-            designWidth = width;
             foreach (Opt o in options)
             {
                 Opt row = o;
-                Label l = Theme.RowLabel(o.Label, 0, 0, RowHeight);
-                // A label wider than its column ("Render scale (upscaler off)") ran under the row's control: it is
-                // set in the small face, wrapped onto two lines where it needs them, inside the column.
-                if (Theme.Unscaled(l.PreferredWidth) > LabelWidth - LabelGap)
-                {
-                    l.AutoSize = false;
-                    l.Font = Theme.Small;
-                    int open = o.Label.IndexOf(" (", StringComparison.Ordinal);
-                    if (open > 0) l.Text = o.Label.Substring(0, open) + "\n" + o.Label.Substring(open + 1);   // its words in brackets on the second line
-                    l.TextAlign = ContentAlignment.MiddleLeft;
-                    l.Size = new Size(LabelWidth - LabelGap, RowHeight);
-                }
+                Label l = Theme.Label(o.Label, Theme.Body, Theme.Text);
                 MouseEventHandler reset = delegate(object sender, MouseEventArgs e)
                 {
                     Opt now = shown[row.Key];
                     Control c = (Control)picks[row.Key];
-                    if (e.Button == MouseButtons.Right && c.Enabled && now != null) picks[row.Key].Picked = Array.IndexOf(now.Values, now.Otherwise);
+                    if (e.Button == MouseButtons.Right && c.Enabled && now != null) picks[row.Key].Picked = Array.IndexOf(now.Values, Defaults.Of(row, store));
                 };
                 l.MouseUp += reset;
+                l.MouseEnter += delegate { Explain(row); };
                 Controls.Add(l);
                 labels[o.Key] = l;
                 shown[o.Key] = null;
                 Make(o, o.Shown(Settings.Dev(store)), reset);
             }
+            Resize += delegate { Lay(); };
             Lay();
             Fill();
         }
+
+        // The rows, as given (Reset page puts these back).
+        public Opt[] Rows { get { return options; } }
+
+        void Explain(Opt o) { if (help != null) help.Row(o, store); }
 
         // The control of row `o` for `view` (its shown copy), in place of the one it had.
         void Make(Opt o, Opt view, MouseEventHandler reset)
@@ -1287,24 +1715,31 @@ namespace Larp
             Control c = row.Kind == Kind.Slider ? new Slider(row) : row.Kind == Kind.Segments ? (Control)new Segmented(row) : new ThemedCombo(row);
             IPick pick = (IPick)c;
             pick.PickedChanged += delegate { OnPick(row, pick.Picked); };
-            c.Enter += delegate { help.Set(row.Label, row.Hint); };
+            c.Enter += delegate { Explain(o); };
+            c.MouseEnter += delegate { Explain(o); };
             c.MouseUp += reset;
-            // A greyed-out control shows no tooltip of its own: the label carries it.
-            Label l = labels[o.Key];
-            if (o.Disabled != null) { tips.SetToolTip(l, o.Disabled); c.Enabled = false; l.ForeColor = Theme.Faint; }
             Controls.Add(c);
             picks[o.Key] = pick;
             shown[o.Key] = view;
             c.Tag = reset;
+            Shade(o);
         }
 
-        // The rows shown (Opt.Shown) one under the other; the panel as tall as they are. The form may have been
-        // scaled since: the 96-DPI layout's places times the panel's own scale.
+        // A disabled control gets no mouse: the panel under it does, and says which row is there.
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            foreach (KeyValuePair<Opt, Rectangle> line in lines)
+                if (line.Value.Contains(e.Location)) { Explain(line.Key); break; }
+        }
+
+        // The rows shown (Opt.Shown) one under the other at the panel's width; the panel as tall as they are.
         void Lay()
         {
-            float k = (float)Width / designWidth;
             bool dev = Settings.Dev(store);
-            int y = 0, n = 0;
+            int y = 0, n = 0, h = H, pitch = Pitch, labelW = LabelW(Width), dot = Theme.S(DotWidth), gap = Theme.S(LabelGap);
+            lines.Clear();
+            SuspendLayout();
             foreach (Opt o in options)
             {
                 // A row of the other control mode (Settings.ShownIn) is not shown either.
@@ -1317,24 +1752,73 @@ namespace Larp
                 Label l = labels[o.Key];
                 c.Visible = l.Visible = view != null;
                 if (view == null) continue;
-                int top = (int)Math.Round(y * k), h = (int)Math.Round(RowHeight * k);
-                if (l.AutoSize) l.Top = top + (int)Math.Round((RowHeight - Theme.Unscaled(l.PreferredHeight)) / 2f * k); else l.SetBounds(0, top, (int)Math.Round((LabelWidth - LabelGap) * k), h);
-                c.SetBounds((int)Math.Round(LabelWidth * k), top, Width - (int)Math.Round(LabelWidth * k), h);
-                y += RowPitch;
+                // A label wider than its column ("Render scale (upscaler off)") is set smaller and wrapped onto two
+                // lines inside the column (its words in brackets on the second line).
+                int room = labelW - dot, rowH = h;
+                l.Font = Theme.Body; l.Text = o.Label; l.AutoSize = true;
+                if (l.PreferredWidth > room)
+                {
+                    // Never cut off: the row as tall as the wrapped label needs (a larger text size).
+                    l.AutoSize = false;
+                    l.Font = Theme.Small;
+                    int open = o.Label.IndexOf(" (", StringComparison.Ordinal);
+                    if (open > 0) l.Text = o.Label.Substring(0, open) + "\n" + o.Label.Substring(open + 1);
+                    l.TextAlign = ContentAlignment.MiddleLeft;
+                    int need = TextRenderer.MeasureText(l.Text, l.Font, new Size(room, 0), TextFormatFlags.WordBreak).Height + Theme.S(4);
+                    rowH = Math.Max(h, need);
+                    l.SetBounds(0, y, room, rowH);
+                }
+                else l.Location = new Point(0, y + (h - l.PreferredHeight) / 2);
+                c.SetBounds(labelW, y + (rowH - h) / 2, Math.Max(Theme.S(60), Width - labelW), h);
+                lines.Add(new KeyValuePair<Opt, Rectangle>(o, new Rectangle(0, y, Width, rowH)));
+                y += pitch + rowH - h;
                 n++;
             }
+            ResumeLayout();
             int was = Height;
-            Height = n == 0 ? 0 : (int)Math.Round((y - (RowPitch - RowHeight)) * k);
+            Height = n == 0 ? 0 : y - (pitch - h);
             if (Height != was && HeightChanged != null && IsHandleCreated) HeightChanged(Height - was);
+            Invalidate();
         }
 
-        // What the controls show, from the store (and the names that depend on another row, made again).
+        // The dots before the rows not at their default.
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(BackColor);
+            int r = Math.Max(1, Theme.S(2));
+            System.Drawing.Drawing2D.SmoothingMode was = e.Graphics.SmoothingMode;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (SolidBrush b = new SolidBrush(Theme.Dim))
+                foreach (KeyValuePair<Opt, Rectangle> line in lines)
+                {
+                    bool on;
+                    if (moved.TryGetValue(line.Key.Key, out on) && on)
+                        e.Graphics.FillEllipse(b, LabelW(Width) - Theme.S(9) - r, line.Value.Y + line.Value.Height / 2 - r, 2 * r, 2 * r);
+                }
+            e.Graphics.SmoothingMode = was;
+        }
+
+        // Row `o` greyed out or not, as HelpText.Why says now.
+        void Shade(Opt o)
+        {
+            string why = HelpText.Why(o, store);
+            Control c = (Control)picks[o.Key];
+            if (c.Enabled != (why == null)) c.Enabled = why == null;
+            Label l = labels[o.Key];
+            l.ForeColor = why == null ? Theme.Text : Theme.Faint;
+            tips.SetToolTip(l, why);
+        }
+
+        // What the controls show, from the store (and the names that depend on another row, made again); the rows
+        // greyed out and the dots as the values are now.
         public void Fill()
         {
             filling = true;
             foreach (Opt o in options)
             {
                 Opt view = shown[o.Key];
+                moved[o.Key] = view != null && Defaults.Moved(o, store);
+                Shade(o);
                 if (view == null) continue;
                 IPick pick = picks[o.Key];
                 if (view.NamesFor != null) view.Names = view.NamesFor(store);
@@ -1343,6 +1827,7 @@ namespace Larp
                 ((Control)pick).Invalidate();
             }
             filling = false;
+            Invalidate();
         }
 
         void OnPick(Opt o, int at)
@@ -1359,26 +1844,23 @@ namespace Larp
             if (warn != null && !AskRender(FindForm(), warn, o.Label)) { Fill(); return; }
             store.Set(o.Key, v);
             store.Save();
-            help.Set(o.Label, o.Hint);
+            Explain(o);
             changed();
         }
 
-        // The rows greyed out or not again, after a row's Disabled changed (the Controls page, by the pad found),
-        // and shown or hidden again after Developer mode changed (a locked row: Opt.Shown) or the control mode did
-        // (Settings.ShownIn).
+        // The rows shown or hidden again after Developer mode changed (a locked row: Opt.Shown) or the control mode did
+        // (Settings.ShownIn), and greyed out or not again (a row's Disabled changed: the Controls page, by the pad found).
         public void Grey()
         {
             Lay();
-            foreach (Opt o in options)
-            {
-                ((Control)picks[o.Key]).Enabled = o.Disabled == null;
-                labels[o.Key].ForeColor = o.Disabled == null ? Theme.Text : Theme.Faint;
-                tips.SetToolTip(labels[o.Key], o.Disabled);
-            }
+            foreach (Opt o in options) Shade(o);
         }
 
         // A row's control, by the row's key: which value it shows, and picking one as the player does.
         public int Picked(string key) { return picks[key].Picked; }
         public void Pick(string key, int at) { picks[key].Picked = at; }
+        // Whether a row is greyed out and whether it shows its dot, as the window shows them.
+        public bool Greyed(string key) { return !((Control)picks[key]).Enabled; }
+        public bool Dotted(string key) { bool on; return moved.TryGetValue(key, out on) && on; }
     }
 }

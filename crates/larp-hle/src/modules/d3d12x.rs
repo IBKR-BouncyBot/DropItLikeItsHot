@@ -42,6 +42,13 @@ pub fn use_shader_cache(dir: std::path::PathBuf) {
     larp_gpu::shader_cache::use_shader_cache(dir);
 }
 
+/// The run that plays the title: the folder of the mark that turns device-removed data on for the
+/// starts after a removal without it (`larp_gpu::dred_mark_folder`). Before the title makes its
+/// device; `larp precompile` does not call it, so it never takes the game's mark.
+pub fn dred_mark_folder(dir: std::path::PathBuf) {
+    larp_gpu::dred_mark_folder(dir);
+}
+
 /// Cleans the cache folder `root` of what no run will use again, a few minutes into the run
 /// (`larp_gpu::cache_prune`; `LARP_CACHE_PRUNE`, `LARP_CACHE_MAX_GB`).
 pub fn start_cache_prune(root: std::path::PathBuf) {

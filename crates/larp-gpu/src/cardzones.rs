@@ -163,6 +163,14 @@ thread_local! {
     static SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
+/// With the marks on: what the title records on this thread now ([`SCOPE`]),
+/// for a list whose calls are written down and made on another thread
+/// (`crate::list::thin`); `None` with the marks off.
+#[inline(always)]
+pub(crate) fn recording_scope() -> Option<Option<&'static str>> {
+    on().then(|| SCOPE.get())
+}
+
 /// Says what the title records on this thread from here on (`None`:
 /// nothing named), and what was said before: the name of a zone around
 /// the work recorded meanwhile. For a hook around a stretch of the

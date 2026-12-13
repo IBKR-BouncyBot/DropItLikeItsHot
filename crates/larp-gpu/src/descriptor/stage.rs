@@ -2218,6 +2218,28 @@ fn range(view: &View) -> Option<(u64, u64)> {
 /// for [`IDLE_FRAMES`] frames and of those that answer no more, and ends
 /// the sets of threads that make views no more. Called before a submission
 /// starts, by the thread that submits.
+/// `LARP_DESC_SWEEP_OUTSIDE=1` (off by default; ZerefDragnee1l, larpcity/larp #3986): [`sweep`]
+/// runs before a submission takes the submission lock (`crate::host`'s `Host::submit`) instead of
+/// under it, so the other recording and submitting threads do not wait behind it. What it lets
+/// go of waits for the lists made live before it ([`retire_all`]'s own order), not for the
+/// submission lock; only one thread sweeps every few frames (its frame's exchange). Read once;
+/// live (`larp_core::live`): a flip between the two places it is asked at most sweeps once more
+/// or once less in a submission, and the sweep's own frame check keeps it to one in a few frames.
+pub(crate) fn sweep_outside() -> bool {
+    larp_core::live::DESC_SWEEP_OUTSIDE.on_or(sweep_outside_env)
+}
+
+fn sweep_outside_env() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch::on("LARP_DESC_SWEEP_OUTSIDE");
+        if on {
+            tracing::info!("perf: the staged views' sweep runs before the submission lock (LARP_DESC_SWEEP_OUTSIDE)");
+        }
+        on
+    })
+}
+
 pub(crate) fn sweep() {
     static SWEPT: AtomicU64 = AtomicU64::new(0);
     let frame = crate::frame::current();

@@ -82,8 +82,8 @@ const FIRST_PERSON: i32 = 2;
 
 /// Visibility conditions (`[enable cond, enable exp, visible cond, visible exp]`, `visible exp`
 /// = 1) whose settings are shown. Only 29, the First-Person / secondary controls. Not 5, the
-/// Mouse Sensitivity sliders: larp's mouse look adds its own turn (controls.ini [mouse], the
-/// launcher, F10) after the title's look input, and whether the title's slider would scale it
+/// Mouse Sensitivity sliders: larp's mouse look adds its own turn (bindings.ini's Sensitivity,
+/// F10 > Controls) after the title's look input, and whether the title's slider would scale it
 /// a second time is not known, so ours is the one. Not 19, the in-game HDR switch: larp's HDR
 /// (`hdr`, `LARP_HDR`) sets the swap chain at the start, and the title's switch is not wired to
 /// it.

@@ -279,6 +279,58 @@ fn files() -> &'static HashMap<(String, &'static str), File> {
     FOLDER.get().and_then(|f| f.as_ref().ok()).expect("shader_replace::open succeeded at the start")
 }
 
+/// A digest of every usable replacement (the folder's and, with position fetch on, the 6.10
+/// variants'): each program's bytes, bindings, `.views` and `.interface`, and its wide-heap
+/// form. For the pipelines' warm manifest (`pipeline::manifest`), whose blob names follow from
+/// the replaced programs.
+pub(crate) fn identity() -> [u8; 32] {
+    static IDENTITY: OnceLock<[u8; 32]> = OnceLock::new();
+    *IDENTITY.get_or_init(|| {
+        fn file_into(hash: &mut blake3::Hasher, file: &File) {
+            hash.update(&(file.bytes.len() as u64).to_le_bytes());
+            hash.update(&file.bytes);
+            hash.update(format!("{} {:?} {:?} {} {:?}", file.digest_set, file.bindings, file.views, file.heap, file.interface).as_bytes());
+            match &file.wide {
+                Some(wide) => {
+                    hash.update(&[1]);
+                    file_into(hash, wide);
+                }
+                None => {
+                    hash.update(&[0]);
+                }
+            }
+        }
+        fn set_into(hash: &mut blake3::Hasher, set: &HashMap<(String, &'static str), File>) {
+            let mut keys: Vec<&(String, &'static str)> = set.keys().collect();
+            keys.sort_unstable();
+            hash.update(&(keys.len() as u64).to_le_bytes());
+            for key in keys {
+                hash.update(&(key.0.len() as u64).to_le_bytes());
+                hash.update(key.0.as_bytes());
+                hash.update(key.1.as_bytes());
+                file_into(hash, &set[key]);
+            }
+        }
+        let mut hash = blake3::Hasher::new();
+        match FOLDER.get() {
+            Some(Ok(files)) => set_into(&mut hash, files),
+            _ => {
+                hash.update(b"no shader replacements");
+            }
+        }
+        match VARIANTS.get().filter(|_| crate::posfetch::on()) {
+            Some(variants) => {
+                hash.update(b"position fetch variants");
+                set_into(&mut hash, variants);
+            }
+            None => {
+                hash.update(b"no variants");
+            }
+        }
+        *hash.finalize().as_bytes()
+    })
+}
+
 /// Active replacements that cannot be used with the wide descriptor heap
 /// (the 6.10 variants counted too while position fetch is on).
 pub(super) fn missing_wide_variants() -> usize {
@@ -345,6 +397,17 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     // On by default since 1.3 RC3 (#257: a tester's game drew the PQ output with the rebuilt program, so
     // without it no tone mapper engaged); `LARP_HDR_PQ_REBUILD=0` leaves the copy out.
     let pq_rebuild = !std::env::var("LARP_HDR_PQ_REBUILD").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false"));
+    // `<hash>.<stage>.lamp.dxil` (`LARP_LAMP_SHADOW_FIX`) and `<hash>.<stage>.leaf.dxil`
+    // (`LARP_SUN_LEAF_ALPHA`): zeldapkmn/larp-RT's fixes of the ray-traced lamp shadows and of the
+    // sun's shadows through see-through surfaces, on since 1.4 (`=0` turns each off), in place of the
+    // plain (or `.atlas`) one where the switch is on, else not read (sorted after both, each takes
+    // their place). The `.lamp` ones are made from the `.atlas` ones and read the atlas in its
+    // layout: read only with that layout on.
+    let lamp_switch = std::env::var("LARP_LAMP_SHADOW_FIX").ok();
+    let (lamp, leaf) = port_variants(lamp_switch.as_deref(), std::env::var("LARP_SUN_LEAF_ALPHA").ok().as_deref(), atlas);
+    if !lamp && port_switch_on(lamp_switch.as_deref()) {
+        tracing::info!("shader replacement: the lamp shadow fix (LARP_LAMP_SHADOW_FIX) needs the shadow atlas layout (LARP_SHADOW_ATLAS_LAYOUT=0 is set): left out");
+    }
     for path in paths {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let hdr = name.ends_with(".hdr.dxil");
@@ -372,6 +435,14 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         if unvignetted && !novig {
             continue;
         }
+        let lamp_fix = name.ends_with(".lamp.dxil");
+        if lamp_fix && !lamp {
+            continue;
+        }
+        let leaf_alpha = name.ends_with(".leaf.dxil");
+        if leaf_alpha && !leaf {
+            continue;
+        }
         match load(&path) {
             Ok((key, file)) => {
                 if hdr {
@@ -383,7 +454,13 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
                 if unvignetted {
                     tracing::info!(file = %path.display(), "shader replacement: Vignette Off's (LARP_NO_VIGNETTE=1)");
                 }
-                if variant || unvignetted || !(atlas && files.contains_key(&key)) {
+                if lamp_fix {
+                    tracing::info!(file = %path.display(), "shader replacement: the lamp shadow fix's (LARP_LAMP_SHADOW_FIX, zeldapkmn/larp-RT)");
+                }
+                if leaf_alpha {
+                    tracing::info!(file = %path.display(), "shader replacement: the sun shadows' alpha test's (LARP_SUN_LEAF_ALPHA, zeldapkmn/larp-RT)");
+                }
+                if variant || unvignetted || lamp_fix || leaf_alpha || !(atlas && files.contains_key(&key)) {
                     files.insert(key, file);
                 }
             }
@@ -463,6 +540,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             }
         }
     }
+    #[cfg(feature = "diagnostics")]
+    counted_variants(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),
@@ -473,6 +552,60 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         "shader replacements: folder read"
     );
     Ok(files)
+}
+
+/// Diagnostics builds: a replacement compiled with its ray-tracing position counters
+/// (`rt-counts\<name>`, the build's `-DLARP_RT_COUNTS=1` variant, larpcity/larp 5ea84561e) takes
+/// the place of the plain one, which has no counters' atomics; its wide form likewise from
+/// `rt-counts\heap-2097152\`. Where a variant is missing the plain file stays (its counts read 0).
+#[cfg(feature = "diagnostics")]
+fn counted_variants(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    let counted = dir.join("rt-counts");
+    if !counted.is_dir() {
+        return;
+    }
+    let mut taken = 0u64;
+    for file in files.values_mut() {
+        let Some(name) = file.path.file_name().map(std::ffi::OsStr::to_owned) else {
+            continue;
+        };
+        let path = counted.join(&name);
+        if !path.is_file() {
+            continue;
+        }
+        match load(&path) {
+            Ok((_, with)) => {
+                file.path = with.path;
+                file.bytes = with.bytes;
+                file.digest_set = with.digest_set;
+                file.bindings = with.bindings;
+                taken += 1;
+            }
+            Err(why) => {
+                *refused += 1;
+                tracing::warn!(file = %path.display(), "shader replacement with counters refused: {why}; the plain one is used");
+                continue;
+            }
+        }
+        let wide_path = counted.join("heap-2097152").join(&name);
+        if let Some(wide) = file.wide.as_mut()
+            && wide_path.is_file()
+        {
+            match load(&wide_path) {
+                Ok((_, with)) => {
+                    wide.path = with.path;
+                    wide.bytes = with.bytes;
+                    wide.digest_set = with.digest_set;
+                    wide.bindings = with.bindings;
+                }
+                Err(why) => {
+                    *refused += 1;
+                    tracing::warn!(file = %wide_path.display(), "wide shader replacement with counters refused: {why}");
+                }
+            }
+        }
+    }
+    tracing::info!(taken, "shader replacements: the ray-tracing counters' variants taken (diagnostics build)");
 }
 
 /// The (hash, stage name, stage) a file of the folder is for, by its name:
@@ -582,6 +715,18 @@ fn read_interface(path: &Path) -> Result<Interface, String> {
     Ok(f)
 }
 
+/// Whether the `.lamp` and the `.leaf` replacements are read, from `LARP_LAMP_SHADOW_FIX` and
+/// `LARP_SUN_LEAF_ALPHA` (each on since 1.4: unset is on, `0` turns it off) and whether the shadow
+/// atlas layout is on (`atlas`), which the `.lamp` ones need.
+fn port_variants(lamp: Option<&str>, leaf: Option<&str>, atlas: bool) -> (bool, bool) {
+    (port_switch_on(lamp) && atlas, port_switch_on(leaf))
+}
+
+/// A port switch's value: on unless `0`.
+fn port_switch_on(value: Option<&str>) -> bool {
+    value.is_none_or(|v| v.trim() != "0")
+}
+
 /// Whether the `.novig` replacements are read: `LARP_NO_VIGNETTE=1` (Vignette Off; `tint` keeps
 /// the radial edge colour, so the plain one) and tone mapping off.
 fn no_vignette_variant(value: Option<&str>, tonemap: bool) -> bool {
@@ -612,7 +757,7 @@ fn rebuilt_pq_taken(name: &str, switch: bool) -> bool {
 fn load(path: &Path) -> Result<((String, &'static str), File), String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let Some((hash, stage, kind)) =
-        key(name, ".hdr.dxil").or_else(|| key(name, ".atlas.dxil")).or_else(|| key(name, ".novig.dxil")).or_else(|| key(name, ".dxil"))
+        [".hdr.dxil", ".atlas.dxil", ".novig.dxil", ".lamp.dxil", ".leaf.dxil", ".dxil"].iter().find_map(|v| key(name, v))
     else {
         return Err(
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.dxil (or .views, a declaration)".to_owned()
@@ -1195,5 +1340,35 @@ mod tests {
         let mut names = [PathBuf::from("07c93bfb77fecebb.compute.dxil"), PathBuf::from(variant)];
         names.sort();
         assert_eq!(names[0], PathBuf::from(variant));
+    }
+
+    #[test]
+    fn lamp_and_leaf_variants_name_their_program_and_are_read_after_the_others() {
+        for (name, suffix) in
+            [("07c93bfb77fecebb.compute.lamp.dxil", ".lamp.dxil"), ("9701445db7a7e2f9.compute.leaf.dxil", ".leaf.dxil")]
+        {
+            let hash = &name[..16];
+            assert_eq!(key(name, suffix).map(|(h, s, _)| (h, s)), Some((hash.to_owned(), "compute")));
+            assert!(key(name, ".dxil").is_none(), "{name}");
+        }
+        // `read` relies on the order: the `.lamp` variant comes after the `.atlas` and the plain file,
+        // and so takes their place.
+        let mut names = [
+            PathBuf::from("07c93bfb77fecebb.compute.lamp.dxil"),
+            PathBuf::from("07c93bfb77fecebb.compute.dxil"),
+            PathBuf::from("07c93bfb77fecebb.compute.atlas.dxil"),
+        ];
+        names.sort();
+        assert_eq!(names[2], PathBuf::from("07c93bfb77fecebb.compute.lamp.dxil"));
+        let mut names = [PathBuf::from("9701445db7a7e2f9.compute.leaf.dxil"), PathBuf::from("9701445db7a7e2f9.compute.dxil")];
+        names.sort();
+        assert_eq!(names[1], PathBuf::from("9701445db7a7e2f9.compute.leaf.dxil"));
+        // On by default (`0` turns each off); the `.lamp` ones only with the atlas layout.
+        assert_eq!(port_variants(None, None, true), (true, true));
+        assert_eq!(port_variants(None, None, false), (false, true));
+        assert_eq!(port_variants(Some("1"), Some(" 1 "), true), (true, true));
+        assert_eq!(port_variants(Some(" 0 "), Some("0"), true), (false, false));
+        assert_eq!(port_variants(Some("1"), Some("0"), false), (false, false));
+        assert_eq!(port_variants(Some("0"), Some("1"), false), (false, true));
     }
 }

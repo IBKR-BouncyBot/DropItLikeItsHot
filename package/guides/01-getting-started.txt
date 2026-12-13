@@ -1,0 +1,82 @@
+dilih-stable 1.4 - getting started
+==================================
+
+dilih-stable runs the Xbox Series version of the game on a Windows PC. You need your own copy of the
+game (the Xbox Series files, with game_scarlett_master.exe and shaders.rpf in its folder). Nothing
+from the game comes with dilih-stable.
+
+
+What you need
+-------------
+- Windows 10 or 11, 64-bit.
+- A DirectX 12 graphics card with ray tracing and mesh shaders: NVIDIA RTX 20 series or newer,
+  AMD RX 6000 or newer, or Intel Arc. GeForce GTX 10 cards are not supported (most of the world
+  does not draw on them).
+- 16 GB of RAM at least, 32 GB recommended. The game on an SSD.
+- A current graphics driver. DLSS needs an NVIDIA RTX card; other cards use AMD FSR.
+- Resizable BAR on in the BIOS is recommended.
+- Some free space on C: for the shader cache (it grows to several GB). See 07-where-files-live.txt.
+
+
+Install
+-------
+1. Unzip the download into a new, empty folder. Not inside the game's folder and not in
+   Program Files. Any drive is fine.
+2. Start dilih-stable.exe.
+   If Windows SmartScreen or your antivirus warns: the launcher is new and not signed, so a few
+   scanners guess. The source is public (GPL); bin\SOURCE-OFFER.txt says how to get it.
+
+
+The first start
+---------------
+- The launcher looks for the game by itself (in the folders beside dilih-stable's folder). If it
+  does not find it, it asks: pick game_scarlett_master.exe in the game's folder. You can change it
+  later on Settings > Game & Folders > Game.
+- Your saves, settings and shader cache live in your Windows user folder
+  (%LOCALAPPDATA%\dilih-stable), not in the install folder. Every version uses the same place, so an
+  update finds them without copying anything.
+- Coming from an older version (larp-dilih 1.3 or older)? Unzip the new one into its own folder and start
+  it. If the old folder is next to it, the launcher offers to copy its saves over (only when you have
+  none in your user folder yet; nothing is ever overwritten). If you unzipped 1.4 over an old
+  folder, its saves are copied into your user folder by themselves, and its cache can be moved.
+  The launcher tells you what it did.
+- Settings start at the console's own defaults (Xbox Series X). You do not have to change anything.
+
+
+Play
+----
+1. Press Play (bottom right, on every tab).
+2. On an NVIDIA card the first Play asks once for administrator rights: larp puts a larger shader heap
+   into its NVIDIA driver profile, which prevents GPU crashes. Say yes. If you say no, the Play tab
+   shows "NVIDIA shader heap: not set" with a Set (admin) button until you do.
+3. Shader preparation: before the game starts the first time, the launcher prepares the game's shaders
+   in a "Preparing shaders" window with a progress bar and the time left. The first time this takes a
+   while (many minutes, longer on processors with fewer cores). Later it only does what changed (after an
+   update, a driver update, some setting changes, or new pipelines from your last session). Cancel starts
+   the game at once; the next Play goes on where it stopped.
+4. The game starts. The first trip into the world is the slowest and may stutter a little while the
+   last pipelines are made. Later starts are much faster.
+
+
+In the game
+-----------
+- F10 opens larp's settings menu (on a controller: L3 + Start).
+- F1 or F9 shows the performance panel (frame rate, frame time, memory).
+- F7 switches first person on and off.
+- F2 frees the mouse pointer.
+Most settings are in both the launcher and F10: a change in one shows in the other.
+
+
+Updating
+--------
+When a newer version is out, "Update to X.Y" shows above Play. It checks the download, keeps your keys
+and add-ons, and restarts the launcher. Your saves, settings and cache are in your user folder and are
+not touched. The files it replaces are kept in update\before-<version>\.
+Or unzip the new version into a new folder and start it: it finds your saves in your user folder.
+
+
+Next
+----
+02-settings-guide.txt       what the settings do and what they cost
+03-controls.txt             keyboard and mouse, controllers, changing keys
+06-troubleshooting.txt      when something goes wrong, and how to report a bug

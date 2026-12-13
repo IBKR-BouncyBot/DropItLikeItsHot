@@ -462,6 +462,7 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     }
     match kind {
         abi::LOG_ERROR | abi::LOG_WARN => {
+            crate::fg_hang::note(text);
             static SEEN: Mutex<Option<std::collections::HashMap<String, u64>>> = Mutex::new(None);
             // Without its leading `[time][thread]` marks, which change.
             let key = text.rsplit(']').next().unwrap_or(text).trim().to_owned();
@@ -1043,6 +1044,38 @@ pub(crate) fn resizing() {
         *given = Given::OFF;
         SHOWN.store(0, Relaxed);
     }
+}
+
+/// Frame generation switched off now, for the next present, and the options
+/// forgotten, so the next present that tags a frame switches it on again
+/// (`crate::fgresume`'s re-arm: off at one present, on at the next, as
+/// vodka's `dlssg_rearm`). `size` and `buffers` as [`present`] gives them.
+pub(crate) fn rearm(size: [u32; 2], buffers: u32) {
+    if !ready() {
+        return;
+    }
+    let Some(functions) = FUNCTIONS.get() else { return };
+    let mut given = given();
+    if given.on {
+        let mut options = abi::DlssgOptions::new(abi::DLSSG_OFF);
+        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+        options.num_back_buffers = buffers;
+        options.color_width = size[0];
+        options.color_height = size[1];
+        options.on_error_callback = Some(present_error);
+        options.num_frames_to_generate = 1;
+        let viewport = abi::ViewportHandle::new(VIEWPORT);
+        // SAFETY: filled options for the viewport, on the presenting thread.
+        let code = unsafe { (functions.dlssg_set_options)(&viewport, &options) };
+        tracing::info!(code, result = abi::result_name(code), "Skodar frame generation: switched off to be switched on again");
+    }
+    *given = Given::OFF;
+    SHOWN.store(0, Relaxed);
+}
+
+/// Whether Streamline's out-of-VRAM warning was the last heard.
+pub(crate) fn out_of_vram() -> bool {
+    OUT_OF_VRAM.load(Relaxed)
 }
 
 /// Frames the driver showed for the title's last presented one (its own and

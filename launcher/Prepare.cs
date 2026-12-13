@@ -23,6 +23,29 @@ namespace Larp
             return mode != "on";
         }
 
+        // After a new version or a Bring over, the first Prepare that Play starts adds `--used-only` (Nipeno's launcher
+        // 1.3.4 PR): the pipelines you used and every compute pipeline first; the next `--if-needed` one makes the rest,
+        // as its stamp then says "mode used" (larp-gpu precompile need()). The Prepare shaders button still does all.
+        public const string UsedFirstKey = "prepare_used_first";   // launcher.ini: "1" until such a Prepare ends whole
+
+        public static void UsedFirstNext(Store s) { s.Set(UsedFirstKey, "1"); }
+
+        // Whether this precompile (`byPlay`: Play's, not the button's) does the used ones first.
+        public static bool UsedFirst(Store s, bool byPlay) { return byPlay && s.Get(UsedFirstKey, "") == "1"; }
+
+        // The flag after a precompile: cleared once one ends whole (code 0, not cancelled). The caller saves.
+        public static void Ended(Store s, int code, bool cancelled)
+        {
+            if (code != 0 || cancelled) return;
+            s.Set(UsedFirstKey, "");
+        }
+
+        // larp's arguments before the game's files.
+        public static string Args(bool ifNeeded, bool usedOnly)
+        {
+            return "precompile --progress" + (ifNeeded ? " --if-needed" : "") + (usedOnly ? " --used-only" : "");
+        }
+
         // A `progress <done>/<total> <phase> <seconds left>` line of larp precompile's; false for any other line.
         // The seconds are the whole precompile's (larp-gpu precompile/eta.rs), `?` (here -1) while not known yet.
         public static bool Progress(string line, out long done, out long total, out string phase, out long left)
@@ -67,10 +90,12 @@ namespace Larp
             StreamWriter w = null;
             try { Directory.CreateDirectory(Path.GetDirectoryName(log)); w = new StreamWriter(log, false, new UTF8Encoding(false)); w.AutoFlush = true; }
             catch (Exception) { }
+            // The folders it prints have the Windows user name: <user> in the log, as in the bug report (issue #309).
+            Func<string, string> scrub = BugReport.LineScrub();
             DataReceivedEventHandler on = delegate(object sender, DataReceivedEventArgs e)
             {
                 if (e.Data == null) return;
-                if (w != null) lock (w) { try { w.WriteLine(e.Data); } catch (ObjectDisposedException) { } }
+                if (w != null) lock (w) { try { w.WriteLine(scrub(e.Data)); } catch (ObjectDisposedException) { } }
                 long done, total, left; string phase;
                 if (Progress(e.Data, out done, out total, out phase, out left))
                     try { owner.BeginInvoke((MethodInvoker)delegate { form.Show(owner, phase, done, total, left); }); }

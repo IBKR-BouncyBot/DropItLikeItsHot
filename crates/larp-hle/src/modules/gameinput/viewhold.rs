@@ -6,7 +6,7 @@
 //! (`LARP_VIEW_FIRST_PERSON`): with it out, this is the controller's way into first person. The
 //! game does not see that press. A shorter press still steps the game's camera: the button is held back from the game while it is down and given as a short
 //! press of [`TAP`] when it comes up. In the game's menus, the map, pause and the F10 menu
-//! (`crate::mouselook::menu_now`, [`super::f10_open`]) a press goes through untouched, as with the
+//! (`crate::mouselook::menu_or_paused`, [`super::f10_open`]) a press goes through untouched, as with the
 //! option off.
 //!
 //! It works on the host pads joined ([`super::merged`]), before the keyboard's stand-in presses
@@ -138,7 +138,7 @@ pub(super) fn poll(mut pad: PadState) -> (PadState, bool) {
         return (pad, false);
     }
     let down = pad.buttons & VIEW != 0;
-    let menu = on && down && state.press == Press::Up && (super::f10_open() || crate::mouselook::menu_now());
+    let menu = on && down && state.press == Press::Up && (super::f10_open() || crate::mouselook::menu_or_paused().is_some());
     let step = state.step(down, on, menu, Instant::now());
     drop(state);
     if step.view {

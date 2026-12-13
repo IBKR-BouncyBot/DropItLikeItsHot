@@ -70,6 +70,12 @@ pub(crate) fn counts() -> (u64, u64) {
     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
 }
 
+/// [`build`]'s key: what a translation follows from, for the pipelines' warm manifest
+/// (`pipeline::manifest`).
+pub(crate) fn translator_key() -> [u8; 32] {
+    *build()
+}
+
 /// What identifies this translator: the BLAKE3 of its sources
 /// (`larp_shader::sources`: the rules by hash are not among them, each
 /// program's key takes its own, [`cached`]), of this file (the entries' encoding), of
@@ -110,6 +116,7 @@ fn build() -> &'static [u8; 32] {
             u8::from(larp_shader::emit::host_uses_wave32()),
             u8::from(larp_shader::emit::nv_user_zero()),
             u8::from(larp_shader::emit::bvh_fences()),
+            u8::from(larp_shader::emit::heap_first_lane()),
             u8::from(larp_shader::emit::loop_exit()),
             u8::from(larp_shader::emit::join_edges()),
             u8::from(larp_shader::emit::mad64_carry_dwords()),

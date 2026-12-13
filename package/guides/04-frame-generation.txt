@@ -1,0 +1,56 @@
+dilih-stable 1.4 - frame generation
+===================================
+
+Frame generation makes pictures between the game's own frames. Motion looks smoother; the game does not
+respond faster. Start with 2x.
+
+Where: Settings > Upscaling & Frame generation (Frame generation, Frame generator, Frame gen. backend,
+MFG Unlocker), or F10 in the game. Frame generation works with DLSS, FSR, or with the upscaler off.
+
+
+The generators
+--------------
+Automatic   The default: the best one your card can run (below).
+Skodar      NVIDIA's DLSS frame generation through NVIDIA Streamline, which shows and paces the frames.
+            Automatic picks it on RTX 40 and 50 cards. Streamline comes with dilih-stable (bin\streamline).
+DLSS        NVIDIA's DLSS frame generation, shown and paced by larp (or through Streamline with the
+            "Frame gen. backend" row).
+AMD FSR     Any card, 2x.
+MVFG        larp's own, from the game's motion vectors: any card, up to 4x.
+
+If you pick a generator your card cannot run, you get Automatic's instead.
+
+
+Which cards can do what
+-----------------------
+  Card              Without the MFG Unlocker      With the MFG Unlocker
+  RTX 50            Skodar / DLSS up to 4x        the same (not needed)
+  RTX 40            Skodar / DLSS 2x              Skodar / DLSS up to 4x
+  RTX 20 and 30     FSR (DLSS still upscales)     DLSS 2x (Skodar is refused on these cards)
+  GTX, AMD, Intel   FSR                           FSR
+
+- FSR makes 2x and MVFG up to 4x on any card.
+- Cards with less than 10 GB are held to 2x (3x and 4x filled 8 GB cards until the driver reset them).
+- RTX 40 without the add-on: F10 > Frame generation > "dlss_mfg_unlock" (off by default) offers 3x and
+  4x with Skodar or the Streamline backend. RTX 40 has no hardware frame pacing past 2x.
+
+
+The MFG Unlocker add-on
+-----------------------
+The MFG Unlocker is a third-party mod, not part of larp. It unlocks DLSS frame generation on cards
+NVIDIA does not offer it on: 2x on RTX 20 and 30, 3x and 4x on RTX 40. RTX 50 cards need nothing.
+
+- Install: the Add-ons tab > MFG Unlocker > Install. It downloads the latest release from its GitHub
+  page, checks it against the release's checksums, puts it in bin\mfg\ and turns the "MFG Unlocker" row
+  on. Verify and Remove are on the same card.
+- Then Frame generator "Automatic" or "DLSS" uses DLSS frame generation.
+
+
+Tips
+----
+- On a base of about 30 fps the generated pictures come unevenly: keep Frame pacing at Smooth (the
+  default).
+- With Frame pacing at Cap and the cap at 30 or 40, the game's real frames stay at that rate; frame
+  generation only multiplies the pictures. Use Smooth, or a cap of 60, if the game feels sluggish.
+- Generated frames do not count as the game running faster; the performance panel (F1 or F9) shows both.
+- If the game closes with a GPU crash, try frame generation at 2x or off first (06-troubleshooting.txt).

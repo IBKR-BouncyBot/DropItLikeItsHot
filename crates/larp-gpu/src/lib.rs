@@ -21,6 +21,7 @@ mod hitch;
 /// The heartbeat line every 5 minutes and the shader cache's counts (1.3).
 pub mod heartbeat;
 pub mod framewaits;
+pub mod waitprof;
 pub mod monitor;
 pub mod mfg_unlock;
 pub mod framecap;
@@ -81,12 +82,16 @@ mod shows;
 pub mod tableslots;
 pub mod bvh;
 /// `LARP_D3D12_BACKGROUND`: the runtime's background shader work off unless `=1` (since 1.3 RC4).
-mod background;
+pub mod background;
+/// `LARP_D3D_BG_IDLE`: the driver's background compile threads at idle priority when the runtime refused to stop them.
+mod bgidle;
 /// `LARP_VIEW_PASS_AHEAD` (on unless `=0`): the view heap's buffer-view pass made ahead of the frame.
 mod viewpass;
 pub mod dlss;
 pub mod dlssfg;
 mod fgresume;
+/// Frame generation's timed-out waits before a removal (issue #351).
+mod fg_hang;
 mod gbuffer;
 mod rrdecode;
 mod rrhold;
@@ -109,6 +114,8 @@ mod cpusample;
 pub mod descriptor;
 pub mod device;
 mod bindfast;
+/// CPU-side ports from other forks, each off behind its own switch (`LARP_MIPS_SEND_FAST`, ...).
+mod cpuports;
 mod draw;
 mod perf_flags;
 pub mod dxgi;
@@ -126,6 +133,8 @@ mod copyslab;
 mod bufahead;
 mod hoststall;
 mod fillclose;
+/// `LARP_PREP_TIMES`: submit-time preparing by stage and step kind.
+mod preptimes;
 mod formatviews;
 mod halves;
 pub mod hdr;
@@ -152,6 +161,8 @@ pub mod list;
 mod loopreport;
 pub mod object;
 pub mod overlay;
+/// `LARP_MOUSE_TRACE=1`: the mouse's path to the screen (larp-frontier's).
+pub mod mousetrace;
 mod output_mode;
 pub mod pipeline;
 mod primitive;
@@ -212,7 +223,8 @@ pub mod wcdemand;
 mod writers;
 
 pub use stall::our_wait_open;
-pub use host::{alt_enter, on_every_report, on_failure, on_frame_thread, on_report, on_window_input, variable_refresh, window_input};
+
+pub use host::{alt_enter, cursor_free, dred_mark_folder, on_every_report, on_failure, on_frame_thread, on_report, on_window_input, variable_refresh, window_input};
 pub use output_mode::set_present_size;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

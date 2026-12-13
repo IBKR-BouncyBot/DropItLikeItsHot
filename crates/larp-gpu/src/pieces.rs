@@ -134,6 +134,45 @@ const OWN: u64 = LARGE / 2;
 /// then waits for: `Host::copies_behind_tiles`), small against what a
 /// buffer holds.
 const CHUNK: u64 = 4 << 20;
+
+/// The chunk a large buffer's memory is mapped in: [`CHUNK`], or 1 MiB with
+/// `LARP_GEOMETRY_CHUNK_MB=1` (read once; `4` or unset: [`CHUNK`]). Smaller chunks hold less
+/// memory beyond the live pieces (their 10 GB card: up to 537 MB held beyond them, 369 MB with 1
+/// MiB), at the cost of more tile mappings on the graphics queue, which the copy queue waits for.
+/// From nerr-kodachrome (kodachromez) patch 15, GPL-3.0-or-later.
+fn chunk() -> u64 {
+    static CHOSEN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *CHOSEN.get_or_init(|| {
+        let asked = std::env::var("LARP_GEOMETRY_CHUNK_MB").ok();
+        let chunk = chunk_of(asked.as_deref());
+        if asked.is_some() {
+            tracing::info!(mb = chunk >> 20, "pieces: large buffers' memory mapped in chunks of this size (LARP_GEOMETRY_CHUNK_MB)");
+        }
+        chunk
+    })
+}
+
+/// [`chunk`] for the switch's text: `1` is 1 MiB; anything else [`CHUNK`].
+fn chunk_of(asked: Option<&str>) -> u64 {
+    match asked.map(str::trim) {
+        Some("1") => 1 << 20,
+        Some("4") | None => CHUNK,
+        Some(other) => {
+            tracing::warn!("LARP_GEOMETRY_CHUNK_MB={other}: not 1 or 4; 4 is used");
+            CHUNK
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_geometry_chunk_is_4_mib_unless_1_is_asked() {
+    assert_eq!(chunk_of(None), 4 << 20);
+    assert_eq!(chunk_of(Some("4")), 4 << 20);
+    assert_eq!(chunk_of(Some(" 1 ")), 1 << 20);
+    assert_eq!(chunk_of(Some("2")), 4 << 20);
+    assert!(chunk_of(Some("1")).is_multiple_of(64 << 10), "whole tiles");
+}
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -265,8 +304,8 @@ enum Rest {
 }
 
 struct Upload {
-    buffer: ID3D12Resource,
-    data: *mut u8,
+    /// (Back to the pool, `LARP_UPLOAD_POOL=1`, when its last copy is retired.)
+    upload: Arc<crate::host::uploadpool::PooledUpload>,
     used: u64,
 }
 
@@ -441,7 +480,7 @@ impl State {
         let sparse = if large {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                CHUNK,
+                chunk(),
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );
@@ -591,7 +630,10 @@ impl State {
     fn cut(&mut self, len: u64, made: Option<Made>) -> Result<(Cut, Option<Made>), Want> {
         if len > OWN_UPLOAD {
             return match made {
-                Some(Made::Own(buffer, data)) => Ok(((buffer, 0, data), None)),
+                Some(Made::Own(upload)) => {
+                    let data = upload.data();
+                    Ok(((upload, 0, data), None))
+                }
                 _ => Err(Want::Own(len)),
             };
         }
@@ -608,7 +650,7 @@ impl State {
         let at = a.used;
         a.used += len16;
         // SAFETY: inside the upload buffer's mapping (`UPLOAD` bytes).
-        Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
+        Ok(((a.upload.clone(), at, unsafe { a.upload.data().add(at as usize) }), spare))
     }
 }
 
@@ -621,28 +663,25 @@ enum Want {
 
 /// Upload memory made for a [`Want`], with no lock held ([`make_upload`]).
 enum Made {
-    Own(ID3D12Resource, *mut u8),
+    Own(Arc<crate::host::uploadpool::PooledUpload>),
     Upload(Upload),
 }
 
 /// A cut of upload memory: the buffer, the offset in it, where the CPU
 /// writes the bytes.
-type Cut = (ID3D12Resource, u64, *mut u8);
+type Cut = (Arc<crate::host::uploadpool::PooledUpload>, u64, *mut u8);
 
 /// The upload memory `want` asks for. Called with no lock held: a creation
 /// is a driver call.
 fn make_upload(want: Want) -> Option<Made> {
     let host = crate::host::host()?;
     Some(match want {
-        Want::Own(len) => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, len)?;
-            Made::Own(buffer, data)
-        }
-        Want::Upload => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, UPLOAD)?;
-            crate::host::name(&buffer, || "the pieces' upload memory".into());
-            Made::Upload(Upload { buffer, data, used: 0 })
-        }
+        // (`LARP_UPLOAD_POOL=1`: from the pool; off: made at its size, as before. Atlas v1.9 C60)
+        Want::Own(len) => Made::Own(crate::host::uploadpool::PooledUpload::take(host, len, "")?),
+        Want::Upload => Made::Upload(Upload {
+            upload: crate::host::uploadpool::PooledUpload::take(host, UPLOAD, "the pieces' upload memory")?,
+            used: 0,
+        }),
     })
 }
 
@@ -856,7 +895,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     finish_go_up(address, id, len, at, buffer, offset);
 }
 
-fn finish_go_up(address: u64, id: u64, len: usize, at: u64, buffer: ID3D12Resource, offset: u64) {
+fn finish_go_up(address: u64, id: u64, len: usize, at: u64, upload: Arc<crate::host::uploadpool::PooledUpload>, offset: u64) {
     let mut g = state();
     let s = g.get_or_insert_with(State::default);
     let Some(to) = s.pieces.get(&address).filter(|p| p.id == id).and_then(|p| Some((s.buffers.get(&p.slot)?.resource.clone(), p.offset)))
@@ -875,7 +914,8 @@ fn finish_go_up(address: u64, id: u64, len: usize, at: u64, buffer: ID3D12Resour
         copy: crate::host::CopyUp {
             class: crate::host::CopyClass::Pieces,
             to,
-            from: buffer,
+            from: upload.resource().clone(),
+            upload: Some(upload),
             offset,
             at: offset_in + at,
             len: len as u64,
@@ -1775,6 +1815,7 @@ mod tests {
                     class: crate::host::CopyClass::Pieces,
                     to: buf_res.clone(),
                     from: dummy_resource(),
+                    upload: None,
                     offset: 0,
                     at: 0,
                     len: MOST,
@@ -1849,6 +1890,7 @@ mod tests {
                     class: crate::host::CopyClass::Pieces,
                     to: buf_res,
                     from: dummy_resource(),
+                    upload: None,
                     offset: 0,
                     at: 0,
                     len: 1024,
@@ -1919,7 +1961,7 @@ mod tests {
 
         // Piece was released while `go_up` was reading title memory: `finish_go_up` aborts,
         // decrements `s.bytes`, and wakes `DRAINED`.
-        finish_go_up(0x1_0000_0000, 42, MOST as usize, 0, dummy_resource(), 0);
+        finish_go_up(0x1_0000_0000, 42, MOST as usize, 0, crate::host::uploadpool::PooledUpload::unpooled(dummy_resource()), 0);
 
         let elapsed = waiter.join().expect("waiter thread completes");
         assert!(
@@ -2001,7 +2043,14 @@ mod tests {
                     if i % 3 == 0 {
                         std::thread::yield_now();
                     }
-                    finish_go_up(address, id, upload_chunk, 0, buf_res.clone(), 0);
+                    finish_go_up(
+                        address,
+                        id,
+                        upload_chunk,
+                        0,
+                        crate::host::uploadpool::PooledUpload::unpooled(buf_res.clone()),
+                        0,
+                    );
                 }
             }));
         }

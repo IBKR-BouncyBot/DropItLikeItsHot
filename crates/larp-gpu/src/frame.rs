@@ -195,6 +195,14 @@ pub(crate) extern "system" fn schedule(
     S_OK
 }
 
+/// Draws a frame over the last second (0 until a second was measured):
+/// `host::meter`'s figure, for choices that depend on how heavy a scene is.
+pub fn draws_per_frame() -> u32 {
+    DRAWS_PER_FRAME.load(Ordering::Relaxed)
+}
+
+pub(crate) static DRAWS_PER_FRAME: AtomicU32 = AtomicU32::new(0);
+
 /// Frames begun so far (frame waits that ended).
 pub fn current() -> u64 {
     FRAME.load(Ordering::Relaxed)
@@ -254,6 +262,7 @@ pub(crate) extern "system" fn wait(
     } else {
         crate::framewaits::Call::EventWait
     });
+    let _profiled = crate::waitprof::frame_event(origin);
     // `LARP_EVEN_PACING`: a blocking origin wait ends one interval after the
     // last frame began (at once where that is past), not at the clock's tick.
     let target = (origin && limit >= interval && even_pacing()).then(|| {

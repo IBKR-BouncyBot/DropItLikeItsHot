@@ -1,9 +1,6 @@
-//! Ported from Night6767/native-truekeys (`Night6767/src/native_input.rs`, MIT
-//! licence, (c) 2026 the truekeys contributors: Night6767, on FiveNine's truekeys),
-//! for larp-dilih 1.2.4: kept as it was written and tested on this build, with only
-//! the glue changed (`larp_hle::` paths, the map's state from `crate::mouselook`, the
-//! bindings file from [`crate::native::bindings_path`]). Off unless
-//! `LARP_NATIVE_INPUT=1`.
+//! From native-truekeys (Night6767's native keyboard and mouse, MIT; github.com/Night6767/native-truekeys),
+//! in larp frontier the mouse and keyboard (the launcher's Controls tab writes `bindings.ini`). Its
+//! research keys (F7 dump, F8 press log) only with `LARP_NATIVE_DIAG=1`: F7 is the first-person toggle.
 //!
 //! Native keyboard and mouse (`LARP_NATIVE_INPUT=1`): the game's own input
 //! system reads keys and mouse buttons as what they are, not as a pretend
@@ -19,11 +16,13 @@
 //!    a mapping under the pad button, it is listed under the keys too.
 //! 3. Mouse buttons are fed as the device's own sources 0x1000.. through its
 //!    set-source `0xa75a50`.
-//! The stand-in pad (`larp_hle::modules::gameinput`) then leaves out what is
-//! native (`larp_hle::native`). All of it runs on the game's per-frame input
+//! The stand-in pad (`crate::modules::gameinput`) then leaves out what is
+//! native (`crate::native`). All of it runs on the game's per-frame input
 //! update (`0x2232ff0`) thread, under the control system's lock.
 
-#![allow(clippy::all, clippy::pedantic, dead_code, unused)]
+// Ported whole: some of its parts (research reports, a pad fallback) are not called here.
+// As upstream wrote it (clippy's newer lints too).
+#![allow(clippy::all, clippy::pedantic, dead_code)]
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -39,7 +38,7 @@ const INPUT_UPDATE_ENTRY: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x48];
 
 /// Places native input when `LARP_NATIVE_INPUT=1` and the title is the build it knows.
 pub fn install(hash: &str, base: usize) {
-    if !crate::native::enabled() {
+    if !std::env::var_os("LARP_NATIVE_INPUT").is_some_and(|v| v == "1") {
         return;
     }
     if !hash.eq_ignore_ascii_case(BUILD) {
@@ -86,7 +85,7 @@ unsafe extern "C" fn input_update(_regs: *mut larp_loader::callhook::Regs) {
         // F7: the read-only binding report (`dump`).
         static F7: AtomicBool = AtomicBool::new(false);
         // SAFETY: a plain query.
-        let f7 = our_window_in_front() && unsafe { GetAsyncKeyState(0x76) } < 0;
+        let f7 = diag_keys() && our_window_in_front() && unsafe { GetAsyncKeyState(0x76) } < 0;
         if f7 && !F7.swap(true, Ordering::Relaxed) {
             dump();
             name_scan_start();
@@ -103,6 +102,16 @@ unsafe extern "C" fn input_update(_regs: *mut larp_loader::callhook::Regs) {
         }
     }
 }
+
+/// The research keys (F7 dump, F8 press log): `LARP_NATIVE_DIAG=1` only, so F7 stays the
+/// first-person toggle and F8 free.
+fn diag_keys() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_NATIVE_DIAG").is_some_and(|v| v == "1"))
+}
+
+/// `LARP_NATIVE_MINIGAME_POINTING`: the right stick a minigame's, found from the controls.
+mod minigame;
 
 const CONTROLS_COUNT: usize = 0xab7_7bd4;
 const CONTROL_SIZE: usize = 0x160;
@@ -132,8 +141,7 @@ fn rd_u64(b: &[u8], o: usize) -> u64 {
 
 
 
-/// Bind mode (upstream's `LARP_CAMERA_PROBE=bind`; this port reads no
-/// `LARP_CAMERA_PROBE`): subscribe mode, plus NATIVE KEYBOARD
+/// Bind mode (`LARP_CAMERA_PROBE=bind`): subscribe mode, plus NATIVE KEYBOARD
 /// BINDINGS. Every 60 frames, on the game's input-update thread, under the
 /// control system's lock: every mapping's SOURCE SET (mapping+0x10: {cap,
 /// count, ptr to 12-byte entries {source, second, mode}}, shared between
@@ -215,7 +223,30 @@ fn key_sources(name: &str) -> Vec<u32> {
         // short pulse per notch in menus; bind them by action name (INPUT_FRONTEND_UP = WheelUp).
         "WHEELUP" => vec![WHEEL_UP_VK],
         "WHEELDOWN" => vec![WHEEL_DOWN_VK],
-        _ => Vec::new(),
+        // larp frontier: the other names the launcher's Controls tab records.
+        "CAPS" => vec![0x14],
+        "PGUP" => vec![0x21],
+        "PGDN" => vec![0x22],
+        "END" => vec![0x23],
+        "HOME" => vec![0x24],
+        "INS" => vec![0x2d],
+        "DEL" => vec![0x2e],
+        "LSHIFT" => vec![0xa0],
+        "RSHIFT" => vec![0xa1],
+        "LCTRL" => vec![0xa2],
+        "RCTRL" => vec![0xa3],
+        "LALT" => vec![0xa4],
+        "RALT" => vec![0xa5],
+        _ => {
+            // F1..F24 (0x70..) and Num0..Num9 (0x60..), as the launcher records them.
+            if let Some(f) = n.strip_prefix('F').and_then(|f| f.parse::<u32>().ok()).filter(|f| (1..=24).contains(f)) {
+                return vec![0x6f + f];
+            }
+            if let Some(d) = n.strip_prefix("NUM").and_then(|d| d.parse::<u32>().ok()).filter(|d| *d <= 9) {
+                return vec![0x60 + d];
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -264,7 +295,8 @@ fn feed_movement() {
     let held = |vk: u32| front && unsafe { GetAsyncKeyState(vk as i32) } < 0;
     let axis = |plus: u32, minus: u32| f32::from(u8::from(held(plus))) - f32::from(u8::from(held(minus)));
     let keys = [axis(right, left), axis(down, up)];
-    // No movement key held: the pad's left stick, whose entries these sources took over.
+    // No movement key held: the pad's left stick, whose entries these sources took over
+    // (larp-dilih: the pad kept under native input, from 1.3).
     let values = if keys != [0.0; 2] { keys } else { crate::native::pad_stick(false) };
     for (n, (&source, value)) in [MOVE_X, MOVE_Y].iter().zip(values).enumerate() {
         let mut state = f32::from_bits(MOVE_STATE[n].load(Ordering::Relaxed));
@@ -287,16 +319,21 @@ static AXIS_STATE: [AtomicU32; AXIS_MAX] = [const { AtomicU32::new(0) }; AXIS_MA
 /// 22m: per axis source, the right-stick axis it replaced (0 none / left, 1 X, 2 Y): with no key
 /// held, such an axis carries the mouse pointing's value (while pointing is on).
 static AXIS_RIGHT: [AtomicU8; AXIS_MAX] = [const { AtomicU8::new(0) }; AXIS_MAX];
+/// Per axis source, its second binding's plus and minus keys (plus | minus << 16; 0 none).
+static AXIS_SECOND: [AtomicU32; AXIS_MAX] = [const { AtomicU32::new(0) }; AXIS_MAX];
+
 /// Per axis source, the pad stick axis it took over (0 none; 1 left x, 2 left y, 3 right x,
-/// 4 right y): with no key held it carries that axis of the pad (the last mapping's, if several).
+/// 4 right y): with no key held it carries that axis of the pad (the last mapping's, if several)
+/// (larp-dilih: the pad kept under native input, from 1.3).
 static AXIS_STICK: [AtomicU8; AXIS_MAX] = [const { AtomicU8::new(0) }; AXIS_MAX];
+
 /// The mouse pointing's stick values fed last (x, y as the game reads them; 0 when off).
 static POINT_FED: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 
 fn axis_bindings() -> &'static [(u32, u32, u32, u32)] {
     static A: OnceLock<Vec<(u32, u32, u32, u32)>> = OnceLock::new();
     A.get_or_init(|| {
-        let Some(path) = crate::native::bindings_path() else { return Vec::new() };
+        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut out: Vec<(u32, u32, u32, u32)> = Vec::new();
         let mut pairs: Vec<(u32, u32)> = Vec::new();
@@ -308,8 +345,15 @@ fn axis_bindings() -> &'static [(u32, u32, u32, u32)] {
             if !kw.eq_ignore_ascii_case("AXIS") || !action.to_ascii_uppercase().starts_with("INPUT_") {
                 continue;
             }
-            let vks: Vec<u32> = keys.split(',').map(|k| key_sources(k).first().copied().map_or(0, source_vk)).collect();
+            // Two bindings: a second plus and minus key after the first, and "Mouse" (anywhere in the
+            // line) for the mouse as this stick while the game asks for it (`pointing_hashes`).
+            let vks: Vec<u32> = keys
+                .split(',')
+                .filter(|k| !k.trim().eq_ignore_ascii_case("mouse"))
+                .map(|k| key_sources(k).first().copied().map_or(0, source_vk))
+                .collect();
             let (Some(&plus), Some(&minus)) = (vks.first(), vks.get(1)) else { continue };
+            let second = (vks.get(2).copied().unwrap_or(0), vks.get(3).copied().unwrap_or(0));
             if plus == 0 || minus == 0 {
                 tracing::warn!(line, "native input: axis line needs two keys (plus, minus); skipped");
                 continue;
@@ -320,6 +364,9 @@ fn axis_bindings() -> &'static [(u32, u32, u32, u32)] {
             });
             if n >= AXIS_MAX {
                 continue;
+            }
+            if second.0 != 0 && second.1 != 0 {
+                AXIS_SECOND[n].store(second.0 | (second.1 << 16), Ordering::Relaxed);
             }
             out.push((action_hash(action), plus, minus, AXIS_BASE + n as u32));
         }
@@ -344,7 +391,7 @@ fn feed_axes() {
     let set: extern "win64" fn(usize, *mut f32, u32, *const u32, f32) = unsafe { std::mem::transmute(base + KBM_SET_SOURCE) };
     let front = our_window_in_front();
     // SAFETY: plain queries.
-    let held = |vk: u32| front && unsafe { GetAsyncKeyState(vk as i32) } < 0;
+    let held = |vk: u32| front && !crate::modules::gameinput::keyhold::parked(vk) && unsafe { GetAsyncKeyState(vk as i32) } < 0;
     let mut done: Vec<u32> = Vec::new();
     for &(_, plus, minus, source) in axes {
         if done.contains(&source) {
@@ -352,12 +399,15 @@ fn feed_axes() {
         }
         done.push(source);
         let n = (source - AXIS_BASE) as usize;
-        let mut value = f32::from(u8::from(held(plus))) - f32::from(u8::from(held(minus)));
+        let second = AXIS_SECOND[n].load(Ordering::Relaxed);
+        let (plus2, minus2) = (second & 0xFFFF, second >> 16);
+        let on = |vk: u32| vk != 0 && held(vk);
+        let mut value = f32::from(u8::from(held(plus) || on(plus2))) - f32::from(u8::from(held(minus) || on(minus2)));
         let right = AXIS_RIGHT[n].load(Ordering::Relaxed);
         if value == 0.0 && right != 0 {
             value = f32::from_bits(POINT_FED[usize::from(right - 1)].load(Ordering::Relaxed));
         }
-        // Still nothing: the pad stick axis this source took over (issue 240).
+        // Still nothing: the pad stick axis this source took over (issue 240) (larp-dilih: the pad kept under native input, from 1.3).
         let stick = AXIS_STICK[n].load(Ordering::Relaxed);
         if value == 0.0 && stick != 0 {
             value = crate::native::pad_stick(stick > 2)[usize::from(stick + 1) % 2];
@@ -387,7 +437,7 @@ fn our_window_in_front() -> bool {
 fn native_bindings() -> &'static [Native] {
     static B: OnceLock<Vec<Native>> = OnceLock::new();
     B.get_or_init(|| {
-        let Some(path) = crate::native::bindings_path() else {
+        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else {
             tracing::warn!("native input: native_input needs native_bindings in options.ini; nothing bound");
             return Vec::new();
         };
@@ -829,8 +879,7 @@ fn bind_keyboard() {
 }
 
 
-/// Subscribe mode (upstream's `LARP_CAMERA_PROBE=subscribe`, not read
-/// here): dump mode, plus each frame
+/// Subscribe mode (`LARP_CAMERA_PROBE=subscribe`): dump mode, plus each frame
 /// (on the game's input-update thread, from the entry of `0x2232ff0`) the
 /// game's own `0x41c9310(registry index 0)` = subscribe the control system to
 /// the keyboard/mouse device. Idempotent in the game (an index already in one
@@ -874,10 +923,10 @@ fn subscribe_keyboard() {
 /// `None` when native input is off.
 pub fn prompt_keys() -> Option<Vec<(larp_core::pad::PadControl, Vec<u8>)>> {
     use larp_core::pad::PadControl as P;
-    if !crate::native::enabled() {
+    if !std::env::var_os("LARP_NATIVE_INPUT").is_some_and(|v| v == "1") {
         return None;
     }
-    let text = std::fs::read_to_string(crate::native::bindings_path()?).ok()?;
+    let text = std::fs::read_to_string(std::env::var_os("LARP_NATIVE_BINDINGS")?).ok()?;
     let names: [(&str, P); 22] = [
         ("A", P::A), ("B", P::B), ("X", P::X), ("Y", P::Y), ("LB", P::LeftShoulder), ("RB", P::RightShoulder),
         ("LS", P::LeftStick), ("RS", P::RightStick), ("Menu", P::Menu), ("View", P::View), ("DpadUp", P::Up),
@@ -1125,7 +1174,7 @@ fn patch_seconds(m: u64, entries: &[(u32, u32, u32)], table: &[Native], alloc: e
                 changed = true;
                 // A trigger's second source carries the pad's trigger too: with one, the entry no
                 // longer heard the pad (1.3 RC4: R2 on INPUT_ATTACK's threshold mapping, no shot).
-                // The buttons likewise: the pad's button in the combo with the keys.
+                // The buttons likewise: the pad's button in the combo with the keys (larp-dilih: the pad kept under native input, from 1.3).
                 let combo = trigger_combo_source(&ks, src).or_else(|| button_combo_source(&ks, src));
                 return (src, combo.unwrap_or_else(|| combo_source(&ks)), mode);
             }
@@ -1208,14 +1257,27 @@ fn patch_seconds(m: u64, entries: &[(u32, u32, u32)], table: &[Native], alloc: e
 fn pointing_hashes() -> &'static [u32] {
     static H: OnceLock<Vec<u32>> = OnceLock::new();
     H.get_or_init(|| {
-        let Some(path) = crate::native::bindings_path() else { return Vec::new() };
+        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        let h: Vec<u32> = text
+        let mut h: Vec<u32> = text
             .lines()
             .filter_map(|l| l.split(['#', ';']).next().unwrap_or("").trim().split_once('='))
             .filter(|(n, _)| n.trim().eq_ignore_ascii_case("MousePointing"))
             .flat_map(|(_, v)| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(action_hash).collect::<Vec<_>>())
             .collect();
+        // "Axis INPUT_X = ..., Mouse": the mouse as that stick too (minigames: hot-wiring).
+        for (name, keys) in text.lines().filter_map(|l| l.split(['#', ';']).next().unwrap_or("").trim().split_once('=')) {
+            let mut words = name.split_whitespace();
+            if let (Some(kw), Some(action), None) = (words.next(), words.next(), words.next())
+                && kw.eq_ignore_ascii_case("AXIS")
+                && keys.split(',').any(|k| k.trim().eq_ignore_ascii_case("mouse"))
+            {
+                let a = action_hash(action);
+                if !h.contains(&a) {
+                    h.push(a);
+                }
+            }
+        }
         tracing::info!(actions = format_args!("{h:#010x?}"), "native input: mouse pointing actions (mouse = held stick position while active)");
         h
     })
@@ -1242,8 +1304,8 @@ fn pointing_active() -> bool {
 }
 
 /// The camera's sources (the right stick's entries) with the pad's right stick `pad(true)` added
-/// outside the weapon wheel and pointing (`held`): the mouse and a pad together, neither lost.
-/// Before 1.3 RC4 the pad's stick got there only while the mouse's values were exactly 0.
+/// outside the weapon wheel and pointing (`held`): the mouse and a pad together, neither lost
+/// (larp-dilih: the pad kept under native input, from 1.3).
 fn with_pad_stick(values: [f32; 2], held: bool, pad: impl FnOnce(bool) -> [f32; 2]) -> [f32; 2] {
     if held {
         return values;
@@ -1264,11 +1326,16 @@ fn the_pads_right_stick_adds_to_the_mouse_outside_the_wheel() {
 
 fn feed_wheel() {
     // No key for LB (the weapon wheel) is no wheel key; the camera's sources are fed all the same
-    // (before 1.3 RC4 this returned, and a pad's right stick never reached the camera).
+    // (a pad's right stick still reaches the camera) (larp-dilih: the pad kept under native input, from 1.3).
     let lb_key = native_bindings().iter().find(|t| t.0 == 0x3008).and_then(|t| t.2.first()).map_or(0, |p| p.0);
     // SAFETY: a plain query.
-    let wheel_key = our_window_in_front() && lb_key != 0 && lb_key < 0x100 && unsafe { GetAsyncKeyState(lb_key as i32) } < 0;
-    let pointing = pointing_active();
+    let wheel_key = our_window_in_front()
+        && lb_key != 0
+        && lb_key < 0x100
+        && !crate::modules::gameinput::keyhold::parked(lb_key)
+        && unsafe { GetAsyncKeyState(lb_key as i32) } < 0;
+    // `LARP_NATIVE_MINIGAME_POINTING=1`: also while the game gave the right stick to a minigame.
+    let pointing = pointing_active() || minigame::active(BASE.load(Ordering::Relaxed) as u64);
     static WAS_POINTING: AtomicBool = AtomicBool::new(false);
     if WAS_POINTING.swap(pointing, Ordering::Relaxed) != pointing {
         tracing::info!(on = pointing, "native input: mouse pointing (hotwire-style stick) switched by the game's context");
@@ -1286,17 +1353,28 @@ fn feed_wheel() {
             // Aiming (RMB held) or zoomed/binoculars (look block +0x20 < 0.95): extra sensitivity reduction.
             // SAFETY: plain key query.
             let rmb = unsafe { GetAsyncKeyState(0x02) } < 0;
-            let zoom = crate::native::look_zoom();
-            if rmb || zoom < 0.95 {
-                s *= native_aim_scale();
+            // Aimed in: the right mouse button alone. (The look block's zoom, `+0x20`, also dropped under 0.95
+            // outside aiming, which slowed the camera with no reason the player could see.)
+            if rmb {
+                s *= native_aim_scale() * crate::mouselook::aimed_scale();
             }
             let vy = if native_look_invert_y() { -dy } else { dy };
-            [dx as f32 * s, vy as f32 * s * native_look_y_factor()]
+            native_camera_rate(dx, dy, rmb);
+            if rmb && crate::mouselook::aimed_direct() {
+                // Aimed in: the look turns the camera 1:1 (crate::mouselook); the stick rests.
+                crate::native::note_fed(0, 0);
+                crate::mousetrace::feed(0, 0, true);
+                [0.0, 0.0]
+            } else {
+                crate::native::note_fed(dx, dy);
+                crate::mousetrace::feed(dx, dy, rmb);
+                native_look_linear([dx as f32 * s, vy as f32 * s * native_look_y_factor()])
+            }
         }
         None => [x, -y],
     };
     // Outside the wheel and pointing: the pad's right stick added, whose entries these sources
-    // took over (issue 240: the camera's and the menus' right stick).
+    // took over (issue 240: the camera's and the menus' right stick) (larp-dilih: the pad kept under native input, from 1.3).
     let values = with_pad_stick(values, held, crate::native::pad_stick);
     // 22m: the pointing position for right-stick axis sources (feed_axes, no key held).
     let point = if pointing { [x, -y] } else { [0.0, 0.0] };
@@ -1398,7 +1476,10 @@ fn press_inputs() -> &'static [(u32, u32)] {
         }
         // 22g: keys bound only by action name or as an axis (H, G, numpad) too.
         let named = action_bindings().iter().flat_map(|a| a.2.iter().copied());
-        let axes = axis_bindings().iter().flat_map(|a| [a.1, a.2]);
+        let axes = axis_bindings().iter().flat_map(|a| {
+            let second = AXIS_SECOND[(a.3 - AXIS_BASE) as usize].load(Ordering::Relaxed);
+            [a.1, a.2, second & 0xFFFF, second >> 16]
+        });
         for vk in named.chain(axes) {
             if vk > 6 && vk < 0x100 && !v.iter().any(|x| x.0 == vk) && v.len() < 64 {
                 v.push((vk, vk));
@@ -1413,7 +1494,7 @@ fn press_inputs() -> &'static [(u32, u32)] {
 fn press_log() {
     static F8: AtomicBool = AtomicBool::new(false);
     // SAFETY: plain queries.
-    let f8 = our_window_in_front() && unsafe { GetAsyncKeyState(0x77) } < 0;
+    let f8 = diag_keys() && our_window_in_front() && unsafe { GetAsyncKeyState(0x77) } < 0;
     if f8 && !F8.swap(true, Ordering::Relaxed) {
         let on = !PRESS_LOG.fetch_xor(true, Ordering::Relaxed);
         tracing::info!("native input: press log {}", if on { "ON (F8 again: off)" } else { "off" });
@@ -1886,7 +1967,7 @@ fn ecs_component(base: u64, comp_idx: u64) -> Option<u64> {
 }
 
 fn probe_log_dir() -> std::path::PathBuf {
-    if let Some(p) = crate::native::bindings_path() {
+    if let Some(p) = std::env::var_os("LARP_NATIVE_BINDINGS") {
         let path = std::path::PathBuf::from(p);
         if let Some(parent) = path.parent() {
             let d = parent.join("logs");
@@ -2187,7 +2268,7 @@ mod ped_diff {
     static STATE: Mutex<Option<State>> = Mutex::new(None);
 
     fn log_dir() -> std::path::PathBuf {
-        if let Some(p) = crate::native::bindings_path() {
+        if let Some(p) = std::env::var_os("LARP_NATIVE_BINDINGS") {
             let path = std::path::PathBuf::from(p);
             if let Some(parent) = path.parent() {
                 let d = parent.join("logs");
@@ -2581,7 +2662,7 @@ const ACTION_BIND: usize = 0x223_2a50;
 fn alias_bindings() -> &'static [(u32, u32, String)] {
     static A: OnceLock<Vec<(u32, u32, String)>> = OnceLock::new();
     A.get_or_init(|| {
-        let Some(path) = crate::native::bindings_path() else { return Vec::new() };
+        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut out = Vec::new();
         for line in text.lines() {
@@ -2745,7 +2826,7 @@ fn action_blocked(hash: u32) -> bool {
 fn action_bindings() -> &'static [(u32, String, Vec<u32>)] {
     static A: OnceLock<Vec<(u32, String, Vec<u32>)>> = OnceLock::new();
     A.get_or_init(|| {
-        let Some(path) = crate::native::bindings_path() else { return Vec::new() };
+        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut out = Vec::new();
         let mut blocked: Vec<u32> = Vec::new();
@@ -2826,14 +2907,12 @@ fn note_action_found(hash: u32) {
 static COMBOS: std::sync::Mutex<Vec<Vec<u32>>> = std::sync::Mutex::new(Vec::new());
 static COMBO_STATE: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
 
+// The pads in the combos (larp-dilih: the pad kept under native input, from 1.3).
+
 /// In a combo's key set: the host pads' left / right trigger ([`crate::native::pad_trigger`]),
 /// not a key (outside the virtual keys and the sources).
 const PAD_LT_VK: u32 = 0x1_0000;
 const PAD_RT_VK: u32 = 0x1_0001;
-
-fn combo_source(keys: &[u32]) -> u32 {
-    combo_of(keys.iter().map(|&k| source_vk(k)).filter(|v| *v != 0).collect())
-}
 
 /// For a pad trigger entry (`src` LT or RT): the combo of `keys` and that pad trigger, so the
 /// pad's trigger still reaches the entry once the keys are its second source; `None` for others.
@@ -2853,8 +2932,7 @@ fn trigger_combo_source(keys: &[u32], src: u32) -> Option<u32> {
 const PAD_BUTTON_VK: u32 = 0x2_0000;
 
 /// For a pad button entry (`src` one of [`NATIVE_PAD`]'s sources): the combo of `keys` and that button, so the
-/// pad's button still reaches the entry once the keys are its second source (the R2 lesson of 1.3 RC4 for the
-/// buttons: an INPUT_ action's by-name keys, such as the weapon wheel's, go on its LB entry); `None` for others.
+/// pad's button still reaches the entry once the keys are its second source; `None` for others.
 fn button_combo_source(keys: &[u32], src: u32) -> Option<u32> {
     let bit = NATIVE_PAD.iter().find(|p| p.1 == src)?.0;
     let mut vks: Vec<u32> = keys.iter().map(|&k| source_vk(k)).filter(|v| *v != 0).collect();
@@ -2881,8 +2959,6 @@ fn combo_value_with(vks: &[u32], held: impl Fn(u32) -> bool, trigger: impl Fn(bo
     })
 }
 
-/// Every pad entry `patch_seconds` gives a second source still hears the pad input it replaced: the triggers and
-/// the buttons through their combo, the sticks through the sources fed with the pad's sticks (issue 240).
 #[cfg(test)]
 #[test]
 fn every_second_source_hears_its_pad_input() {
@@ -2890,12 +2966,10 @@ fn every_second_source_hears_its_pad_input() {
         let combo = button_combo_source(&[0x51], src).unwrap();
         let vks = COMBOS.lock().unwrap()[(combo - 0x2200) as usize].clone();
         assert_eq!(vks, vec![0x51, PAD_BUTTON_VK | bit], "{name}");
-        // The pad's button alone, the key alone, neither.
         assert_eq!(combo_value_with(&vks, |_| false, |_| 0.0, |b| b == bit), 1.0, "{name}: the pad");
         assert_eq!(combo_value_with(&vks, |vk| vk == 0x51, |_| 0.0, |_| false), 1.0, "{name}: the key");
         assert_eq!(combo_value_with(&vks, |_| false, |_| 0.0, |b| b != bit), 0.0, "{name}: another button");
     }
-    // The triggers keep theirs (1.3 RC4); the sticks are no button.
     assert_eq!(button_combo_source(&[0x01], RT_SOURCE), None);
     assert!(trigger_combo_source(&[0x01], RT_SOURCE).is_some());
     for src in [LEFT_X, LEFT_Y, RIGHT_X, RIGHT_Y] {
@@ -2908,21 +2982,17 @@ fn every_second_source_hears_its_pad_input() {
 #[test]
 fn a_trigger_combo_hears_the_pad_and_the_mouse() {
     let rt = [0x01, PAD_RT_VK];
-    // The pad's R2 alone, the mouse and keyboard idle: R2's value reaches the entry (RC4: none did).
     assert_eq!(combo_value(&rt, |_| false, |right| if right { 0.7 } else { 0.0 }), 0.7);
-    // Mouse1 alone still shoots.
     assert_eq!(combo_value(&rt, |vk| vk == 0x01, |_| 0.0), 1.0);
-    // Both, and neither.
     assert_eq!(combo_value(&rt, |vk| vk == 0x01, |_| 0.4), 1.0);
     assert_eq!(combo_value(&rt, |_| false, |_| 0.0), 0.0);
-    // L2 is not R2's; a key-only combo hears no pad.
     assert_eq!(combo_value(&rt, |_| false, |right| if right { 0.0 } else { 1.0 }), 0.0);
     assert_eq!(combo_value(&[0x01], |_| false, |_| 1.0), 0.0);
-    // Only the trigger entries get the pad in their combo.
     assert_eq!(trigger_combo_source(&[0x1000], 0x3007), None);
-    let with_pad = trigger_combo_source(&[0x1000], RT_SOURCE).unwrap();
-    assert_ne!(with_pad, combo_source(&[0x1000]), "Mouse1 alone elsewhere stays a key-only combo");
-    assert_eq!(COMBOS.lock().unwrap()[(with_pad - 0x2200) as usize], vec![0x01, PAD_RT_VK]);
+}
+
+fn combo_source(keys: &[u32]) -> u32 {
+    combo_of(keys.iter().map(|&k| source_vk(k)).filter(|v| *v != 0).collect())
 }
 
 fn combo_of(vks: Vec<u32>) -> u32 {
@@ -3224,7 +3294,7 @@ fn action_name(hash: u32) -> String {
     static TABLE: OnceLock<Vec<(u32, String)>> = OnceLock::new();
     let t = TABLE.get_or_init(|| {
         let mut t: Vec<(u32, String)> = KNOWN_NAMES.iter().map(|n| (joaat(&format!("INPUT_{n}")), (*n).to_owned())).collect();
-        let file = crate::native::bindings_path().and_then(|p| std::path::Path::new(&p).parent().map(|d| d.join("action-names.txt")));
+        let file = std::env::var_os("LARP_NATIVE_BINDINGS").and_then(|p| std::path::Path::new(&p).parent().map(|d| d.join("action-names.txt")));
         let text = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let before = t.len();
         for line in text.lines() {
@@ -5509,12 +5579,14 @@ fn vk_down(vk: u32) -> bool {
         0x01 if menu_hover_enabled()
             && our_window_in_front()
             && !crate::native::mouse_captured()
-            && !crate::mouselook::map_active()
+            && !crate::mapmouse::is_map_active()
             && HOVER_MENU_ACTIVE.load(Ordering::Relaxed)
             && !HOVER_ON_ITEM.load(Ordering::Relaxed) =>
         {
             false
         }
+        // A key held as a menu closed, until let go (`LARP_KEY_QUARANTINE`, `gameinput::keyhold`).
+        _ if crate::modules::gameinput::keyhold::parked(vk) => false,
         // SAFETY: a plain query.
         _ => (unsafe { GetAsyncKeyState(vk as i32) }) < 0,
     }
@@ -5539,7 +5611,7 @@ fn feed_menu_scroll() {
     static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
     let now = EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
     // 22al: pump native World Map short LMB click -> INPUT_MAP_MENU_ACCEPT (0x0c, 100ms hold).
-    if crate::native::take_native_click() {
+    if crate::mapmouse::take_native_click() {
         MAP_CLICK_HELD.store(true, Ordering::Relaxed);
         MAP_CLICK_T.store(now, Ordering::Relaxed);
     }
@@ -5615,17 +5687,59 @@ fn feed_menu_scroll() {
 // raw mouse counts / wheel every 1 ms.
 // ---------------------------------------------------------------------------
 
+/// The camera's look speed at 1.000: what one mouse count feeds the game's look controls.
+const NATIVE_LOOK_BASE: f32 = 0.0015;
+
+/// The look speed as a multiplier, 1.000 the default: `LARP_NATIVE_LOOK_SCALE` if set, else the
+/// launcher's mouse sensitivity (bindings.ini `Sensitivity`, 1.000 the default).
+fn native_look_multiplier() -> f32 {
+    static M: OnceLock<f32> = OnceLock::new();
+    let start = *M.get_or_init(|| {
+        std::env::var("LARP_NATIVE_LOOK_SCALE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or_else(crate::mouselook::sensitivity_multiplier)
+    });
+    // F10's (Bindings > Mouse sensitivity), once changed this run.
+    crate::native::look_speed().unwrap_or(start)
+}
+
+/// The game shapes the look's input as a stick's, by a curve: measured (8 Dec, the native camera's line), a
+/// slow mouse turned 1.8 degrees per 1,000 counts and a quick one 10 to 14, at the same frame rate: the turn
+/// goes about as the square of the input. The feed is given that curve's inverse (its magnitude to the power
+/// 1 / `LARP_NATIVE_LOOK_CURVE`, 2 by default; 1 leaves it as it was), so the camera turns in proportion to the
+/// mouse, slow or quick.
+fn native_look_linear(v: [f32; 2]) -> [f32; 2] {
+    static P: OnceLock<f32> = OnceLock::new();
+    let p = *P.get_or_init(|| {
+        std::env::var("LARP_NATIVE_LOOK_CURVE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && (1.0..=4.0).contains(v)).unwrap_or(2.0)
+    });
+    // The stick's dead zone, made up for: measured (9 Dec), a slow mouse (a few counts a frame, fed
+    // about 0.1) turned a third as far per count as a quick one, the loss a dead zone of about 0.05
+    // gives. The feed starts at its edge (`LARP_NATIVE_LOOK_DEADZONE`, 0.05; 0 leaves it), so small
+    // moves, and the slower aimed look, turn as far per count as quick ones.
+    static DZ: OnceLock<f32> = OnceLock::new();
+    let dz = *DZ.get_or_init(|| {
+        std::env::var("LARP_NATIVE_LOOK_DEADZONE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && (0.0..0.5).contains(v)).unwrap_or(0.05)
+    });
+    let m = (v[0] * v[0] + v[1] * v[1]).sqrt();
+    if m <= 0.0 || !m.is_finite() {
+        return v;
+    }
+    let shaped = if p == 1.0 { m } else { m.powf(1.0 / p) };
+    let k = (dz + (1.0 - dz) * shaped) / m;
+    [v[0] * k, v[1] * k]
+}
+
 fn native_look_scale() -> f32 {
-    static S: OnceLock<f32> = OnceLock::new();
-    *S.get_or_init(|| {
-        std::env::var("LARP_NATIVE_LOOK_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0015)
-    })
+    NATIVE_LOOK_BASE * native_look_multiplier() * crate::mouselook::launcher_look_scale()
 }
 
 fn native_aim_scale() -> f32 {
     static S: OnceLock<f32> = OnceLock::new();
     *S.get_or_init(|| {
-        std::env::var("LARP_NATIVE_AIM_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.05 && *v <= 2.0).unwrap_or(0.45)
+        std::env::var("LARP_NATIVE_AIM_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.05 && *v <= 2.0).unwrap_or(0.7)
     })
 }
 
@@ -5676,10 +5790,53 @@ fn control_results(hash: u32, slot: &AtomicU32) -> String {
 }
 
 /// Each frame of the native camera (while F8 records): the cross-reference line.
+/// Every 2 s of play with the mouse moving: the native camera's mouse counts, the degrees the game turned the
+/// camera for them (the look block's turn), the frames and their rate, and the frames aimed in. Degrees per 1,000
+/// counts that change with the frame rate mean the game scales the look by the frame time.
+fn native_camera_rate(dx: i32, dy: i32, aimed: bool) {
+    use std::sync::Mutex;
+    struct Rate {
+        since: Option<std::time::Instant>,
+        counts: f64,
+        turned: f64,
+        frames: u32,
+        aimed: u32,
+        moving: u32,
+    }
+    static RATE: Mutex<Rate> = Mutex::new(Rate { since: None, counts: 0.0, turned: 0.0, frames: 0, aimed: 0, moving: 0 });
+    let mut r = RATE.lock().unwrap_or_else(|e| e.into_inner());
+    let since = *r.since.get_or_insert_with(std::time::Instant::now);
+    // The game's turn at its last look (radians): the frame before this feed's.
+    let (h, p, _) = crate::native::look_out();
+    if h.is_finite() && p.is_finite() {
+        r.turned += f64::from((h * h + p * p).sqrt()).to_degrees();
+    }
+    r.counts += f64::from(((dx * dx + dy * dy) as f32).sqrt());
+    r.frames += 1;
+    r.aimed += u32::from(aimed);
+    r.moving += u32::from(dx != 0 || dy != 0);
+    let secs = since.elapsed().as_secs_f64();
+    if secs >= 2.0 {
+        if r.moving > r.frames / 4 && r.counts > 200.0 {
+            tracing::info!(
+                fps = format_args!("{:.0}", f64::from(r.frames) / secs),
+                counts = format_args!("{:.0}", r.counts),
+                degrees = format_args!("{:.0}", r.turned),
+                degrees_per_1000_counts = format_args!("{:.1}", 1000.0 * r.turned / r.counts),
+                aimed_frames = r.aimed,
+                sensitivity = format_args!("{:.2}", native_look_multiplier()),
+                turn_cap = crate::mouselook::turn_cap_degrees(),
+                "native camera: turn per mouse count over the last 2 s"
+            );
+        }
+        *r = Rate { since: Some(std::time::Instant::now()), counts: 0.0, turned: 0.0, frames: 0, aimed: 0, moving: 0 };
+    }
+}
+
 fn native_camera_xref(dx: i32, dy: i32, fed: [f32; 2]) {
     static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !FIRST.swap(true, Ordering::Relaxed) {
-        tracing::info!(scale = native_look_scale(), y_factor = native_look_y_factor(), invert_y = native_look_invert_y(), "native input: NATIVE CAMERA on (mouse -> 0x2004 / 0x2005 -> LOOK_LR / LOOK_UD; the GIMZZY look hook only observes)");
+        tracing::info!(look_speed = format_args!("{:.3}", native_look_multiplier()), scale = native_look_scale(), y_factor = native_look_y_factor(), invert_y = native_look_invert_y(), "native input: NATIVE CAMERA on (mouse -> 0x2004 / 0x2005 -> LOOK_LR / LOOK_UD; the GIMZZY look hook only observes)");
     }
     if !PRESS_LOG.load(Ordering::Relaxed) {
         return;

@@ -12,7 +12,7 @@
 //!   a second), in place of `LARP_CPU_SAMPLE_FROM`: for runs nobody plays, whose loading takes as
 //!   long as it takes; the script that runs them makes the file when the scene is up (Nipeno, PR #289).
 //! - `LARP_CPU_SAMPLE_OUT=<file>`: where the file goes. Unset:
-//!   `cpu-sample\cpu-sample-<unix time>.txt` in `LARP_CACHE_DIR` (or `%LOCALAPPDATA%\larp\cache`).
+//!   `cpu-sample\cpu-sample-<unix time>.txt` in `LARP_CACHE_DIR` (or `%LOCALAPPDATA%\dilih-stable\cache`).
 //!
 //! One window a run. At its end a summary goes to the log and the counts to the file, which
 //! `cargo xtask cpu-report` reads (the log's "LARP_CPU_SAMPLE: written to" line names it). Off,
@@ -245,7 +245,7 @@ fn out() -> PathBuf {
         return file;
     }
     let cache = var("LARP_CACHE_DIR")
-        .or_else(|| var("LOCALAPPDATA").map(|l| l.join("larp").join("cache")))
+        .or_else(|| var("LOCALAPPDATA").map(|l| l.join(larp_core::config::USER_DIR).join("cache")))
         .unwrap_or_else(std::env::temp_dir);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -256,7 +256,7 @@ fn out() -> PathBuf {
 }
 
 /// A thread's description.
-fn name(handle: HANDLE) -> String {
+pub(crate) fn name(handle: HANDLE) -> String {
     let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
     // SAFETY: an open handle; the text is freed below.
     if unsafe { GetThreadDescription(handle, &mut text) } < 0 || text.is_null() {
@@ -275,7 +275,7 @@ fn name(handle: HANDLE) -> String {
 }
 
 /// The process's thread ids now.
-fn thread_ids() -> Vec<u32> {
+pub(crate) fn thread_ids() -> Vec<u32> {
     // SAFETY: a plain snapshot, closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if snapshot == INVALID_HANDLE_VALUE {

@@ -1005,6 +1005,16 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
+        // `LARP_DEFER_LISTS`: lists whose calls are written down are made on lists of ours; the
+        // submission waits here until they are made, and everything below takes those in their
+        // place, in the same order (one cached load with the switch off).
+        let made;
+        let lists = if crate::list::thin_active() {
+            made = crate::list::thin_submitted(lists);
+            &made[..]
+        } else {
+            lists
+        };
         larp_tracy::title_thread_name("title: submits");
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
         #[cfg(feature = "diagnostics")]

@@ -33,8 +33,42 @@
 //! `LARP_THREADS_AUTO=0` gives each pool its size from before (by
 //! [`usable`]); a pool's own switch (`LARP_SUBRENDER_WORKERS`) wins either
 //! way.
+//!
+//! Pools whose every thread holds much memory at once (the pipeline makers,
+//! DirectStorage's workers) are also held to [`memory_cap`] of the PC's
+//! installed memory when their size is not asked for.
 
 use std::sync::OnceLock;
+
+/// The PC's installed memory in GiB, rounded down (`ullTotalPhys >> 30`: a
+/// 16, 24, 32 or 64 GB PC says 15, 23, 31 or 63); `None` if Windows does not
+/// say. Asked once.
+pub fn total_ram_gib() -> Option<u64> {
+    static GIB: OnceLock<Option<u64>> = OnceLock::new();
+    *GIB.get_or_init(|| {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut mem = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: `dwLength` is the struct's size; Windows fills it.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut mem) } != 0;
+        (ok && mem.ullTotalPhys > 0).then_some(mem.ullTotalPhys >> 30)
+    })
+}
+
+/// The most threads of a memory-heavy pool a PC with `ram_gib` of installed
+/// memory runs at once: 4 up to 16 GiB, 6 up to 24, 12 up to 32, 16 up to 64,
+/// 24 above, 8 if unknown. A pipeline maker's compile holds some 400-600 MB
+/// of the driver's working set (the table of larp's pipeline workers, which
+/// DirectStorage's workers took first).
+pub fn memory_cap(ram_gib: Option<u64>) -> usize {
+    match ram_gib {
+        Some(gb) if gb <= 16 => 4,
+        Some(gb) if gb <= 24 => 6,
+        Some(gb) if gb <= 32 => 12,
+        Some(gb) if gb <= 64 => 16,
+        Some(_) => 24,
+        None => 8,
+    }
+}
 
 /// The logical processors in the process's affinity mask, at least 1; the
 /// PC's count where the system does not say. Asked once.

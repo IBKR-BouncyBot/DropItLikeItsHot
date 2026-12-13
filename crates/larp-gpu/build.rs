@@ -1,6 +1,6 @@
 //! Compiles D3D12 Memory Allocator and the layer's two C functions over it (`d3d12ma/`), for
 //! `src/texheap.rs`, and the compiler guard (`d3d12ma/seh_guard.cpp`), and packs the Atlas tables into the program (`src/pipeline/chunks/atlas.rs`,
-//! `src/texatlas.rs`).
+//! `src/texatlas.rs`) and the cutscene pipeline list (`src/pipeline/cutscene.rs`).
 //! Only a Windows target has D3D12.
 
 use std::path::PathBuf;
@@ -13,6 +13,7 @@ mod pack {
 
 fn main() {
     atlas();
+    cutscene();
     println!("cargo:rerun-if-changed=d3d12ma");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -88,6 +89,36 @@ fn textures(dir: &std::path::Path, out: &std::path::Path) {
         pools.len(),
         blob.len()
     );
+}
+
+/// The cutscene pipeline list (`src/pipeline/cutscene.rs`), optional: `cutscene-pipelines.txt` of
+/// `LARP_ATLAS_DIR` (keys made from play of the game: never in the repository nor shipped as a
+/// file), packed into `OUT_DIR/cutscene.bin` as the Atlas tables are (empty without it;
+/// `LARP_CUTSCENE_BUILT` its date).
+fn cutscene() {
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("cutscene.bin");
+    let path = std::env::var_os("LARP_ATLAS_DIR")
+        .filter(|d| !d.is_empty())
+        .map(|d| PathBuf::from(d).join("cutscene-pipelines.txt"));
+    if let Some(path) = &path {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let Some((list, modified)) = path.as_ref().and_then(|p| {
+        let list = std::fs::read(p).ok()?;
+        let modified = std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+        Some((list, modified))
+    }) else {
+        std::fs::write(&out, []).expect("cutscene.bin");
+        println!("cargo:rustc-env=LARP_CUTSCENE_BUILT=");
+        if path.is_some() {
+            println!("cargo:warning=no cutscene-pipelines.txt in LARP_ATLAS_DIR: no cutscene pipeline list built in");
+        }
+        return;
+    };
+    let blob = pack::pack(&list, &[]);
+    std::fs::write(&out, &blob).expect("cutscene.bin");
+    println!("cargo:rustc-env=LARP_CUTSCENE_BUILT={}", date(modified));
+    println!("cargo:warning=cutscene pipeline list built in: {} bytes, {} compressed", list.len(), blob.len());
 }
 
 /// `t` as YYYY-MM-DD (UTC; Howard Hinnant's days-to-civil).

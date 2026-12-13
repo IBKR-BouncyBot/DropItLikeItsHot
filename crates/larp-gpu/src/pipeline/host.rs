@@ -398,6 +398,10 @@ pub(crate) struct Stage {
     pub(crate) heap_structures: bool,
     /// The stage runs its program's quad mask variant (`Shader::quad_translated`).
     pub(crate) quad: bool,
+    /// The stage runs its program's own translation in place of its shader replacement, which
+    /// the host refused in this pipeline (`LARP_REPLACE_FALLBACK`,
+    /// `Shader::unreplaced_translated`).
+    pub(crate) fallback: bool,
     /// The root parameter of the layer's constants (`crate::tonemap`), where
     /// its replacement binds them.
     pub(crate) layer_constants: Option<u32>,
@@ -553,8 +557,14 @@ impl Plan {
 
 impl Stage {
     pub(crate) fn translated(&self) -> &Translated {
-        if self.quad { self.shader.quad_translated() } else { self.shader.translated() }
-            .expect("host pipelines are made from translated shaders")
+        if self.quad {
+            self.shader.quad_translated()
+        } else if self.fallback {
+            self.shader.unreplaced_translated()
+        } else {
+            self.shader.translated()
+        }
+        .expect("host pipelines are made from translated shaders")
     }
 }
 
@@ -780,15 +790,44 @@ impl HostPipeline {
     /// variant of the graphics one (`super::quad_pipeline`).
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
         let dynamic = g.is_some_and(|g| g.host_raster(true).1.is_some()) && host()?.dynamic_depth_bias;
-        let made = Self::build(shaders, g, quad, dynamic);
-        if dynamic && made.is_none() && !super::blobs::passed_over() {
-            // Refused with dynamic depth bias: made again with its own.
-            return Self::build(shaders, g, quad, false);
+        let made = Self::made(shaders, g, quad, dynamic, false);
+        // `LARP_REPLACE_FALLBACK=1`: refused with a shader replacement (a replacement folder made
+        // for another build, say): made again with the programs' own translations.
+        if made.is_none()
+            && replace_fallback()
+            && !super::blobs::passed_over()
+            && shaders.iter().any(|s| s.translated().is_some_and(|t| t.replaced))
+        {
+            return Self::made(shaders, g, quad, dynamic, true);
         }
         made
     }
 
-    fn build(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool, dynamic: bool) -> Option<HostPipeline> {
+    /// [`HostPipeline::build`], and where refused with dynamic depth bias, again with its own.
+    fn made(
+        shaders: &[Arc<Shader>],
+        g: Option<&GraphicsState>,
+        quad: bool,
+        dynamic: bool,
+        unreplaced: bool,
+    ) -> Option<HostPipeline> {
+        let made = Self::build(shaders, g, quad, dynamic, unreplaced);
+        if dynamic && made.is_none() && !super::blobs::passed_over() {
+            // Refused with dynamic depth bias: made again with its own.
+            return Self::build(shaders, g, quad, false, unreplaced);
+        }
+        made
+    }
+
+    /// With `unreplaced`, the stages whose program has a shader replacement run its own
+    /// translation instead (`LARP_REPLACE_FALLBACK`).
+    fn build(
+        shaders: &[Arc<Shader>],
+        g: Option<&GraphicsState>,
+        quad: bool,
+        dynamic: bool,
+        unreplaced: bool,
+    ) -> Option<HostPipeline> {
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
         // has on disk from here on.
@@ -834,18 +873,24 @@ impl HostPipeline {
         if mesh.is_some() && !host()?.mesh_shaders() {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
-        fn translation(s: &Shader, quad: bool) -> Option<&Translated> {
-            if quad { s.quad_translated() } else { s.translated() }
+        fn translation(s: &Shader, quad: bool, unreplaced: bool) -> Option<&Translated> {
+            if quad {
+                s.quad_translated()
+            } else if unreplaced && s.translated().is_some_and(|t| t.replaced) {
+                s.unreplaced_translated()
+            } else {
+                s.translated()
+            }
         }
         for &(s, _, quad) in &stages {
-            translation(s, quad)?;
+            translation(s, quad, unreplaced)?;
         }
         let host = host()?;
         // What the card lacks (`crate::hostcaps`): said here once a reason, not left to the
         // driver's refusal of each pipeline.
         let caps = crate::hostcaps::of(&host.device);
         for &(s, _, quad) in &stages {
-            if let Some(why) = caps.lacks(crate::hostcaps::features(&translation(s, quad)?.host.dxil)) {
+            if let Some(why) = caps.lacks(crate::hostcaps::features(&translation(s, quad, unreplaced)?.host.dxil)) {
                 return refuse(why, shaders);
             }
         }
@@ -860,8 +905,9 @@ impl HostPipeline {
         // Where the driver keeps the static samplers (`super::samplers`).
         let mut places = Vec::new();
         for &(shader, visibility, quad) in &stages {
-            let translated = translation(shader, quad)?;
+            let translated = translation(shader, quad, unreplaced)?;
             let t = &translated.host;
+            let fallback = unreplaced && !quad && shader.translated().is_some_and(|t| t.replaced);
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: None,
@@ -870,12 +916,13 @@ impl HostPipeline {
                 root_uavs: Vec::new(),
                 walks_listed: !t.root_srvs.iter().any(|&s| larp_shader::emit::sites::is_rtas_slot(s))
                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
-                heap_structures: crate::shader_replace::heap_structures(&shader.hash),
+                heap_structures: !fallback && crate::shader_replace::heap_structures(&shader.hash),
                 quad,
+                fallback,
                 layer_constants: None,
                 plan: Plan::of(translated),
             };
-            if crate::shader_replace::layer_constants(&shader.hash) {
+            if !fallback && crate::shader_replace::layer_constants(&shader.hash) {
                 stage.layer_constants = Some(params.len() as u32);
                 params.push(D3D12_ROOT_PARAMETER1 {
                     ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -1026,7 +1073,7 @@ impl HostPipeline {
         let mut root_blob = root_sig.clone();
         root_blob.extend(places);
         let code = |i: usize| {
-            stages.get(i).and_then(|&(s, _, quad)| translation(s, quad)).map_or(
+            stages.get(i).and_then(|&(s, _, quad)| translation(s, quad, unreplaced)).map_or(
                 D3D12_SHADER_BYTECODE::default(),
                 |t| D3D12_SHADER_BYTECODE {
                     pShaderBytecode: t.host.dxil.as_ptr().cast(),
@@ -1177,8 +1224,8 @@ impl HostPipeline {
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad));
-            let vs = &stages[0].0.translated()?.host.dxil;
+            let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad, unreplaced));
+            let vs = &translation(stages[0].0, stages[0].2, unreplaced)?.host.dxil;
             match larp_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "rectangle geometry stage: not made, the draws fall back"),
@@ -1680,4 +1727,20 @@ mod tests {
         g.targets.NumRenderTargets = 0;
         assert!(!g.screen_pass(), "no target: a depth-only pass");
     }
+}
+
+/// `LARP_REPLACE_FALLBACK=1` (off; after vodka 490597c): a pipeline the host refuses (its root
+/// signature or its pipeline state) where a stage's program has a shader replacement is made again
+/// with those programs' own translations, so a replacement folder made for another build (the
+/// loader also looks two folders up for `shader-replace`) costs its pipelines' replacements, not
+/// their draws. Without it such a pipeline is lost. Read once.
+fn replace_fallback() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_REPLACE_FALLBACK").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("LARP_REPLACE_FALLBACK=1: a pipeline refused with a shader replacement is made again without it");
+        }
+        on
+    })
 }

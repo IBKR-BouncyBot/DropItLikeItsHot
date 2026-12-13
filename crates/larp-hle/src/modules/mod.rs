@@ -19,6 +19,7 @@ pub mod files;
 pub mod gameinput;
 mod heapkeep;
 pub mod kernel;
+mod language;
 pub mod lifecycle;
 mod theme;
 pub mod media;

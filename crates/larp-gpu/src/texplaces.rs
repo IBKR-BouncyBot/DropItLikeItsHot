@@ -323,7 +323,10 @@ struct Ranker {
 
 impl Ranker {
     fn now() -> Ranker {
-        let at = crate::place::now().map(|n| ([n.pos[0], n.pos[1]], n.ahead(), crate::place::keep_m(n.car)));
+        // (While a cinematic runs away from the player, its camera's point
+        // stands for the point ahead: `LARP_CAMERA_PLACES`.)
+        let at = crate::place::now()
+            .map(|n| ([n.pos[0], n.pos[1]], crate::place::camera_point().or(n.ahead()), crate::place::keep_m(n.car)));
         Ranker { at }
     }
 

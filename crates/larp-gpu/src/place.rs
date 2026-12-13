@@ -13,10 +13,20 @@
 //! (the budget's drop order) redo it only then.
 //!
 //! Cells are the chunks' cells: 25 m x 25 m horizontally, 8 m high.
+//!
+//! The title's camera is a second place while a cinematic runs away from
+//! the player ([`camera`], `LARP_CAMERA_PLACES`); its cell changing changes
+//! the generation too.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+/// `LARP_CAMERA_PLACES`: the title's camera as a second place, cinematics told.
+mod camera;
+pub(crate) use camera::{
+    camera_point, camera_wanted, cinematic, cinematics, holds_release, note_camera, note_first_use, want_camera, watch,
+};
 
 /// A cell's horizontal side, m.
 pub(crate) const CELL_XY: f32 = 25.0;

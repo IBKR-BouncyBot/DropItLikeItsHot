@@ -103,9 +103,52 @@ fn fog_tile_bounds() -> bool {
     *ON.get_or_init(|| std::env::var_os("LARP_FOG_TILE_BOUNDS").is_none_or(|v| v != "0"))
 }
 
+/// `LARP_GI_ULTRA_REFLECT_FIX` (on unless `=0`): entries of [`CODE`]'s kind for GI Ultra's reflections (see the file):
+/// the two temporal resolves' cache of reflection texels made to hold what a group reads at the screen's
+/// resolution (with [`LDS_BYTES`]), and the two spatial filters' stores and tiles at that resolution.
+/// zeldapkmn/larp-RT (60d5d4a16, GPL-3.0-or-later). On since 1.4, as [`FOG_TILE_BOUNDS`].
+const GI_ULTRA_REFLECT: &[Code] = include!("by_hash/gi_ultra_reflect.rs");
+
+/// Whether [`GI_ULTRA_REFLECT`] and [`LDS_BYTES`] apply: on since 1.4; `LARP_GI_ULTRA_REFLECT_FIX=0`
+/// turns it off.
+pub fn gi_ultra_reflect_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_GI_ULTRA_REFLECT_FIX").is_none_or(|v| v != "0"))
+}
+
+/// Compute programs that get more LDS than their header allocates
+/// (`native::ComputeIo::lds_bytes`), with [`gi_ultra_reflect_fix`]: (the length and the FNV-1a of the
+/// program's code as stored, the bytes of thread-group shared memory the program has on the host). For
+/// code that [`GI_ULTRA_REFLECT`] changes, on every host, to keep more in LDS than the title's build of
+/// the program does, and keyed as those rules are so that the two cannot part: the lowering takes an
+/// LDS address to be inside the program's LDS (the shortcut at `lower`'s `ds_*` instructions). What
+/// each program keeps there: with the entries.
+const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
+
+/// [`LDS_BYTES`]' entry for a program's code as stored, where the switch is on.
+fn lds_rule(code: &[u8]) -> Option<u32> {
+    lds_rule_in(code, gi_ultra_reflect_fix())
+}
+
+fn lds_rule_in(code: &[u8], on: bool) -> Option<u32> {
+    let len = code.len();
+    if !on || !LDS_BYTES.iter().any(|e| e.0 == len) {
+        return None;
+    }
+    let fnv = code_key(code);
+    LDS_BYTES.iter().find(|e| e.0 == len && e.1 == fnv).map(|e| e.2)
+}
+
+/// The LDS of a compute program, in bytes: [`LDS_BYTES`]' for its code (as stored), or what
+/// its header allocates.
+pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
+    lds_rule(code).unwrap_or_else(|| cs.lds_bytes())
+}
+
 /// The rules of [`CODE`] (and, switched on, [`NO_VIGNETTE`], [`NO_SCREEN_GRADIENT_DM`],
-/// [`NO_LENS_FLARE`] and [`SHADOW_ATLAS`]) for a program's GFX10 code as stored, on this host, in the table's order: a
-/// program may have several, each a stretch of its own.
+/// [`NO_LENS_FLARE`], [`SHADOW_ATLAS`], [`FOG_TILE_BOUNDS`] and [`GI_ULTRA_REFLECT`]) for a program's
+/// GFX10 code as stored, on this host, in the table's order: a program may have several, each a
+/// stretch of its own.
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
     let asked = super::postfx::asked();
@@ -115,6 +158,7 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
         (no_lens_flare(), NO_LENS_FLARE),
         (shadow_atlas_layout(), SHADOW_ATLAS),
         (fog_tile_bounds(), FOG_TILE_BOUNDS),
+        (gi_ultra_reflect_fix(), GI_ULTRA_REFLECT),
     ];
     CODE.iter()
         .chain(opt_in.into_iter().filter(|&(on, _)| on).flat_map(|(_, entries)| entries))
@@ -311,6 +355,47 @@ const WHOLE: &[(u64, Rule)] = include!("by_hash/whole.rs");
 // The same holds for every program that reads LDS under a guard; the rule is by hash only so
 // that the other programs' translations stay as they are.
 const IDLE_LDS_READS: &[u64] = include!("by_hash/idle_lds_reads.rs");
+
+/// The opaque ray-traced reflection denoiser (rickestrickster/larp v1.3.0-rr-release, GPL-3.0, as
+/// cuddlyblanket/larp-frontier carries it): at Ultra the temporal resolve
+/// `CS_TemporalResolve2_Opaque_FrameStatistics` and the neighbour blurs before it, `CS_SpatialFilter_Std`
+/// and `CS_SpatialFilter`. Glass (`TemporalResolve1_Alpha`, `CS_Transmission`) is left alone: it is not in
+/// the G-buffer Ray Reconstruction's guides come from.
+const RT_OPAQUE_TEMPORAL_RESOLVE: u64 = 0x7188_3e40_620a_567a;
+const RT_OPAQUE_SPATIAL_FILTER_STD: u64 = 0x6338_1c32_50b2_87fa;
+const RT_OPAQUE_SPATIAL_FILTER: u64 = 0xff6f_df23_ce0b_9048;
+
+/// `LARP_RR_RT_BLEND` (off unless set, frontier's default): the history weight's cap of the opaque
+/// reflections' temporal resolve, for Ray Reconstruction to get a less smeared signal. `0` is one frame
+/// (raw, and the spatial blur before it bypassed), `0.5` about two frames, `0.75` about four; `1` or unset
+/// keeps the game's. Part of the translation, so of the shader cache's key ([`rules_for_program`]).
+fn rr_rt_blend() -> Option<f32> {
+    static CAP: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| rr_rt_blend_of(std::env::var("LARP_RR_RT_BLEND").ok().as_deref()))
+}
+
+/// [`rr_rt_blend`] from the variable's text.
+fn rr_rt_blend_of(text: Option<&str>) -> Option<f32> {
+    text.and_then(|v| v.trim().parse::<f32>().ok()).filter(|c| c.is_finite() && *c < 0.999).map(|c| c.clamp(0.0, 0.99))
+}
+
+/// The history cap asked for the program in `c` ([`rr_rt_blend`]; the opaque temporal resolve alone).
+pub(super) fn rt_temporal_blend_cap(c: &Container) -> Option<f32> {
+    rt_temporal_blend_cap_of(hash(c))
+}
+
+fn rt_temporal_blend_cap_of(h: u64) -> Option<f32> {
+    (h == RT_OPAQUE_TEMPORAL_RESOLVE).then(rr_rt_blend).flatten()
+}
+
+/// Whether the program in `c` is one of the opaque spatial filters, bypassed at `LARP_RR_RT_BLEND=0`.
+pub(super) fn rt_spatial_filter_bypass(c: &Container) -> bool {
+    rt_spatial_filter_bypass_of(hash(c))
+}
+
+fn rt_spatial_filter_bypass_of(h: u64) -> bool {
+    matches!(h, RT_OPAQUE_SPATIAL_FILTER_STD | RT_OPAQUE_SPATIAL_FILTER) && rr_rt_blend().is_some_and(|c| c <= 0.0)
+}
 
 /// Whether the program in `c` is one of [`IDLE_LDS_READS`].
 pub(super) fn idle_lds_reads(c: &Container) -> bool {
@@ -726,6 +811,12 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
         f.bool(*every_host);
         any = true;
     }
+    // [`LDS_BYTES`], by the same code (`LARP_GI_ULTRA_REFLECT_FIX`, on unless `=0`)
+    if let Some(bytes) = program.and_then(|p| lds_rule(&p.code)) {
+        f.u64(0x4c44_535f_4259_5445); // "LDS_BYTE"
+        f.u32(bytes);
+        any = true;
+    }
     // [`TABLE`], by the code's key
     let r = rules(c);
     if r != Rules::default() {
@@ -799,6 +890,16 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
         f.u64(10);
         any = true;
     }
+    // the opaque reflections' history cap and blur bypass (`LARP_RR_RT_BLEND`): a translation of its own
+    if let Some(cap) = rt_temporal_blend_cap_of(h) {
+        f.u64(0x5252_5f42_4c45_4e44);
+        f.u32(cap.to_bits());
+        any = true;
+    }
+    if rt_spatial_filter_bypass_of(h) {
+        f.u64(0x5252_5f53_5041_5449);
+        any = true;
+    }
     // the PostFX words of the picture switches that are on (`super::postfx`)
     if let Some(p) = program.as_ref().filter(|p| !p.postfx.is_empty()) {
         f.u64(8);
@@ -861,6 +962,23 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LARP_RR_RT_BLEND` reads as frontier's: off unset, at `1` and on text it cannot read; a cap
+    /// below 1 clamped to 0..0.99; the cap for the opaque temporal resolve alone.
+    #[test]
+    fn rr_rt_blend_reads_as_frontiers() {
+        assert_eq!(rr_rt_blend_of(None), None);
+        assert_eq!(rr_rt_blend_of(Some("1")), None);
+        assert_eq!(rr_rt_blend_of(Some("x")), None);
+        assert_eq!(rr_rt_blend_of(Some("inf")), None);
+        assert_eq!(rr_rt_blend_of(Some(" 0.75 ")), Some(0.75));
+        assert_eq!(rr_rt_blend_of(Some("0")), Some(0.0));
+        assert_eq!(rr_rt_blend_of(Some("-1")), Some(0.0));
+        assert_eq!(rr_rt_blend_of(Some("0.995")), Some(0.99));
+        // Unset in the tests' environment: no program changes, and no rule in the cache key.
+        assert_eq!(rt_temporal_blend_cap_of(RT_OPAQUE_TEMPORAL_RESOLVE), None);
+        assert!(!rt_spatial_filter_bypass_of(RT_OPAQUE_SPATIAL_FILTER));
+    }
 
     /// Each [`NO_VIGNETTE`] entry turns one `s_cmp_eq_u32 s11, 0` into `s_cmp_eq_u32 0, 0`, a
     /// compare that always sets SCC, in a program no [`CODE`] entry touches.
@@ -984,6 +1102,53 @@ mod tests {
                 .collect();
             assert!(twice.is_empty(), "{name} names {twice:?} more than once");
         }
+    }
+
+    /// An entry of [`LDS_BYTES`] goes with code [`GI_ULTRA_REFLECT`] replaces on every host (the
+    /// header's LDS is right for the title's own code), in a header's 512-byte steps and inside the
+    /// 32 KiB a host group may have; it applies only with the switch, and no other table replaces
+    /// code in those programs.
+    #[test]
+    fn gi_ultra_lds_bytes_go_with_its_replaced_code() {
+        for &(len, fnv, bytes) in LDS_BYTES {
+            assert!(
+                GI_ULTRA_REFLECT.iter().any(|r| r.len == len && r.fnv == fnv && r.every_host),
+                "{len} bytes, {fnv:#018x}: LDS for code no rule of GI_ULTRA_REFLECT replaces on every host"
+            );
+            assert!(bytes.is_multiple_of(512) && bytes <= 32 * 1024, "{fnv:#018x}: {bytes} bytes of LDS");
+            assert_eq!(LDS_BYTES.iter().filter(|e| e.0 == len && e.1 == fnv).count(), 1);
+        }
+        let others = CODE
+            .iter()
+            .chain(NO_VIGNETTE)
+            .chain(NO_SCREEN_GRADIENT_DM)
+            .chain(NO_LENS_FLARE)
+            .chain(SHADOW_ATLAS)
+            .chain(FOG_TILE_BOUNDS);
+        for r in others {
+            assert!(
+                !GI_ULTRA_REFLECT.iter().any(|g| g.len == r.len && g.fnv == r.fnv),
+                "{:#018x}: another table replaces code in a GI Ultra program",
+                r.fnv
+            );
+        }
+        // Each stretch of the switch's rules inside its program's code and apart from the others.
+        for (i, a) in GI_ULTRA_REFLECT.iter().enumerate() {
+            assert!(a.from < a.to && a.to <= a.len && a.from % 4 == 0 && a.to % 4 == 0, "{:#x}", a.from);
+            assert!(a.words.len() * 4 <= a.to - a.from, "{:#018x} at {:#x}: too many words", a.fnv, a.from);
+            for b in &GI_ULTRA_REFLECT[i + 1..] {
+                assert!(
+                    a.fnv != b.fnv || a.to <= b.from || b.to <= a.from,
+                    "{:#018x}: {:#x} and {:#x} overlap",
+                    a.fnv,
+                    a.from,
+                    b.from
+                );
+            }
+        }
+        let code = vec![0u8; 8512];
+        assert_eq!(lds_rule_in(&code, true), None, "an unlisted program of a listed length");
+        assert_eq!(lds_rule_in(&code, false), None);
     }
 
     /// A [`WHOLE`] rule is tried before the stripped forms and wins where it translates: a

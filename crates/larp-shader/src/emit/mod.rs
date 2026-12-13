@@ -111,6 +111,9 @@ mod counted;
 #[cfg(any(feature = "host", all(test, windows)))]
 pub mod host;
 mod f16native;
+/// `LARP_F16_HOST_ROUND`'s proof on the card (every f32, `--ignored`).
+#[cfg(all(test, windows))]
+mod f16host_tests;
 mod interphigh;
 mod lower;
 mod made;
@@ -254,6 +257,74 @@ pub fn loop_exit() -> bool {
     amd_switch(&ASKED, "LARP_LOOP_EXIT")
 }
 
+/// `LARP_F16_HOST_ROUND`: a 16-bit float result rounded to nearest even is narrowed by the
+/// host's own conversion (`fptrunc` to `half`, SM 6.2 native 16-bit types) instead of the
+/// emulation's integer sequence (`Lower::f16_bits`), a NaN given the emulation's NaN by a
+/// select. D3D does not fix how that conversion rounds, so this is exact only where a run on
+/// the card showed it bit-identical to the emulation for every f32 (`f16host_tests`: RTX 4090,
+/// driver 621.47, all 2^32 inputs in each f32 denormal mode). Toward-zero narrowings keep the
+/// emulation. For CS f8425d3c (packed f16, 192 narrowings per inner-loop pass). Off unless `1`. Part of the translation: the shader cache keys on it.
+pub fn f16_host_round() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_F16_HOST_ROUND").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_SMEM_VEC: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_SMEM_VEC` (on since 1.4; `0` turns it off): multi-dword `s_buffer_load_dwordx2/x4/x8/x16` (SRV,
+/// heap-picked buffer, dynamic table constants) and `global_load_dwordx2/x3/x4` emit vectorized
+/// `rawBufferLoad` calls (up to 4 dwords, `mask = (1 << len) - 1, align = 4`) instead of one
+/// 1-dword load (plus offset add, `shifted` wrap check, and `UMin` clamp) per dword. Matches
+/// `buffer_load`'s and `constants_row`'s existing multi-dword `rawBufferLoad` lowering. Exact:
+/// D3D12 `rawBufferLoad` bounds-checks per 32-bit component. Part of the translation: the shader
+/// cache keys on it.
+pub fn smem_vec() -> bool {
+    #[cfg(test)]
+    if let Some(v) = TEST_SMEM_VEC.get() {
+        return v;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_SMEM_VEC").map_or(true, |v| v.trim() != "0"))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_EXCHANGE_OPT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_EXCHANGE_OPT` (on since 1.4; `0` turns it off): reduces threadgroup barriers in split-wave64 compute
+/// shaders by (1) combining two-dword exchanges (`v_readfirstlane_b32` with a lane guard,
+/// `active_f64_sum`) into a single 4-dword-per-wave exchange, and (2) giving each exchange and
+/// `gone_slot` site its own dedicated LDS slice (within a 2048-dword / 8 KiB cap) so a
+/// post-lowering CFG pass can drop any trailing `dx.op.barrier` when every CFG cycle back to
+/// that site's store already crosses another permanent barrier. Exact. Part of the translation:
+/// the shader cache keys on it.
+pub fn exchange_opt() -> bool {
+    #[cfg(test)]
+    if let Some(v) = TEST_EXCHANGE_OPT.get() {
+        return v;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_EXCHANGE_OPT").map_or(true, |v| v.trim() != "0"))
+}
+
+/// `LARP_LDS_ONE_HALF` (on since 1.4; `0` turns it off): in a console wave64 compute program run as two host
+/// waves that meet (a group barrier) before each LDS access (`lower::Lower::split_lds`), the
+/// meeting before an LDS write is left out where every LDS access since the last meeting kept in
+/// that block, this write too, runs only in lanes of one half of the console wave (its guard or
+/// its block holds only for such lanes: [`lanes::half_atoms_in`]). The other host wave touched no
+/// LDS since the halves met, and the one host wave runs its lanes in step as the console runs the
+/// wave, so the console's order holds without the meeting. Exact. For a thread group's LDS
+/// cleared by its thread 0 alone (CS 4e9b58cc, 67353810: 400 `ds_write2_b32` behind `v0 == 0`,
+/// each with a barrier of 1,024 threads). Part of the translation: the shader cache keys on it.
+pub fn lds_one_half() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_LDS_ONE_HALF").map_or(true, |v| v.trim() != "0"))
+}
+
 /// `LARP_JOIN_EDGES`: empty edge blocks are left out of the module
 /// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
 /// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
@@ -295,6 +366,25 @@ pub fn i64_compare_dwords() -> bool {
 pub fn bvh_fences() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     amd_switch(&ASKED, "LARP_BVH_FENCES")
+}
+
+/// `LARP_HEAP_FIRST_LANE`: in a pixel program, a descriptor heap index that is neither a constant
+/// nor `NonUniformResourceIndex` is taken from the first lane (`waveReadLaneFirst`) before the
+/// heap clamp (`shader::Shader::heap_handle`). A table's descriptor is read with
+/// `rawBufferLoad`, so its index is a per-lane register even where the console held it in a
+/// scalar one; AMD's Windows compiler (`amdxc64.dll`, RDNA 2/3/4) could turn such an index,
+/// given to `createHandleFromHeap` as uniform in a pixel program with live-quad or divergent
+/// control flow, into a view-heap address out of bounds and remove the device (0x887A0006; an
+/// RX 9070 XT after about five minutes in the world, #345 on RicerBoy/DropItLikeItsHot;
+/// larpcity/larp #151, #636). The index is the same in every lane that runs (the console's
+/// descriptor is scalar), so only the register changes. Other stages keep their per-lane
+/// indices. On by default on AMD cards on Windows ([`amd_default`]); `0` / `1` say otherwise.
+/// Part of the translation: the shader cache keys on it ([`crate::SWITCHES`], and its value as
+/// this host takes it). Ported from larpcity/larp e63f5f1 (weidana678, after iceboerg00/larp-amd
+/// 5d7f95f) and simo292a's port in #345.
+pub fn heap_first_lane() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    amd_switch(&ASKED, "LARP_HEAP_FIRST_LANE")
 }
 
 #[cfg(test)]
@@ -1553,7 +1643,9 @@ fn emit_program(
         prims,
         mesh_stride,
     };
-    let l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || lower::lower(&parts))?;
+    let l = shader::with_rt_temporal_cap(by_hash::rt_temporal_blend_cap(c), by_hash::rt_spatial_filter_bypass(c), || {
+        lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || lower::lower(&parts))
+    })?;
     let wave_size = l.wave_size;
     let shader = HostShader {
         stage: native.stage,

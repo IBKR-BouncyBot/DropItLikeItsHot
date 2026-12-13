@@ -1,0 +1,68 @@
+dilih-stable 1.4 - performance tips
+===================================
+
+Start with the System tab: it checks most of what is below and offers a fix for each, asking first
+(administrator rights only where Windows needs them). "Apply all recommended" does the Windows ones
+together.
+
+
+Windows and drivers
+-------------------
+- Graphics driver: keep it current. Update it first when something goes wrong.
+- Windows Developer Mode: turn it on (System tab: "Turn on (admin)", or Windows Settings > System > For
+  developers). Without it Windows does not let larp switch off the graphics driver's background shader
+  compiling, which can eat about a seventh of the processor for minutes.
+- NVIDIA shader heap: let the launcher set it (it asks once at the first Play; System tab: "Set (admin)").
+  It gives the driver a larger shader heap and prevents GPU crashes while new areas load.
+- Hardware-accelerated GPU scheduling (HAGS): the System tab checks it and can turn it on (a Windows
+  restart is needed).
+- Graphics for larp: on a PC with a graphics chip in the processor too, the System tab sets Windows to
+  run larp.exe on the graphics card.
+- Page file: let Windows manage it. The game and its shader work commit over 22 GB; at the limit
+  Windows refuses memory and the game closes.
+- Resizable BAR on in the BIOS is recommended.
+- Free space: keep 20 GB or more free on the cache's drive and on C: (07-where-files-live.txt).
+
+
+Overlays
+--------
+Overlays that hook into games (RivaTuner / MSI Afterburner, Overwolf, the NVIDIA overlay, Discord's
+in-game overlay) can cause stutter or crashes. Close them, or turn their in-game overlay off. The
+System tab lists the ones it sees running.
+
+
+Cards with 8 to 12 GB of memory
+-------------------------------
+When the card's memory fills, the frame rate drops and stays low, or the game crashes.
+- Texture detail "1 level down" (Graphics page or F10); "2 levels down" on 8 GB cards.
+- A lower Upscaler quality: Balanced on 10 to 12 GB, Performance on 8 GB.
+- Frame generation 2x at most, or off on 8 GB cards.
+- Advanced > Video memory limit leaves room for OBS, a browser or a second program.
+- On a card with 8 GB or less the System tab's "Card memory" check offers these lighter settings in one go.
+- If "Memory running low - save and restart soon" shows at the top of the screen, do that.
+- Switches being tested for small cards (Advanced > Further switches, one per line):
+    LARP_SMALL_CARD_TRIM=1     trims the card's memory earlier (at 93% of its budget)
+    LARP_KEPT_AGAIN=1          stops textures being dropped and loaded again and again
+    LARP_SPIKE_GIVE_BACK=1     gives memory back after a burst (the map, a fast drive)
+    LARP_HEAPS_BUDGET=1        no new card heaps past the card's budget
+  Try one at a time and keep the ones that help.
+
+
+Further switches: the basics
+----------------------------
+Settings > Advanced > Further switches takes one NAME=value a line, for example
+    LARP_DS_HID=0
+The LARP_ prefix is optional. Several on one line work when each is NAME=value, separated by spaces. A
+line starting with # is ignored. A line shown in yellow has no "=" or names a switch larp does not know
+(it is still given to the game). Remove a line to go back to the default. Every switch is described in
+the project's docs (docs/SWITCHES.md on the project's page).
+
+
+Smaller things
+--------------
+- Process priority (Advanced): "Above normal" can steady frame times when other programs are busy.
+- Prepare shaders (Advanced): leave it at "Before Play, when needed". Skipping it means stutter while
+  the game makes what is missing.
+- "Clean old cache" (Game & Folders) frees what this version cannot use. The cache also cleans itself a
+  few minutes into each game and is capped at 24 GB.
+- The performance panel (F1 or F9) shows the frame rate, frame time, card and memory.

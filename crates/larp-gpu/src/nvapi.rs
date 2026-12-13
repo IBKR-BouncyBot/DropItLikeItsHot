@@ -8,7 +8,9 @@
 //!
 //! Opt-in via the F10 menu (`nvapi_cvv = on` in `settings.ini`, takes effect on next start) or
 //! `LARP_CVV=1` (off by default; when off, `nvapi64.dll` is not loaded and default behaviour is
-//! unchanged).
+//! unchanged). `LARP_CVV_FALLBACK=1` (off by default) asks for it only where it replaces nothing:
+//! no GPU upload heaps (or `LARP_CARD_MAP=off` simulating that), a discrete NVIDIA card, BAR1 over
+//! 256 MiB ([`pick_way`]).
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,6 +61,8 @@ pub fn status() -> String {
     }
     if cvv_asked() {
         "enabled (awaiting GPU probe)".to_owned()
+    } else if fallback_asked() {
+        "fallback where GPU upload heaps are missing (LARP_CVV_FALLBACK=1, awaiting GPU probe)".to_owned()
     } else {
         "off (default)".to_owned()
     }
@@ -96,13 +100,84 @@ fn parse_env_bool(value: &str) -> Option<bool> {
     }
 }
 
-fn cvv_asked() -> bool {
+pub(crate) fn cvv_asked() -> bool {
     if let Ok(v) = std::env::var("LARP_CVV")
         && let Some(parsed) = parse_env_bool(&v)
     {
         return parsed;
     }
     ASKED.load(Ordering::Relaxed)
+}
+
+/// `LARP_CVV_FALLBACK=1` (off by default): CVV is the way card memory the CPU maps is made where
+/// the host has no GPU upload heaps (Windows 11 before 24H2) or `LARP_CARD_MAP=off` simulates
+/// that, on a discrete NVIDIA card whose BAR1 is over 256 MiB ([`pick_way`]). Unlike `LARP_CVV`
+/// it never replaces GPU upload heaps, and it is not held back for developers (`LARP_CVV` was
+/// measured against upload heaps; this one is measured against the PC's memory). Read once.
+pub(crate) fn fallback_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_CVV_FALLBACK"))
+}
+
+/// Why card memory the CPU maps is not made ([`Way::None`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoMap {
+    /// `LARP_CARD_MAP=off`, and no `LARP_CVV_FALLBACK`.
+    CardMapOff,
+    /// No GPU upload heaps, and neither `LARP_CVV` nor `LARP_CVV_FALLBACK` asked for CVV.
+    NotAsked,
+    /// CVV was asked for, on a card that is not a discrete NVIDIA one.
+    NotNvidia,
+    /// NVAPI did not answer (no `nvapi64.dll`, no entry points, or the query failed).
+    NoAnswer,
+    /// BAR1 is this many MiB, not over 256: a card without Resizable BAR.
+    SmallBar(u64),
+}
+
+/// How [`crate::host::Host::card_mapped_buffer_as`] makes card memory the CPU maps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// `D3D12_HEAP_TYPE_GPU_UPLOAD`.
+    GpuUpload,
+    /// NVAPI CPU-visible VRAM, with BAR1's MiB; `fallback`: asked for by `LARP_CVV_FALLBACK`
+    /// alone (not `LARP_CVV`).
+    Cvv { mib: u64, fallback: bool },
+    /// None: the callers keep their buffers in the PC's memory.
+    None(NoMap),
+}
+
+/// The way card memory the CPU maps is made, from: whether the host has GPU upload heaps,
+/// `LARP_CARD_MAP` as read (`off`: as a PC without them, and nothing else unless
+/// `fallback`; `cvv`: as a PC without them), `LARP_CVV` ([`cvv_asked`]), `LARP_CVV_FALLBACK`
+/// ([`fallback_asked`]), whether the card is a discrete NVIDIA one, and `bar1`, NVAPI's
+/// CPU-visible video memory in bytes, asked only when CVV is wanted on an NVIDIA card (it loads
+/// `nvapi64.dll`).
+pub(crate) fn pick_way(
+    upload_heaps: bool,
+    card_map: &str,
+    cvv: bool,
+    fallback: bool,
+    nvidia: bool,
+    bar1: impl FnOnce() -> Option<u64>,
+) -> Way {
+    let off = card_map.trim() == "off";
+    let cvv_only = card_map.trim() == "cvv";
+    if upload_heaps && !off && !cvv_only {
+        return Way::GpuUpload;
+    }
+    // No upload heaps here, or as good as none.
+    let asked = (cvv && !off) || fallback;
+    if !asked {
+        return Way::None(if off { NoMap::CardMapOff } else { NoMap::NotAsked });
+    }
+    if !nvidia {
+        return Way::None(NoMap::NotNvidia);
+    }
+    match bar1() {
+        None => Way::None(NoMap::NoAnswer),
+        Some(total) if !has_expanded_bar(total) => Way::None(NoMap::SmallBar(total >> 20)),
+        Some(total) => Way::Cvv { mib: total >> 20, fallback: !(cvv && !off) },
+    }
 }
 
 /// Dynamically load `nvapi64.dll` from `System32`, initialise NVAPI once, and resolve the CVV
@@ -152,13 +227,10 @@ pub(crate) fn has_expanded_bar(total: u64) -> bool {
 }
 
 /// Total bytes of NVAPI CPU-visible video memory reported for `device`, cached once per process.
-/// Opt-in via F10 (`nvapi_cvv = on`) or `LARP_CVV=1`.
+/// Loads `nvapi64.dll`: called only where CVV is asked for ([`pick_way`]'s `bar1`).
 pub(crate) fn cpu_visible_vidmem(device: &ID3D12Device) -> Option<u64> {
     static TOTAL: OnceLock<Option<u64>> = OnceLock::new();
     *TOTAL.get_or_init(|| {
-        if !cvv_asked() {
-            return None;
-        }
         let api = api()?;
         let mut total = 0u64;
         let mut free = 0u64;
@@ -240,6 +312,50 @@ mod tests {
         assert_eq!(heap_size_bytes(align), Some(align));
         assert_eq!(heap_size_bytes(align + 1), Some(2 * align));
         assert_eq!(heap_size_bytes(u64::MAX), None);
+    }
+
+    /// `bar1` for [`pick_way`] that must not be asked (it loads `nvapi64.dll`).
+    fn never() -> Option<u64> {
+        panic!("BAR1 asked where CVV is not wanted")
+    }
+
+    const BIG: Option<u64> = Some(32 << 30);
+
+    #[test]
+    fn upload_heaps_win_unless_card_map_says_otherwise() {
+        for (cvv, fallback) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(pick_way(true, "", cvv, fallback, true, never), Way::GpuUpload);
+        }
+        assert_eq!(pick_way(true, "off", false, false, true, never), Way::None(NoMap::CardMapOff));
+        assert_eq!(pick_way(true, " off ", true, false, true, never), Way::None(NoMap::CardMapOff));
+        assert_eq!(pick_way(true, "cvv", false, false, true, never), Way::None(NoMap::NotAsked));
+        assert_eq!(pick_way(true, "cvv", true, false, true, || BIG), Way::Cvv { mib: 32 << 10, fallback: false });
+    }
+
+    #[test]
+    fn without_upload_heaps_nothing_changes_unless_asked() {
+        assert_eq!(pick_way(false, "", false, false, true, never), Way::None(NoMap::NotAsked));
+        assert_eq!(pick_way(false, "off", false, false, true, never), Way::None(NoMap::CardMapOff));
+        assert_eq!(pick_way(false, "", true, false, true, || BIG), Way::Cvv { mib: 32 << 10, fallback: false });
+    }
+
+    #[test]
+    fn fallback_takes_cvv_where_upload_heaps_are_missing_or_simulated_missing() {
+        // A 23H2 PC.
+        assert_eq!(pick_way(false, "", false, true, true, || BIG), Way::Cvv { mib: 32 << 10, fallback: true });
+        // The simulation on a 24H2+ PC: `LARP_CARD_MAP=off` with the fallback.
+        assert_eq!(pick_way(true, "off", false, true, true, || BIG), Way::Cvv { mib: 32 << 10, fallback: true });
+        // `LARP_CVV` does not pass `off`; the fallback does.
+        assert_eq!(pick_way(true, "off", true, true, true, || BIG), Way::Cvv { mib: 32 << 10, fallback: true });
+        assert_eq!(pick_way(false, "", true, true, true, || BIG), Way::Cvv { mib: 32 << 10, fallback: false });
+    }
+
+    #[test]
+    fn fallback_needs_nvidia_an_answer_and_a_large_bar() {
+        assert_eq!(pick_way(false, "", false, true, false, never), Way::None(NoMap::NotNvidia));
+        assert_eq!(pick_way(false, "", false, true, true, || None), Way::None(NoMap::NoAnswer));
+        assert_eq!(pick_way(false, "", false, true, true, || Some(256 << 20)), Way::None(NoMap::SmallBar(256)));
+        assert_eq!(pick_way(false, "off", false, true, true, || Some(200 << 20)), Way::None(NoMap::SmallBar(200)));
     }
 
     #[test]

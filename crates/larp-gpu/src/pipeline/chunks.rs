@@ -26,7 +26,13 @@
 //! tied to a place: asked for in a run's first [`ENTRY_SECS`] in the world,
 //! seen in places [`SPREAD_M`] or more apart, used in half the frames since
 //! their first ask, or asked for late after a release. They are made at the
-//! menu, wherever the run starts, and never released.
+//! menu, wherever the run starts, and never released. The shipped cutscene
+//! list's (`super::cutscene`, `LARP_CUTSCENE_PIPELINES`) count as general too,
+//! not written to the file.
+//!
+//! `LARP_CAMERA_PLACES` (`crate::place::watch`): while a cinematic runs with
+//! the title's camera away from the player, the cells around the camera are
+//! made ahead too (nothing dropped for room for them), and nothing is released.
 //!
 //! Every place a pipeline is used is learned, not only its first: one used
 //! again after [`AGAIN_FRAMES`] idle frames is written down in the cell the
@@ -156,8 +162,11 @@ struct General {
     fresh: Vec<(String, &'static str)>,
 }
 static GENERAL: Mutex<Option<General>> = Mutex::new(None);
-/// General keys added this run, by why: entry, spread, share, late after release.
-static GENERAL_NEW: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// General keys added this run, by why: entry, spread, share, late after release,
+/// and the shipped cutscene list's (`super::cutscene`) not general already.
+static GENERAL_NEW: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// [`GENERAL_NEW`]'s slot for the cutscene list.
+const GENERAL_CUTSCENE: usize = 4;
 /// When the player's position was first known in this run (world entry).
 static ENTERED: OnceLock<Instant> = OnceLock::new();
 /// Keys used again after being idle, for [`learn_again`].
@@ -175,16 +184,27 @@ fn parse_general(text: &str) -> HashSet<String> {
 fn with_general<R>(f: impl FnOnce(&mut General) -> R) -> R {
     let mut g = GENERAL.lock().unwrap_or_else(|e| e.into_inner());
     let g = g.get_or_insert_with(|| {
-        let keys = super::blobs::dir()
+        let mut keys = super::blobs::dir()
             .and_then(|dir| std::fs::read_to_string(dir.join(GENERAL_FILE)).ok())
             .map_or_else(HashSet::new, |text| parse_general(&text));
-        tracing::info!(keys = keys.len(), "pipeline chunks: general pipelines read");
+        let learned = keys.len();
+        // `LARP_CUTSCENE_PIPELINES`: the shipped list's are general too (made
+        // at the menu, never released nor dropped for room), kept apart from
+        // the file (not written to it: `fresh` holds the learned ones only).
+        let cutscene = add_shipped(&mut keys, super::cutscene::keys());
+        GENERAL_NEW[GENERAL_CUTSCENE].store(cutscene as u64, Relaxed);
+        tracing::info!(keys = keys.len(), learned, cutscene, "pipeline chunks: general pipelines read");
         General {
             keys,
             fresh: Vec::new(),
         }
     });
     f(g)
+}
+
+/// Adds the `shipped` keys to the general ones; how many were not there.
+fn add_shipped(keys: &mut HashSet<String>, shipped: Option<&HashSet<String>>) -> usize {
+    shipped.into_iter().flatten().filter(|k| keys.insert((*k).clone())).count()
 }
 
 /// Adds `key` to the general pipelines; `why` 0 entry, 1 spread, 2 share, 3 late after release.
@@ -946,11 +966,12 @@ fn cell_of(p: [f32; 3]) -> Cell {
 pub(crate) fn install(base: usize, title: &str, at: Option<(usize, usize, usize, usize)>) {
     // The Atlas mid-layer (`crate::place::wanted`, off by default) reads the
     // position too: with the chunks and lists off, on a thread of its own.
+    // (First: the cutscene list (`super::cutscene`) is for this exe only, chunks or not.)
+    atlas::set_title(title);
     let chunks_or_lists = wanted() || active_on();
     if !chunks_or_lists && !crate::place::wanted() {
         return;
     }
-    atlas::set_title(title);
     let Some((ped, position_at, vehicle, camera)) = at else {
         tracing::warn!("pipeline chunks: no player position known for this exe, they stay off");
         return;
@@ -1004,9 +1025,13 @@ fn places_only(a: Addresses) {
         use windows_sys::Win32::System::Threading::*;
         // SAFETY: a plain call on our own thread.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+        crate::place::want_camera();
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            crate::place::publish(if super::make::holding() { None } else { position(&a) });
+            let got = if super::make::holding() { None } else { position(&a) };
+            // (`LARP_CAMERA_PLACES`: the camera's point for the textures' order.)
+            crate::place::watch(got.map(|(p, _)| p), || [0; 3]);
+            crate::place::publish(got);
         }
     });
     match spawned {
@@ -1050,6 +1075,10 @@ fn run(a: Addresses) {
     let mut last_usage = Instant::now();
     let mut last_release = Instant::now();
     let mut last_learned_saved = Instant::now();
+    // `LARP_CAMERA_PLACES`: the camera's cell when its rings were last made.
+    let mut last_camera_cell: Option<Cell> = None;
+    let mut last_camera_scan = Instant::now();
+    crate::place::want_camera();
     loop {
         std::thread::sleep(Duration::from_millis(250));
         if last_flush.elapsed() >= Duration::from_secs(2) {
@@ -1077,7 +1106,7 @@ fn run(a: Addresses) {
             warmed_last = true;
             ahead_general();
             if let Some(p) = read_last() {
-                ahead(p, false, "the last run's position, at the menu");
+                ahead(p, false, "the last run's position, at the menu", true);
             }
         }
         if super::make::holding() {
@@ -1091,6 +1120,9 @@ fn run(a: Addresses) {
         }
         let now = Instant::now();
         let got = position(&a);
+        // `LARP_CAMERA_PLACES`: the camera (a cinematic's shots far from the
+        // player), before the place service is told, which takes its point.
+        let camera = crate::place::watch(got.map(|(p, _)| p), cinematic_counts);
         if !STARTED.load(Relaxed) && got.is_some() {
             STARTED.store(true, Relaxed);
             let _ = ENTERED.set(Instant::now());
@@ -1145,13 +1177,29 @@ fn run(a: Addresses) {
             last_learned_saved = now;
             save();
         }
-        if now - last_release >= Duration::from_secs(5) {
+        // (None while a cinematic runs: what was made ahead around its camera
+        // stays, the player's range is not where its shots are.)
+        if release_on() && now - last_release >= Duration::from_secs(5) && !crate::place::holds_release() {
             last_release = now;
             if release_on() {
                 release(p, car);
             }
             // (`LARP_PIPELINES_RELEASE`, on its own switch; acts every 30 s at most.)
             pressure::pass(p, car);
+        }
+        // The rings around the camera, away from the player's: as the
+        // player's, on foot, a new cell or every [`RESCAN`].
+        match camera {
+            Some(c) => {
+                let cell = cell_of(c);
+                if last_camera_cell != Some(cell) || now - last_camera_scan >= RESCAN {
+                    last_camera_cell = Some(cell);
+                    last_camera_scan = now;
+                    // (Nothing dropped for room: what is held around the player stays.)
+                    ahead(c, false, "camera", false);
+                }
+            }
+            None => last_camera_cell = None,
         }
         let c = (cell_of(p), car);
         // A new cell, or a while in one (pipelines noted since, by this run).
@@ -1160,7 +1208,7 @@ fn run(a: Addresses) {
         }
         last_cell = Some(c);
         last_rescan = now;
-        ahead(p, car, "moved");
+        ahead(p, car, "moved", true);
     }
 }
 
@@ -1307,8 +1355,10 @@ fn make_room(ahead: &mut HashMap<String, ([f32; 3], Instant)>, plan: &HashSet<&s
 }
 
 /// Hands the pipelines of the cells around `p` to the workers ([`plan`]),
-/// [`PASS_MAX`] new ones at most, room made in the budget ([`make_room`]).
-fn ahead(p: [f32; 3], car: bool, why: &str) {
+/// [`PASS_MAX`] new ones at most, room made in the budget ([`make_room`])
+/// if `evict` (not for the camera's point, `LARP_CAMERA_PLACES`: the player's
+/// own would go first, the farthest from it).
+fn ahead(p: [f32; 3], car: bool, why: &str, evict: bool) {
     let (plan, atlas_keys) = plan(p, car);
     let planned = plan.len();
     let [mut near_new, mut far_new, mut known, mut made, mut unknown, mut no_blob] = [0u32; 6];
@@ -1319,7 +1369,7 @@ fn ahead(p: [f32; 3], car: bool, why: &str) {
         let evicted = {
             let wanted: HashSet<&str> = plan.iter().map(|(_, k)| k.as_ref()).collect();
             let new = plan.iter().filter(|(_, k)| !ahead.contains_key(k.as_ref())).count();
-            make_room(ahead, &wanted, p, new.min(PASS_MAX))
+            if evict { make_room(ahead, &wanted, p, new.min(PASS_MAX)) } else { 0 }
         };
         let room = budget().saturating_sub(ahead.len()).min(PASS_MAX);
         let at = Instant::now();
@@ -1432,6 +1482,41 @@ fn report() {
         budget = budget(),
         "pipeline chunks: since the start"
     );
+    cutscene_report();
+}
+
+/// `LARP_CUTSCENE_PIPELINES` and `LARP_CAMERA_PLACES` since the start (with
+/// the chunks' report): the list's keys, those the title has, those made and
+/// held now, the general ones it added, its first uses made by then and not;
+/// the cinematics seen, their seconds, the first uses in them made by then
+/// and not, and the draws skipped in them.
+fn cutscene_report() {
+    let (keys, ready, not_ready) = super::cutscene::counts();
+    let (known, held) = super::cutscene::keys().map_or((0, 0), super::make::held_of);
+    let c = crate::place::cinematics();
+    tracing::info!(
+        keys,
+        the_titles = known,
+        held,
+        general_added = GENERAL_NEW[GENERAL_CUTSCENE].load(Relaxed),
+        first_uses_ready = ready,
+        first_uses_not_ready = not_ready,
+        cinematics = c.count,
+        cinematic_s = format_args!("{:.0}", c.secs),
+        cinematic_first_uses_ready = c.first_uses[0],
+        cinematic_first_uses_not_ready = c.first_uses[1],
+        cinematic_draws_skipped = c.extra[0],
+        cinematic_title_waits = c.extra[1],
+        cinematic_asked_again_after_release_late = c.extra[2],
+        "cutscene pipelines: since the start"
+    );
+}
+
+/// What a cinematic's line counts besides its first uses
+/// (`crate::place::watch`): draws skipped while their pipeline was made,
+/// title waits for pipelines, asks after a release that came late.
+fn cinematic_counts() -> [u64; 3] {
+    [super::make::skipped(), super::make::title_waited().0, BACK_LATE.load(Relaxed)]
 }
 
 /// One row of `chunk-timeline.tsv`: the window of `frames` frames over

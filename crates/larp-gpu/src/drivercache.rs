@@ -231,6 +231,18 @@ fn fresh(found: Vec<(usize, usize)>, done: &[usize]) -> Vec<(usize, usize)> {
 
 /// The views of the driver's shader cache in the process: base and length.
 fn find() -> Vec<(usize, usize)> {
+    if crate::cpuports::drivercache_index() {
+        // (`LARP_DRIVERCACHE_INDEX`: allocations skipped whole)
+        let started = std::time::Instant::now();
+        let (views, queries) = find_indexed(|base| mapped_path(base).is_some_and(|p| is_driver_cache(&p)));
+        crate::cpuports::drivercache_look(queries, started.elapsed(), views.len());
+        return views;
+    }
+    find_linear()
+}
+
+/// [`find`] as 1.3.1 has it: every region of the address space looked at.
+fn find_linear() -> Vec<(usize, usize)> {
     use windows_sys::Win32::System::Memory::{MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery};
     use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -266,6 +278,106 @@ fn find() -> Vec<(usize, usize)> {
         }
     }
     views
+}
+
+/// `LARP_DRIVERCACHE_INDEX=1` (off by default; vodka v0.5.0, skuza-oss,
+/// 8d16ed3 and abd2817): [`find`] skips each allocation whole, finding its
+/// end in O(log n) queries ([`allocation_end`]) instead of one query per
+/// region (the title's reservations hold tens of thousands of regions of
+/// differing protection), asks a mapped view's file name only for views of
+/// [`NAMED_FROM`] or more, and pauses 1 ms every 128 allocations. The views
+/// that pass `wanted` (by their base), with their lengths; and the queries
+/// made.
+fn find_indexed(mut wanted: impl FnMut(usize) -> bool) -> (Vec<(usize, usize)>, u64) {
+    use windows_sys::Win32::System::Memory::MEM_MAPPED;
+    let mut views = Vec::new();
+    let mut queries = 0u64;
+    let mut at = 0usize;
+    let mut steps = 0u32;
+    while let Some(m) = query(at, &mut queries) {
+        let base = m.BaseAddress as usize;
+        let alloc = m.AllocationBase as usize;
+        let region_end = base.saturating_add(m.RegionSize);
+        let mut next = region_end;
+        if alloc != 0 {
+            let end = allocation_end(alloc, region_end, &mut queries);
+            if m.Type == MEM_MAPPED && alloc == base && end - base >= NAMED_FROM && wanted(base) {
+                views.push((base, end - base));
+            }
+            next = next.max(end);
+        }
+        steps = steps.wrapping_add(1);
+        if steps.is_multiple_of(128) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if next <= at {
+            break;
+        }
+        at = next;
+    }
+    (views, queries)
+}
+
+/// Mapped views shorter than this are not asked for their file name
+/// ([`find_indexed`]): the driver's cache files are mapped whole, gigabytes.
+const NAMED_FROM: usize = 4 << 20;
+
+/// The query of the region at `at`, counted in `queries`.
+fn query(at: usize, queries: &mut u64) -> Option<windows_sys::Win32::System::Memory::MEMORY_BASIC_INFORMATION> {
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    *queries += 1;
+    // SAFETY: plain data filled in by the query.
+    let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid out pointer of the right size.
+    (unsafe { VirtualQuery(at as *const _, &mut m, size_of_val(&m)) } != 0).then_some(m)
+}
+
+/// The end of the allocation based at `alloc`, known to reach `from` at
+/// least: steps of doubling length while they land in it, then halving
+/// between the last that did and the first that did not. An allocation is
+/// one run of addresses, so every address between two of its own is its.
+fn allocation_end(alloc: usize, from: usize, queries: &mut u64) -> usize {
+    const PAGE: usize = 4096;
+    let inside = |at: usize, queries: &mut u64| query(at, queries).filter(|m| m.AllocationBase as usize == alloc);
+    let mut low = from;
+    let mut step = 64usize << 10;
+    let mut high = loop {
+        let Some(probe) = low.checked_add(step) else { return low };
+        match inside(probe, queries) {
+            Some(m) => {
+                low = (m.BaseAddress as usize).saturating_add(m.RegionSize);
+                step = step.saturating_mul(2).min(1 << 30);
+            }
+            None => break probe,
+        }
+    };
+    // `low`: the end of a region of it; `high`: an address not in it.
+    while low < high {
+        let mid = (low + (high - low) / 2) & !(PAGE - 1);
+        if mid <= low {
+            // Within a page of `low`: `low` itself is in it or is its end.
+            match inside(low, queries) {
+                Some(m) => low = (m.BaseAddress as usize).saturating_add(m.RegionSize),
+                None => break,
+            }
+            continue;
+        }
+        match inside(mid, queries) {
+            Some(m) => low = (m.BaseAddress as usize).saturating_add(m.RegionSize),
+            None => high = mid,
+        }
+    }
+    low
+}
+
+/// The file mapped at `base`, as the system names it.
+fn mapped_path(base: usize) -> Option<String> {
+    use windows_sys::Win32::System::ProcessStatus::K32GetMappedFileNameW;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut name = [0u16; 1024];
+    // SAFETY: our own process; `name` holds that many characters.
+    let n = unsafe { K32GetMappedFileNameW(GetCurrentProcess(), base as *const _, name.as_mut_ptr(), name.len() as u32) };
+    (n > 0).then(|| String::from_utf16_lossy(&name[..n as usize]))
 }
 
 /// The length of the view at `base`: its regions while they share it as
@@ -319,6 +431,61 @@ fn working_set() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The indexed walk finds the same views, of the same lengths, as the
+    /// region by region one, also with regions of differing protection
+    /// inside them and beside a reservation of many regions.
+    #[test]
+    fn the_indexed_walk_finds_what_the_linear_one_does() {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_WRITE, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_MAPPED_VIEW_ADDRESS,
+            MapViewOfFile, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, UnmapViewOfFile, VirtualAlloc, VirtualFree,
+            VirtualProtect,
+        };
+        const PAGE: usize = 4096;
+        // SAFETY: sections, views and a reservation of ours, made, changed
+        // and released here.
+        unsafe {
+            // A reservation of 64 MB with every other page committed: thousands of regions.
+            let reserved = VirtualAlloc(std::ptr::null(), 64 << 20, MEM_RESERVE, PAGE_NOACCESS) as usize;
+            assert_ne!(reserved, 0);
+            for i in (0..(64 << 20) / PAGE).step_by(2) {
+                VirtualAlloc((reserved + i * PAGE) as *const _, PAGE, MEM_COMMIT, PAGE_READWRITE);
+            }
+            let mut queries = 0;
+            assert_eq!(allocation_end(reserved, reserved + PAGE, &mut queries), reserved + (64 << 20));
+            assert!(queries < 200, "{queries} queries");
+            // Views of 8, 24 and 5 MB, the second with read-only pages inside it.
+            let mut views = Vec::new();
+            for mb in [8usize, 24, 5] {
+                let len = mb << 20;
+                let section =
+                    CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, len as u32, std::ptr::null());
+                assert!(!section.is_null());
+                let view = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, len).Value as usize;
+                assert_ne!(view, 0);
+                views.push((section, view, len));
+            }
+            let mut old = 0;
+            for i in (0..(24 << 20) / PAGE).step_by(7) {
+                VirtualProtect((views[1].1 + i * PAGE) as *const _, PAGE, PAGE_READONLY, &mut old);
+            }
+            let ours: Vec<usize> = views.iter().map(|v| v.1).collect();
+            let (found, _) = find_indexed(|base| ours.contains(&base));
+            let mut found = found;
+            found.sort_unstable();
+            let mut expected: Vec<(usize, usize)> = views.iter().map(|v| (v.1, view_len(v.1))).collect();
+            expected.sort_unstable();
+            assert_eq!(expected.iter().map(|v| v.1).sum::<usize>(), (8 + 24 + 5) << 20);
+            assert_eq!(found, expected);
+            for (section, view, _) in views {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view as *mut _ });
+                CloseHandle(section);
+            }
+            VirtualFree(reserved as *mut _, 0, MEM_RELEASE);
+        }
+    }
 
     #[test]
     fn views_wait_for_a_quiet_time() {

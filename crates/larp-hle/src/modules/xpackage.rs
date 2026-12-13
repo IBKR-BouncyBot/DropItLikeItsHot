@@ -268,6 +268,16 @@ extern "system" fn enumerate(
     S_OK
 }
 
+/// `XPackageGetUserLocale(size, locale)`: the game's language (`super::language`), else Windows'.
+extern "system" fn user_locale(_: This, size: usize, out: *mut c_char) -> HRESULT {
+    put_string(
+        &super::language::user_locale(),
+        size,
+        out.cast::<u8>(),
+        std::ptr::null_mut(),
+    )
+}
+
 static VTABLE: Methods<40> = Methods([
     missing::<0> as *const (),
     add_ref as *const (),
@@ -280,7 +290,7 @@ static VTABLE: Methods<40> = Methods([
     missing::<8> as *const (),          // 0x40 update a monitor
     register_progress as *const (),     // 0x48
     missing::<10> as *const (),         // 0x50 unregister it
-    missing::<11> as *const (),         // 0x58 user locale
+    user_locale as *const (),           // 0x58
     find_availability as *const (),     // 0x60
     missing::<13> as *const (),         // 0x68 enumerate chunk availability
     change_order as *const (),          // 0x70

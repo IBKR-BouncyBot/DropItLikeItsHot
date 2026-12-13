@@ -43,7 +43,7 @@ libdeflater = "1"
 walkdir = "2.5.1"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
-# Font rasterising for the overlay's menu and panels (MIT OR Apache-2.0 OR Zlib; licence texts in package/licenses/fontdue).
+# Font rasterising for the overlay's menu and panels (MIT OR Apache-2.0 OR Zlib; licence texts in package/bin/licenses/fontdue).
 fontdue = { version = "0.9.5", default-features = false, features = ["simd"] }
 
 [workspace.lints.rust]
@@ -69,13 +69,21 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# Across crates: every title call enters `larp-hle` and crosses into
-# `larp-gpu`, and without this nothing is inlined over that line.
-lto = "thin"
+# Whole-program optimisation (1.4): every title call enters `larp-hle` and
+# crosses into `larp-gpu`, and without LTO nothing is inlined over that
+# line; fat LTO with one codegen unit inlines and lays out across every
+# crate at once (thin LTO before 1.4). Slower to build. The release
+# package has two programs of this profile: `larp.exe` for any x86-64
+# processor and `larp-v3.exe`, built with `-C target-cpu=x86-64-v3` into
+# its own target folder (scripts\package-testers.ps1); the launcher picks
+# (launcher\CpuLevel.cs).
+lto = "fat"
+codegen-units = 1
 
-# The development build: release code generation plus the `diagnostics`
-# feature (`cargo build --profile diag -p larp --features diagnostics`),
-# kept in its own folder so it does not evict the plain release build.
+# The development build: release code generation (fat LTO and one codegen
+# unit too, so its timings match a release's) plus the `diagnostics` feature
+# (`cargo build --profile diag -p larp --features diagnostics`), kept in its
+# own folder so it does not evict the plain release build.
 [profile.diag]
 inherits = "release"
 

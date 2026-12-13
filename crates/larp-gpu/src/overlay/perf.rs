@@ -109,6 +109,12 @@ pub fn ask_background(solid: bool) {
     set_style(!(1 << 25), u32::from(solid) << 25);
 }
 
+/// Whether the panel has been shown this run (toggled on at least once, or
+/// shown from the start): the card's clock runs from then on for its GPU row.
+pub(crate) fn ever_shown() -> bool {
+    toggles() > 0
+}
+
 /// Shows the panel if it is hidden, hides it if it shows.
 pub fn toggle() {
     toggles();
@@ -136,8 +142,9 @@ pub(crate) fn presented_more(n: u64) {
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before
-/// the first): the card's busy share in percent, and the megabytes of title
-/// memory a frame copied.
+/// the first, and the share NaN while the card's clock does not run): the
+/// card's busy share in percent, and the megabytes of title memory a frame
+/// copied.
 static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
 static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
 

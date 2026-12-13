@@ -1,0 +1,84 @@
+dilih-stable 1.4 - where files live
+===================================
+
+Since 1.4 the install folder holds only the program. Everything that is yours lives in your Windows user
+folder, shared by every version, so an update finds it without copying anything.
+
+
+The install folder (where you unzipped dilih-stable)
+----------------------------------------------------
+  dilih-stable.exe      the launcher
+  README.txt            the short start
+  CHANGELOG.md          what changed in each version
+  CREDITS.md            the projects and people dilih-stable builds on
+  LICENSE               the GNU General Public License (dilih-stable and larp.exe)
+  guides\               these guides
+  data\                 the default settings.ini a new user folder is made from (no saves)
+  bin\                  larp.exe and everything it needs:
+    bindings.ini          your keys (03-controls.txt)
+    BUILD.txt             which build this is
+    SOURCE-OFFER.txt      how to get the source code
+    licenses\             the licences of the files in bin\
+    vise\                 VISE, the included mod loader, with scripts\autosave.luau
+                          (08-mods-and-autosave.txt)
+    mfg\                  the MFG Unlocker, when installed
+  update\               made by "Update to X.Y": the files it replaced
+
+You can delete an install folder once you no longer want that version: your saves are not in it.
+Keep bin\bindings.ini if you changed your keys (or use "Bring over from an older version..." in the new
+version first).
+
+
+Your user folder: %LOCALAPPDATA%\dilih-stable
+---------------------------------------------
+(Type %LOCALAPPDATA%\dilih-stable in Explorer's address bar. It is usually
+C:\Users\<you>\AppData\Local\dilih-stable.)
+
+  data\       your saves and the game's settings (data\7952987A\saves, data\7952987A\settings.ini,
+              which the launcher and F10 write). Back it up now and then.
+  cache\      translated shaders and compiled pipelines. It grows to several GB, cleans itself and is
+              capped at 24 GB. Safe to delete (the next start prepares all shaders again, which takes
+              long), but not while the game runs.
+  backups\    save backups: "Back up all", and one before every change on the Saves tab
+              (09-saves.txt).
+  save-sets\  your other save sets, when you make some (09-saves.txt).
+  launcher\   the launcher's own settings (launcher.ini) and its logs (logs\).
+
+
+Logs
+----
+- larp's log of each run, precompile.log and launcher.log: %LOCALAPPDATA%\dilih-stable\launcher\logs
+  (the last 8 runs are kept). The Console tab shows the newest; the F10 menu's About page opens the folder.
+- data\7952987A\crashes.log in your user folder: a line for each crash.
+- "Save a bug report" (Play tab) puts what is needed in one zip on your Desktop.
+
+
+Moving things
+-------------
+- The cache to another drive: Settings > Game & Folders > Cache folder > Change... and pick a folder
+  there. You can move the old cache folder's contents into it with the game closed, or let the next start
+  make a new one.
+- Saves and settings to another folder: Settings > Game & Folders > Data folder > Change... Copy the
+  contents of the old data folder there first (with the game closed). Cancel in the folder picker goes
+  back to the default.
+- If C: has under 25 GB free, the launcher offers once to keep the cache beside the install on its own
+  drive instead.
+
+
+Coming from larp-dilih 1.3 or older
+-----------------------------------
+Older versions kept data\ (saves) and cache\ inside their install folder.
+- Start 1.4 from its own folder: when your user folder has no saves yet, the launcher copies the saves of
+  this folder (if you unzipped 1.4 over an old one), or offers to copy those of an older folder next to
+  it. It checks each copied file and leaves the old copy where it is: delete it when you are happy. Your
+  saves in the user folder are never overwritten. (When you bring an older folder's saves over yourself,
+  its settings.ini replaces the default one the user folder started with, which is kept as
+  settings.ini.before-carry-over-<date>.)
+- A cache\ in the install folder can be moved into the user folder at the first start ("Move it"), or
+  kept where it is ("Keep it here", offered first when C: is short of space). "Not now" asks again at the
+  next start.
+- Old files 1.4 no longer uses (larp-launcher.exe, configure.cmd, series-x.cmd, series-s.cmd,
+  options.ini, controls.ini, HOW-TO-PLAY.txt) are moved into update\old-files-<date>\. Nothing is
+  deleted.
+- The launcher's settings move from %LOCALAPPDATA%\larp-launcher to %LOCALAPPDATA%\dilih-stable\launcher
+  (copied once; the old folder is left as it is).

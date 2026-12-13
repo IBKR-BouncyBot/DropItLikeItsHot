@@ -59,6 +59,17 @@
 //!   `min3`, `max3`, `med3` and the roundings of halves, clamped or not, no output
 //!   modifier) is narrowed without rounding (GIMZZY's exact `f16_short`). The same switch
 //!   adds `bitcode::opt::EXACT`. Exact: the same bits for every input.
+//!
+//! From the bandaid larp fork (GPL-3.0; CREDITS.md), on unless `0`:
+//!
+//! - `LARP_FMA_SPLIT`: the console's fused f32 multiply-adds (`v_fma_f32`, `v_fmaak_f32`,
+//!   `v_fmamk_f32`, `v_fmac_f32`) as a multiply then an add instead of DXIL `FMad`, which a
+//!   driver may or may not fuse. A difference of two near-equal fused products (a normal
+//!   rebuilt from a depth slope) came out wrong under `FMad` on NVIDIA: a tiled shadow pass
+//!   (0xab5455fc6abb804f) shadowed sunlit faces in hard 16 x 16 blocks and an X-shaped cross;
+//!   its twin with unfused `v_mad_f32` was fine. `v_mad_*`/`v_mac_*` are a multiply and an
+//!   add already; f16, f64 and mixed-precision multiply-adds and `v_div_fmas_f32` keep
+//!   `FMad`. `=0` gives the old `FMad` form.
 
 use std::collections::HashSet;
 
@@ -91,6 +102,23 @@ pub(super) fn isa_exact() -> bool {
 pub(super) fn w32_dst_reads() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| on_unless_zero("LARP_W32_DST_READS"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`fma_split`] as if `LARP_FMA_SPLIT` turned it on
+    /// (`Some(true)`) or off (`Some(false)`), whatever the environment says.
+    static TEST_FMA_SPLIT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_FMA_SPLIT` (on; `=0` turns it off): see the module comment (the bandaid larp fork).
+fn fma_split() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FMA_SPLIT.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| on_unless_zero("LARP_FMA_SPLIT"))
 }
 
 /// Whether the maximum or minimum of `a` and `b` needs no two-zeros test
@@ -202,6 +230,18 @@ fn guarded_bits(bits: u32) -> u32 {
 }
 
 impl Lower<'_> {
+    /// A console fused f32 multiply-add `a * b + c` (`v_fma_f32`, `v_fmaak_f32`,
+    /// `v_fmamk_f32`, `v_fmac_f32`): with [`fma_split`], a multiply then an add, each
+    /// rounded (no fast-math flags, so the driver keeps them apart); without, `FMad`.
+    pub(super) fn fused(&mut self, a: V, b: V, c: V) -> V {
+        if !fma_split() {
+            return self.fmad(a, b, c);
+        }
+        let blk = self.cur;
+        let m = self.s.m.bin(blk, Bin::Mul, a, b);
+        self.s.m.bin(blk, Bin::Add, m, c)
+    }
+
     /// [`Lower::bfe`] with DXIL's bit field extract: `[iu]bfe` takes width and offset
     /// mod 32, gives 0 for width 0 and `src >> offset` (arithmetic for `Ibfe`) where the
     /// field runs to or past bit 31, which is the hardware's rule. Only widths from 32 on
@@ -647,5 +687,83 @@ mod tests {
         assert_eq!(cap_rounds(Some("1")), Some(1024));
         assert_eq!(cap_rounds(Some("65536")), Some(65536));
         assert_eq!(cap_rounds(Some("x")), None);
+    }
+
+    /// The `FMad`s (`dx.op.tertiary.f32`) and the DXIL of a compute program that loads its
+    /// four root constants into v1..v4, runs `body` and stores v1, lowered with
+    /// `LARP_FMA_SPLIT` on (`split`) or off.
+    fn fmads_of(body: &[u32], split: bool) -> (usize, Vec<u8>) {
+        use crate::native::{ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource};
+        use crate::{io, resource, structure};
+        let mut words = vec![
+            0xBE85_0380, // s_mov_b32 s5, 0
+            0xF408_0202, // s_load_dwordx4 s[8:11], s[4:5], 0
+            0xFA00_0000,
+            0x7E02_0200, // v_mov_b32 v1, s0
+            0x7E04_0201, // v_mov_b32 v2, s1
+            0x7E06_0202, // v_mov_b32 v3, s2
+            0x7E08_0203, // v_mov_b32 v4, s3
+        ];
+        words.extend_from_slice(body);
+        words.extend([0xE070_0000, 0x8002_0100, S_ENDPGM]); // buffer_store_dword v1, off, s[8:11], 0
+        let row = |root, sgprs, user_data, slot| RootParam { root, table_offset_dwords: 0, sgprs, base_register: 0, user_data, slot };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![row(RootType::Constants, 4, 0, 0), row(RootType::Table, 1, 4, 1)],
+            used: vec![UsedResource {
+                kind: ResourceType::Uav,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 4,
+                slot: 1,
+            }],
+            io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            postfx: Vec::new(),
+        };
+        let p = ir::build(&native.code, false, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+        let io = io::raise(&p, &native).expect("io::raise");
+        let parts = super::super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+        };
+        let was = TEST_FMA_SPLIT.replace(Some(split));
+        let (lowered, ops) = crate::emit::shader::recording(|| super::super::lower(&parts).expect("lower"));
+        TEST_FMA_SPLIT.set(was);
+        (ops.iter().filter(|op| *op == "tertiary.f32").count(), lowered.dxil)
+    }
+
+    #[test]
+    fn fused_multiply_adds_split_into_a_multiply_and_an_add() {
+        let fma = [0xD54B_0001, 0x040E_0501]; // v_fma_f32 v1, v1, v2, v3
+        let fmac = [0x5602_0702]; // v_fmac_f32 v1, v2, v3
+        for body in [&fma[..], &fmac[..]] {
+            let (on, on_dxil) = fmads_of(body, true);
+            let (off, off_dxil) = fmads_of(body, false);
+            assert_eq!((on, off), (0, 1), "{body:x?}: FMads with the split on and off");
+            assert_ne!(on_dxil, off_dxil, "{body:x?}");
+        }
+        // `v_mad_f32` was a multiply and an add before: the switch leaves it alone.
+        let mad = [0xD541_0001, 0x040E_0501]; // v_mad_f32 v1, v1, v2, v3
+        let (on, on_dxil) = fmads_of(&mad, true);
+        let (off, off_dxil) = fmads_of(&mad, false);
+        assert_eq!((on, off), (0, 0));
+        assert_eq!(on_dxil, off_dxil);
+        // Split, `v_fma_f32` is exactly that multiply and add.
+        assert_eq!(fmads_of(&fma, true).1, on_dxil);
     }
 }

@@ -1,0 +1,397 @@
+﻿// The 1.4 launcher's logic: updates (version compare, SHA256SUMS, the files kept, the zip's paths, putting files in
+// place), Further switches' check (and the known list against larp's sources), the defaults (dots, Reset page, the
+// one-time reset), the greyed-out rows, saves (list, back up, restore), the System checks, finding the game, exit
+// codes, add-on records, the carry-over's pipelines, the key editor's situations and the bug report's files.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Larp
+{
+    static partial class LauncherTests
+    {
+        static string Temp(string what)
+        {
+            string d = Path.Combine(Path.GetTempPath(), "larp-launcher-test-" + what + "-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(d);
+            return d;
+        }
+
+        static void Tests14(Opt[] opts, string repo)
+        {
+            UpdateTests();
+            NameTests();
+            SwitchTests(repo);
+            DefaultsTests(opts);
+            GreyedTests(opts);
+            SavesTests();
+            SavesGuardTests();
+            SystemTests();
+            FinderTests();
+            ExitCodeTests();
+            AddonTests();
+            Misc14Tests(opts);
+            ThemeTests(opts, repo);
+            LayoutTests(opts);
+            ViseTests();
+            SaveManagerTests();
+            ConsolePresetTests(opts, repo);
+            PlacementTests();
+            Pr2FixTests();
+            CpuLevelTests(opts);
+            UpgradeTests(opts);
+        }
+
+        static void UpdateTests()
+        {
+            // Versions: tags with v, missing parts as 0, a pre-release's numbers only.
+            Same("update: newer", Updates.Newer("v1.4.1", "1.4.0") + " " + Updates.Newer("1.5", "1.4.0") + " " + Updates.Newer("v1.4", "1.4.0") + " " + Updates.Newer("1.3.3", "1.4.0")
+                + " " + Updates.Newer("v2.0-rc1", "1.9.9") + " " + Updates.Newer("nonsense", "1.4.0") + " " + Updates.Newer("1.10", "1.9"), "True True False False True False True");
+            // SHA256SUMS: sha256sum's lines, two spaces or " *" before the name; the zip's own line only.
+            string sha = new string('a', 64), other = new string('B', 64);
+            string sums = other + "  other.zip\n" + sha + "  larp-dilih-1.4.zip\r\n# comment\nnot a line\n";
+            Same("update: sum", Updates.Sum(sums, "larp-dilih-1.4.zip") + " " + (Updates.Sum(other + " *x.zip", "x.zip") == other) + " " + (Updates.Sum(sums, "missing.zip") ?? "null"), sha.ToUpperInvariant() + " True null");
+            // GitHub's answer: the tag, this repository's asset links only, the larp-dilih zip and SHA256SUMS.
+            string json = "{\"tag_name\": \"v1.4.1\", \"assets\": [ {\"name\": \"x.zip\", \"browser_download_url\": \"https://github.com/RicerBoy/DropItLikeItsHot/releases/download/v1.4.1/x.zip\"},"
+                + " {\"browser_download_url\": \"https://github.com/RicerBoy/DropItLikeItsHot/releases/download/v1.4.1/larp-dilih-1.4.1.zip\"},"
+                + " {\"browser_download_url\": \"https://github.com/RicerBoy/DropItLikeItsHot/releases/download/v1.4.1/SHA256SUMS\"},"
+                + " {\"browser_download_url\": \"https://evil.example/releases/download/v1.4.1/larp-dilih-evil.zip\"} ] }";
+            Updates.Release r = Updates.Parse(json);
+            Same("update: parsed", r.Version + " " + r.Zip + " " + r.Sums + " " + r.Page, "1.4.1 larp-dilih-1.4.1.zip SHA256SUMS https://github.com/RicerBoy/DropItLikeItsHot/releases/tag/v1.4.1");
+            Same("update: no SHA256SUMS asset is refused", Updates.Parse("{\"tag_name\": \"v9\"}").SumsUrl == null ? "no sums" : "sums", "no sums");
+            string failed = "";
+            try { Updates.Install(new Updates.Release { Version = "9", Zip = "a.zip", ZipUrl = "https://github.com/RicerBoy/DropItLikeItsHot/releases/download/v9/a.zip" }, Temp("noupd"), "x.exe", delegate { }); }
+            catch (InvalidDataException e) { failed = e.Message; }
+            Same("update: refused without SHA256SUMS", failed.Contains("SHA256SUMS").ToString(), "True");
+            // The player's files are kept (when they have one); program files are replaced.
+            Func<string, bool, string> keep = (rel, has) => Updates.Keep(rel, has) ? "keep" : "put";
+            Same("update: kept", keep(@"data\7952987A\settings.ini", true) + " " + keep(@"data\7952987A\settings.ini", false) + " " + keep(@"bin\bindings.ini", true) + " " + keep(@"bin\mfg\winmm.dll", true)
+                + " " + keep(@"bin\vise\scripts\autosave.luau", true) + " " + keep(@"cache\x", true) + " " + keep("launcher.ini", true) + " " + keep("options.ini", true)
+                + " " + keep(@"bin\larp.exe", true) + " " + keep("larp-launcher.exe", true) + " " + keep(@"bin\shader-replace\0123456789abcdef.pixel.dxil", true)
+                + " " + keep("dilih-stable.exe", true) + " " + keep(@"guides\01-getting-started.txt", true) + " " + keep(@"bin\BUILD.txt", true) + " " + keep(@"bin\licenses\dlss\LICENSE.txt", true),
+                "keep put keep keep put keep keep put put put put put put put put");
+            // The zip's paths: under its top folder, nothing that leaves it.
+            Same("update: entries", (Updates.Entry("larp-dilih-1a/bin/larp.exe") ?? "null") + " " + (Updates.Entry("larp-dilih-1a/") ?? "null") + " " + (Updates.Entry("larp-dilih-1a/../x.dll") ?? "null")
+                + " " + (Updates.Entry("top/a/./b") ?? "null") + " " + (Updates.Entry("top/C:/x") ?? "null") + " " + (Updates.Entry("onlyfile") ?? "null"), @"bin\larp.exe null null null null null");
+            // Putting in place: replaced files kept in before\, the player's kept, a failure puts everything back.
+            string root = Temp("upd"), staged = Path.Combine(root, @"update\new"), before = Path.Combine(root, @"update\before-1.4.0");
+            try
+            {
+                Touch(Path.Combine(root, @"bin\larp.exe"), "old larp", 0);
+                Touch(Path.Combine(root, @"bin\bindings.ini"), "my keys", 0);
+                Touch(Path.Combine(staged, @"bin\larp.exe"), "new larp", 0);
+                Touch(Path.Combine(staged, @"bin\bindings.ini"), "default keys", 0);
+                Touch(Path.Combine(staged, @"bin\new.dll"), "new", 0);
+                Updates.Apply(staged, root, before, new List<string> { @"bin\larp.exe", @"bin\bindings.ini", @"bin\new.dll" });
+                Same("update: applied", File.ReadAllText(Path.Combine(root, @"bin\larp.exe")) + "|" + File.ReadAllText(Path.Combine(root, @"bin\bindings.ini")) + "|" + File.ReadAllText(Path.Combine(root, @"bin\new.dll"))
+                    + "|" + File.ReadAllText(Path.Combine(before, @"bin\larp.exe")), "new larp|my keys|new|old larp");
+                Touch(Path.Combine(staged, @"bin\a.dll"), "a2", 0);
+                Touch(Path.Combine(root, @"bin\a.dll"), "a1", 0);
+                string rolled = "no";
+                try { Updates.Apply(staged, root, Path.Combine(root, @"update\before-x"), new List<string> { @"bin\a.dll", @"bin\missing.dll" }); }
+                catch (Exception) { rolled = "yes"; }
+                Same("update: a failure puts the old files back", rolled + " " + File.ReadAllText(Path.Combine(root, @"bin\a.dll")), "yes a1");
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        static void SwitchTests(string repo)
+        {
+            HashSet<string> known = new HashSet<string> { "LARP_REFLEX", "LARP_DEV", "LARP_HDR_PAPER_WHITE" };
+            Func<string, string> check = text => string.Join(" | ", Switches.Check(text, known).ConvertAll(p => p.Line + ": " + p.Text).ToArray());
+            Same("switches: fine", check("REFLEX=boost\n# a comment\n\nLARP_DEV=1 hdr_paper_white=200"), "");
+            Same("switches: no '='", check("REFLEX=boost\nreflex boost"), "2: no '=': write NAME=value (for example REFLEX=boost)");
+            Same("switches: an unknown name", check("REFLX=boost"), "1: LARP_REFLX is not a switch larp knows (a typo?). It is given to the game anyway.");
+            Same("switches: no list, no names marked", Switches.Check("ANYTHING=1", new HashSet<string>()).Count.ToString(), "0");
+            Same("switches: with", Switches.With("REFLEX=boost SMALL_CARD_TRIM=0\n# keep\nLARP_SMALL_CARD_TRIM=93", "SMALL_CARD_TRIM", "1"), "REFLEX=boost\n# keep\nLARP_SMALL_CARD_TRIM=1");
+            // The built-in list is larp's own: every "LARP_..." of its Rust sources (scripts\known-switches.ps1 writes it).
+            SortedSet<string> names = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (string dir in new string[] { "crates", "apps" })
+                foreach (string f in Directory.GetFiles(Path.Combine(repo, dir), "*.rs", SearchOption.AllDirectories))
+                    foreach (Match m in Regex.Matches(File.ReadAllText(f), "\"(LARP_[A-Z0-9_]*[A-Z0-9])\"")) names.Add(m.Groups[1].Value);
+            string list = File.ReadAllText(Path.Combine(repo, @"launcher\known-switches.txt")).Replace("\r", "").Trim();
+            Same("switches: known-switches.txt matches larp's sources (run scripts\\known-switches.ps1)", (list == string.Join("\n", new List<string>(names).ToArray())).ToString(), "True");
+            Same("switches: built in", (Switches.Known.Count == names.Count && Switches.Known.Contains("LARP_REFLEX")).ToString(), "True");
+        }
+
+        static void DefaultsTests(Opt[] opts)
+        {
+            // The one-time step: 30 fps -> 60, once, said; the upscaler quality, the Ray tracing row and the rest left
+            // alone (owner 12-12: 1.4 keeps the player's 1.3.2 settings).
+            Store old = Stored("fps", "30", "upscaler_mode", "balanced", "raytracing", "low", "textures", "1 level down");
+            List<string> said = Defaults.ResetOnce(old, opts);
+            Same("reset once: what changed", string.Join(" / ", said.ToArray()), "Frame rate cap: 30 fps \u2192 60 fps");
+            Same("reset once: values", old.Get("fps", "") + " " + old.Get("upscaler_mode", "") + " " + old.Get("raytracing", "") + " " + old.Get("textures", "") + " " + old.Get(Defaults.Key, ""), "60 balanced low 1 level down done");
+            Same("reset once: the note", Defaults.Note(old), "Frame rate cap: 30 fps \u2192 60 fps");
+            Same("reset once: the upscaler quality is the player's own", Defaults.ResetOnce(Stored("upscaler_mode", "quality"), opts).Count.ToString(), "0");
+            old.Set("fps", "30");
+            Same("reset once: only once", Defaults.ResetOnce(old, opts).Count + " " + old.Get("fps", ""), "0 30");
+            Store fresh = new Store();
+            Same("reset once: a new store, nothing to say, recorded", Defaults.ResetOnce(fresh, opts).Count + " " + fresh.Get(Defaults.Key, "") + " " + Defaults.Note(fresh).Length, "0 done 0");
+            Same("reset once: 40 fps is the player's own", Defaults.ResetOnce(Stored("fps", "40"), opts).Count.ToString(), "0");
+            Defaults.CloseNote(old);
+            Same("reset once: the note closed", Defaults.Note(old), "");
+            // Every default is the console's: the row's own; the dot and Reset page by it.
+            Opt fps = Array.Find(opts, o => o.Key == "fps"), up = Array.Find(opts, o => o.Key == "upscaler_mode");
+            Same("defaults: the console's", Defaults.Of(fps, new Store()) + " " + Defaults.Of(up, new Store()) + " " + Defaults.Of(Array.Find(opts, o => o.Key == "raytracing"), new Store()), "60 performance auto");
+            Store moved = Stored("fps", "120", "upscaler_mode", "quality", "hud_scale", "125%");
+            Same("defaults: dots", Defaults.Moved(fps, moved) + " " + Defaults.Moved(up, moved) + " " + Defaults.Moved(fps, new Store()), "True True False");
+            Same("defaults: a held row has no dot", Defaults.Moved(Array.Find(opts, o => o.Key == "gradient"), Stored("gradient", "off")).ToString(), "False");
+            List<string> reset = Defaults.ResetPage(moved, Settings.In(opts, Group.FrameGen));
+            Same("defaults: Reset page", string.Join(",", reset.ToArray()) + " " + moved.Get("fps", "") + " " + moved.Get("upscaler_mode", "") + " " + moved.Get("hud_scale", ""), "Frame rate cap 60 quality 125%");
+            // The tiers, the Low-end button and the small-card question are gone.
+            Same("defaults: no tiers left", (Type.GetType("Larp.Tiers") == null && Type.GetType("Larp.SmallCard") == null).ToString(), "True");
+        }
+
+        static void GreyedTests(Opt[] opts)
+        {
+            Func<string, Store, string> why = (key, st) => HelpText.Why(Array.Find(opts, o => o.Key == key), st) ?? "(active)";
+            Same("greyed: RR with FSR", why("rr", Stored("upscaler", "fsr")), "it works with NVIDIA DLSS only, and the Upscaler is AMD FSR.");
+            Same("greyed: RR with DLSS", why("rr", Stored("upscaler", "dlss")), "(active)");
+            Same("greyed: RR model, RR off", why("rr_model", Stored("upscaler", "dlss", "rr", "off")), "Ray Reconstruction is off.");
+            Same("greyed: render scale with an upscaler", why("taa_scale", new Store()).StartsWith("the Upscaler is NVIDIA DLSS") + " " + why("taa_scale", Stored("upscaler", "off")), "True (active)");
+            Same("greyed: tone mapper without HDR", why("hdr_tonemap", new Store()) + " " + why("hdr_tonemap", Stored("hdr", "on")), "HDR is off. (active)");
+            Same("greyed: HUD rows at 16:9", why("hud_scale", Stored("resolution", "2560x1440")).StartsWith("the Resolution is 16:9") + " " + why("hud_scale", Stored("resolution", "3440x1440")), "True (active)");
+            // The frame rate cap works with Cap pacing only; Smooth (the default) is uncapped.
+            Same("greyed: frame rate cap with Smooth", why("fps", new Store()) + " " + why("fps", Stored("pacing", "cap")), Settings.FpsNeedsCap + " (active)");
+            Same("pacing: Smooth by default, settings.ini's frame_pacing", Settings.Value(new Store(), opts, "pacing") + " " + Array.Find(opts, o => o.Key == "pacing").Ini, "smooth frame_pacing");
+            Same("rt clarity: crisp by default", Settings.Value(new Store(), opts, "rt_clarity") + " " + Array.Find(opts, o => o.Key == "rt_clarity").Ini, "crisp rt_clarity");
+            // The help says why first; a greyed row's value still goes to the game (unlike a held one).
+            string w, summary, rest;
+            List<string> lines;
+            bool f10;
+            HelpText.For(Array.Find(opts, o => o.Key == "rr"), Stored("upscaler", "fsr"), out w, out summary, out lines, out f10, out rest);
+            Same("greyed: the reason first in the help", w + " | " + lines[0], "Does nothing now: it works with NVIDIA DLSS only, and the Upscaler is AMD FSR. | Recommended: Off.");
+            // As the window shows them: greyed out, and the dot.
+            Store shown = Stored("upscaler", "fsr", "fps", "120");
+            OptionsPanel panel = new OptionsPanel(shown, new HelpPane(), 500, Settings.In(opts, Group.Upscaling), delegate { });
+            OptionsPanel fg = new OptionsPanel(shown, new HelpPane(), 500, Settings.In(opts, Group.FrameGen), delegate { });
+            Same("greyed: in the panel", panel.Greyed("rr") + " " + panel.Greyed("upscaler") + " " + fg.Greyed("fps") + " " + fg.Dotted("fps") + " " + fg.Dotted("framegen") + " " + panel.Dotted("upscaler"), "True False True True False True");
+            Same("help: split", HelpText.Split("Short. Second sentence here. Third one.", out rest) + "|" + rest, "Short. Second sentence here.|Third one.");
+            Same("help: no cut at a decimal", HelpText.Split("At 0.5 of the size. More.", out rest), "At 0.5 of the size.");
+            MouseLookTests(opts, why);
+        }
+
+        // Mouse look is 1:1 (owner, 12-12: "only use 1:1"): no row picks it, the Mouse and keyboard help says it; the
+        // look and aiming sensitivity rows (1.3.2's) are back as larp scales, writing nothing at 1.0.
+        static void MouseLookTests(Opt[] opts, Func<string, Store, string> why)
+        {
+            Opt mnk = Array.Find(opts, o => o.Key == "mnk"), look = Array.Find(opts, o => o.Key == "mouse_sens"), aim = Array.Find(opts, o => o.Key == "aim_sens");
+            Same("mouse look: 1:1 in the Mouse and keyboard help", mnk.Hint.Contains("Mouse look is 1:1") + " " + mnk.Hint.Contains("raw input, no acceleration, no smoothing, no dead zone"), "True True");
+            Same("mouse look: no row to pick it", (Array.Find(opts, o => o.Key == "mouse_mode") == null) + " " + Array.Exists(opts, o => o.Env == "LARP_MOUSE_MODE" || o.Env == "LARP_MOUSE_ACCEL"), "True False");
+            Same("mouse look: the rows", look.Label + " | " + aim.Label + " | " + look.Group + " " + aim.Group + " " + look.Kind + " " + aim.Kind, "Look sensitivity | Aiming sensitivity | Keyboard Keyboard Slider Slider");
+            Same("mouse look: 1.0 by default", Settings.Value(new Store(), opts, "mouse_sens") + " " + Settings.Value(new Store(), opts, "aim_sens") + " " + string.Join("|", look.Names), "1 1 0.1|0.25|0.5|0.75|1.0|1.25|1.5|2.0|3.0");
+            Same("mouse look: no name says default", (string.Join("|", look.Names) + string.Join("|", aim.Names)).Contains("default").ToString(), "False");
+            // The default writes nothing (no env line, no settings.ini key); another value its variable.
+            Same("mouse look: the default writes nothing", Env(new Store(), opts).Contains("LARP_MOUSE_LOOK_SCALE") + " " + Env(new Store(), opts).Contains("LARP_MOUSE_AIM_SCALE") + " " + (look.Ini ?? "-") + " " + (aim.Ini ?? "-"), "False False - -");
+            Same("mouse look: the variables", Env(Stored("mouse_sens", "0.5", "aim_sens", "2"), opts).Contains("LARP_MOUSE_LOOK_SCALE=0.5") + " " + Env(Stored("mouse_sens", "0.5", "aim_sens", "2"), opts).Contains("LARP_MOUSE_AIM_SCALE=2"), "True True");
+            Same("mouse look: an old stored 'default' is 1.0", Settings.Value(Stored("mouse_sens", "default"), opts, "mouse_sens") + " " + Env(Stored("mouse_sens", "default"), opts).Contains("LARP_MOUSE_LOOK_SCALE"), "1 False");
+            Same("mouse look: Controller gives neither", Env(Stored("controls", Settings.PadMode, "mouse_sens", "2", "aim_sens", "0.5"), opts).Contains("LARP_MOUSE_").ToString(), "False");
+            // Greyed with Mouse and keyboard off.
+            Same("greyed: sensitivity rows, mouse and keyboard off", why("mouse_sens", Stored("mnk", "off")) + " " + why("aim_sens", Stored("mnk", "off")), "Mouse and keyboard is off. Mouse and keyboard is off.");
+            Same("greyed: sensitivity rows, mouse and keyboard on", why("mouse_sens", new Store()) + " " + why("aim_sens", new Store()), "(active) (active)");
+        }
+
+        static void SavesTests()
+        {
+            string root = Temp("saves"), data = Path.Combine(root, "data"), backups = Path.Combine(root, "backups");
+            string saves = Saves.In(data);
+            try
+            {
+                Same("saves: none", Saves.List(saves).Count.ToString(), "0");
+                string failed = "";
+                try { Saves.BackUp(saves, backups, DateTime.Now, null); } catch (InvalidOperationException e) { failed = e.Message; }
+                Same("saves: nothing to back up", failed.StartsWith("there are no saves").ToString(), "True");
+                MakeSave(saves, "SARC0000", "Company Cars", "one", 2);
+                MakeSave(saves, "SARC0015", "(Autosave) Company Cars", "twotwo", 1);
+                MakeSave(saves, "Player", "Player", "p", 3);
+                List<Saves.Slot> slots = Saves.List(saves).FindAll(x => x.IsSlot);
+                Same("saves: listed newest first", string.Join(",", slots.ConvertAll(x => x.Name + ":" + x.Shown + ":" + x.Autosave).ToArray()), "SARC0015:(Autosave) Company Cars:True,SARC0000:Company Cars:False");
+                DateTime now = new DateTime(2026, 12, 11, 15, 30, 0);
+                string b1 = Saves.BackUp(saves, backups, now, null);
+                Same("saves: backup name", Path.GetFileName(b1) + " " + Path.GetFileName(Saves.BackupPath(backups, now, null)), "saves-20261211-153000 saves-20261211-153000-2");
+                Same("saves: backups listed", Saves.Backups(backups).Count + " " + Saves.Backups(backups)[0].Files, "1 9");
+                // Restore: the saves there now kept as a backup of their own, nothing deleted.
+                string blob = Path.Combine(slots[1].Version, "0");
+                File.WriteAllText(blob, "changed");
+                string kept = Saves.Restore(b1, saves, backups, now.AddMinutes(5));
+                Same("saves: restored", File.ReadAllText(blob) + " " + File.ReadAllText(Path.Combine(kept, blob.Substring(saves.Length + 1))) + " " + Path.GetFileName(kept),
+                    "one changed saves-20261211-153500-before-restore");
+                Same("saves: the before-restore backup listed", Saves.Backups(backups).Exists(x => x.Why == "before restore").ToString(), "True");
+                Same("saves: the backup kept too", File.Exists(Path.Combine(b1, blob.Substring(saves.Length + 1))).ToString(), "True");
+                Same("saves: backups in the user folder", Saves.BackupsDir.StartsWith(Settings.UserDir()) + " " + Saves.SetsDir.StartsWith(Settings.UserDir()), "True True");
+            }
+            finally { Directory.Delete(root, true); }
+        }
+
+        static void SystemTests()
+        {
+            Func<SystemChecks.Facts, string> judged = f => string.Join(" | ", SystemChecks.Judge(f).ConvertAll(c => c.Name + ":" + c.Level + (c.Fix != null ? ":" + c.Fix : "")).ToArray());
+            string root = Temp("system");
+            try
+            {
+                string game = Path.Combine(root, @"game\game_scarlett_master.exe");
+                Touch(game, "", 0);
+                Touch(Path.Combine(root, @"game\shaders.rpf"), "", 0);
+                string larp = Path.Combine(root, @"pkg\bin\larp.exe");
+                Touch(larp, "", 0);
+                Touch(Path.Combine(root, @"pkg\bin\shader-replace\0123456789abcdef.pixel.dxil"), "", 0);
+                SystemChecks.Facts f = new SystemChecks.Facts { Card = "NVIDIA GeForce RTX 4070", CardGb = 12, Driver = "32.0.15.6614", DriverDate = new DateTime(2026, 10, 1), Now = new DateTime(2026, 12, 11),
+                    Larp = larp, GameExe = game, ShaderFiles = 1, Heap = "set" };
+                Same("system: base checks", judged(f), "Graphics driver:OK | Game files:OK | Replacement shaders:OK | NVIDIA shader heap:OK");
+                Same("system: all good", SystemChecks.Summary(SystemChecks.Judge(f)), "All good");
+                f.Full = true; f.Hags = 1; f.Present = new List<string> { "Intel(R) UHD Graphics 770", "NVIDIA GeForce RTX 4070" }; f.RamGb = 16; f.CommitGb = 24; f.PageAuto = false;
+                f.Free.Add(new KeyValuePair<string, double>("C:", 12)); f.Overlays = SystemChecks.OverlaysIn(new string[] { "explorer", "RTSS", "Discord" }); f.CacheDir = @"C:\x\cache";
+                Same("system: full checks", judged(f), "Graphics driver:OK | Game files:OK | Replacement shaders:OK | NVIDIA shader heap:OK | GPU scheduling:Warning:hags | Graphics for larp:Warning:gpu | RAM:Warning"
+                    + " | Page file:Warning:pagefile | Free disk:Warning:clean | Overlays:Warning | Card memory:OK");
+                Same("system: n to fix", SystemChecks.Summary(SystemChecks.Judge(f)), "6 to fix");
+                f.GpuPreference = "GpuPreference=2;"; f.Hags = 2; f.PageAuto = true;
+                Same("system: fixed", judged(f).Contains("GPU scheduling:OK") + " " + judged(f).Contains("Graphics for larp:OK") + " " + judged(f).Contains("Page file:OK"), "True True True");
+                f.Heap = "";
+                Same("system: heap not checked yet", judged(f).Contains("NVIDIA shader heap:Not known:heap").ToString(), "True");
+                f.CardGb = 7.99;
+                Same("system: a small card's suggestion", judged(f).Contains("Card memory:Warning:memory").ToString(), "True");
+                f.DriverDate = new DateTime(2025, 6, 1);
+                Same("system: an old driver", judged(f).Contains("Graphics driver:Warning").ToString(), "True");
+                f.WinDev = false;
+                Same("system: Windows Developer Mode off, a fix", judged(f).Contains("Windows Developer Mode:Warning:windev").ToString(), "True");
+                f.WinDev = true;
+                Same("system: Windows Developer Mode on", judged(f).Contains("Windows Developer Mode:OK").ToString(), "True");
+                Same("system: no game", judged(new SystemChecks.Facts { Card = "AMD Radeon RX 7900 XTX", GameExe = "" }), "Graphics driver:OK | Game files:Problem:game");
+                Same("system: no card", judged(new SystemChecks.Facts { GameExe = game }), "Graphics driver:Problem | Game files:OK");
+                Same("system: no shader folder", judged(new SystemChecks.Facts { Card = "AMD Radeon RX 7900 XTX", GameExe = game, Larp = larp, ShaderFiles = -1 }).Contains("Replacement shaders:Problem").ToString(), "True");
+            }
+            finally { Directory.Delete(root, true); }
+            Same("system: NVIDIA's driver version", SystemChecks.DriverName("NVIDIA GeForce RTX 4070", "32.0.15.6614") + " " + SystemChecks.DriverName("NVIDIA GeForce RTX 5080", "32.0.16.2147") + " " + SystemChecks.DriverName("AMD Radeon", "31.0.24033.1003"),
+                "566.14 621.47 31.0.24033.1003");
+            Same("system: integrated", SystemChecks.Integrated("Intel(R) UHD Graphics 770") + " " + SystemChecks.Integrated("Intel(R) Arc(TM) A770 Graphics") + " " + SystemChecks.Integrated("AMD Radeon(TM) Graphics")
+                + " " + SystemChecks.Integrated("AMD Radeon RX 7900 XTX") + " " + SystemChecks.Integrated("NVIDIA GeForce RTX 4070"), "True False True False False");
+            Same("system: overlays", string.Join(", ", SystemChecks.OverlaysIn(new string[] { "rtss", "RTSSHooksLoader64", "obs64", "notepad" }).ToArray()), "RivaTuner Statistics Server, OBS (game capture)");
+        }
+
+        static void FinderTests()
+        {
+            string top = Temp("finder"), pkg = Path.Combine(top, "larp-dilih-1.4"), game = Path.Combine(top, "TheGame");
+            try
+            {
+                Touch(Path.Combine(pkg, @"bin\larp.exe"), "", 0);
+                Same("finder: nothing", GameFinder.Find(pkg) ?? "null", "null");
+                Touch(Path.Combine(game, "game_scarlett_master.exe"), "", 0);
+                Same("finder: no shaders.rpf, not the game", GameFinder.Find(pkg) ?? "null", "null");
+                Touch(Path.Combine(game, "shaders.rpf"), "", 0);
+                Same("finder: beside the package", Path.GetFileName(Path.GetDirectoryName(GameFinder.Find(pkg) ?? "x\\null")), "TheGame");
+                string far = Path.Combine(Temp("finder-far"), "Elsewhere");
+                Touch(Path.Combine(far, "game.exe"), "", 0);
+                Touch(Path.Combine(far, "shaders.rpf"), "", 0);
+                File.WriteAllText(Path.Combine(pkg, "game-dir.txt"), far + "\r\n");
+                Same("finder: game-dir.txt first", GameFinder.Find(pkg), Path.Combine(far, "game.exe"));
+                Directory.Delete(Path.GetDirectoryName(far), true);
+                Same("finder: larp's own refused", (GameFinder.Refuse(Path.Combine(pkg, @"bin\larp.exe"), pkg) != null) + " " + (GameFinder.Refuse(@"X:\a\larp-launcher.exe", null) != null)
+                    + " " + (GameFinder.Refuse(Path.Combine(pkg, @"bin\other.exe"), pkg) != null) + " " + (GameFinder.Refuse(Path.Combine(game, "game_scarlett_master.exe"), pkg) == null), "True True True True");
+            }
+            finally { Directory.Delete(top, true); }
+        }
+
+        static void ExitCodeTests()
+        {
+            Same("exit: device removed", ExitCodes.Explain(unchecked((int)0x887A0005), "").Code + " " + ExitCodes.Explain(unchecked((int)0x887A0005), "").What.StartsWith("The graphics card was reset"), "-2005270523 (0x887A0005) True");
+            Same("exit: larp's error", ExitCodes.Explain(1, "no game_scarlett_master.exe").What, "larp stopped: no game_scarlett_master.exe");
+            Same("exit: out of memory", ExitCodes.Explain(unchecked((int)0xC0000409), "memory allocation of 1024 bytes failed").What.StartsWith("Windows refused larp more memory").ToString(), "True");
+            Same("exit: breakpoint", ExitCodes.Explain(-2147483645, "").Try.StartsWith("Turn frame generation off").ToString(), "True");
+            Same("exit: unknown", ExitCodes.Explain(42, "").Code + " " + ExitCodes.Explain(42, "").Try.StartsWith("Save a bug report"), "42 True");
+            string log = Path.Combine(Temp("exit"), "larp-1.log");
+            File.WriteAllText(log, "line\nError: first\nmore\nError: last one\n");
+            Same("exit: last error line", ExitCodes.LastError(log), "last one");
+            Directory.Delete(Path.GetDirectoryName(log), true);
+        }
+
+        static void AddonTests()
+        {
+            string dir = Temp("addon");
+            try
+            {
+                Touch(Path.Combine(dir, "vise_core.dll"), "core", 0);
+                Touch(Path.Combine(dir, @"plugins\a.asi"), "a", 0);
+                Touch(Path.Combine(dir, "vise.ini"), "mine", 0);
+                Touch(Path.Combine(dir, @"scripts\s.luau"), "script", 0);
+                string record = Path.Combine(dir, Addons.ViseRecord);
+                int count;
+                Same("addon: no record", Addons.Verify(record, dir, out count) ?? "null", "null");
+                Addons.Write(record, dir, new string[] { "vise_core.dll", @"plugins\a.asi", "vise.ini", @"scripts\s.luau" });
+                Same("addon: verified", Addons.Verify(record, dir, out count) + "|" + count, "|4");
+                File.WriteAllText(Path.Combine(dir, @"plugins\a.asi"), "changed");
+                Same("addon: changed", Addons.Verify(record, dir, out count), @"plugins\a.asi (changed)");
+                List<string> left = Addons.Remove(record, dir, Addons.ViseKeeps);
+                Same("addon: removed what was installed, kept the player's", string.Join(",", left.ToArray()) + " " + File.Exists(Path.Combine(dir, "vise_core.dll")) + " " + File.Exists(Path.Combine(dir, "vise.ini"))
+                    + " " + File.Exists(Path.Combine(dir, @"scripts\s.luau")) + " " + File.Exists(Path.Combine(dir, @"plugins\a.asi")) + " " + File.Exists(record), @"plugins\a.asi False True True True False");
+                Same("addon: no record, nothing deleted", Addons.Remove(record, dir, null) == null ? "null" : "list", "null");
+            }
+            finally { Directory.Delete(dir, true); }
+        }
+
+        static void Misc14Tests(Opt[] opts)
+        {
+            // Log: Minimal is the default and keeps the old "info" key (a saved log=info is minimal: nothing set);
+            // Full sets LARP_LOG=full, Warnings only LARP_LOG=warn.
+            Opt log = Array.Find(opts, o => o.Key == "log");
+            Same("log: choices", log.Otherwise + " " + string.Join(",", log.Values) + " " + log.Names[0], "info info,full,warn Minimal");
+            Func<string, string> logEnv = v => Array.Find(Env(Stored("log", v), opts).Split(' '), e => e.StartsWith("LARP_LOG=")) ?? "unset";
+            Same("log: variables", logEnv("info") + " " + logEnv("full") + " " + logEnv("warn") + " " + (Array.Find(Env(new Store(), opts).Split(' '), e => e.StartsWith("LARP_LOG=")) ?? "unset"),
+                "unset LARP_LOG=full LARP_LOG=warn unset");
+            // Bring over: the whole cache (Nipeno's launcher 1.3.4 PR) but one run's measurement tables and a carry's own
+            // leftovers; only the parts the user cache lacks.
+            string cache = Temp("carrycache"), userCache = Temp("carryto");
+            Touch(Path.Combine(cache, @"pipelines\blobs-10de-566\a"), "x", 0);
+            Touch(Path.Combine(cache, @"pipelines\blobs\b"), "x", 0);
+            Touch(Path.Combine(cache, @"pipelines\list.bin"), "x", 0);
+            Touch(Path.Combine(cache, @"pipelines\created-1.bin"), "x", 0);
+            Touch(Path.Combine(cache, @"pipelines\chunk-asks.tsv"), "x", 0);
+            Touch(Path.Combine(cache, @"pipelines\blobs-1.before-carry-over-20261212-0101\c"), "x", 0);
+            Touch(Path.Combine(cache, @"shaders\0123456789abcdef\aa\bb"), "x", 0);
+            Touch(Path.Combine(cache, @"dstorage\d"), "x", 0);
+            Touch(Path.Combine(cache, @"images\i"), "x", 0);
+            Touch(Path.Combine(cache, @"new-part.bin"), "x", 0);
+            Touch(Path.Combine(cache, @"x.carrying"), "x", 0);
+            Same("carry: the cache's parts", string.Join(",", CarryOver.CacheParts(cache).ToArray()),
+                @"dstorage,images,new-part.bin,pipelines\blobs,pipelines\blobs-10de-566,pipelines\created-1.bin,pipelines\list.bin,shaders\0123456789abcdef");
+            Touch(Path.Combine(userCache, @"pipelines\blobs\z"), "mine", 0);
+            Touch(Path.Combine(userCache, @"shaders\fedcba9876543210\x"), "mine", 0);
+            Same("carry: only what the user cache lacks", string.Join(",", CarryOver.Missing(cache, userCache).ToArray()),
+                @"dstorage,images,new-part.bin,pipelines\blobs-10de-566,pipelines\created-1.bin,pipelines\list.bin,shaders\0123456789abcdef");
+            Directory.Delete(cache, true);
+            Directory.Delete(userCache, true);
+            // The key editor's situations, from a row's name.
+            Same("keys: situations", KeyBindings.Situation("A") + " / " + KeyBindings.Situation("INPUT_RELOAD") + " / " + KeyBindings.Situation("INPUT_VEH_CAR_ATTACK") + " / " + KeyBindings.Situation("Axis INPUT_VEH_FLY_PITCH_UD")
+                + " / " + KeyBindings.Situation("INPUT_VEH_PUSHBIKE_PEDAL") + " / " + KeyBindings.Situation("INPUT_PARACHUTE_DETACH") + " / " + KeyBindings.Situation("INPUT_FRONTEND_ACCEPT") + " / " + KeyBindings.Situation("INPUT_0xE0C80020"),
+                "General (every situation) / On foot / Driving / Flying / Cycling / Parachute / Menus and map / Unnamed actions");
+            Same("keys: every row has a situation", KeyBindings.Rows(KeyBindings.Default(false)).TrueForAll(r => Array.IndexOf(KeyBindings.Situations, KeyBindings.Situation(r[0])) >= 0).ToString(), "True");
+            Same("keys: default keys", KeyBindings.DefaultKeys("INPUT_RELOAD", false), "R");
+            // The bug report has precompile.log (1.4).
+            Directory.CreateDirectory(Store.LogDir);
+            File.WriteAllText(Path.Combine(Store.LogDir, "precompile.log"), "precompile");
+            Same("bug report: precompile.log", BugReport.Collect(new Store(), null, null).Exists(p => p.Key == "precompile.log").ToString(), "True");
+            // The Console's filters and search.
+            Same("console: filters", MainForm.LogLineShown("2026 WARN x", "Warnings", "") + " " + MainForm.LogLineShown("2026 INFO x", "Warnings", "") + " " + MainForm.LogLineShown("Error: x", "Errors", "")
+                + " " + MainForm.LogLineShown("2026 WARN x", "Errors", "") + " " + MainForm.LogLineShown("2026 INFO shader", "All", "SHADER") + " " + MainForm.LogLineShown("2026 INFO x", "All", "shader"), "True False True False True False");
+            // A pop-up's facts line.
+            Same("pop-up: facts", new Question { Changes = "x", Admin = true, Restart = true, Undo = "the same setting, off" }.Facts(), "Admin: yes, Windows asks once  \u00b7  Restart: yes, of Windows  \u00b7  Undo: the same setting, off");
+            Same("pop-up: facts, nothing changed", new Question { Undo = "u" }.Facts() + "|" + new Question { Changes = "a\n\nb" }.ChangeList().Count, "Undo: u|2");
+            // A failed write is said (settings.ini read only).
+            string ini = Path.Combine(Temp("ro"), "settings.ini");
+            File.WriteAllText(ini, "[picture]\nfps = 60\n");
+            File.SetAttributes(ini, FileAttributes.ReadOnly);
+            string said = GameIni.Write(ini, new Dictionary<string, string> { { "frame_rate", "30" } });
+            File.SetAttributes(ini, FileAttributes.Normal);
+            Same("failed writes: said", (said != null) + " " + (GameIni.Write(ini, new Dictionary<string, string> { { "frame_rate", "30" } }) == null), "True True");
+            Directory.Delete(Path.GetDirectoryName(ini), true);
+            // The mouse wheel changes a value only with the focus.
+            Same("wheel: focus only", Wheel.Takes(true) + " " + Wheel.Takes(false), "True False");
+            // The card is looked up once a session.
+            double a, b;
+            string c1 = Machine.Card(out a), c2 = Machine.Card(out b);
+            Same("card: once a session", (c1 == c2 && a == b).ToString(), "True");
+        }
+    }
+}

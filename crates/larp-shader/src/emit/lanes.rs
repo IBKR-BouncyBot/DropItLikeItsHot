@@ -853,10 +853,30 @@ pub(super) fn half_lane(p: &Program, native: &crate::native::NativeProgram) -> O
     p.inputs.iter().find(|i| i.0 == Reg::V(0)).map(|i| i.1)
 }
 
+/// The thread id on entry (`v0`) of a console wave64 compute program whose thread group is one
+/// row of several console waves (N x 1 x 1, N over 64). The thread relabelling (`thread_id`)
+/// keeps each host wave a 32-aligned run of console lanes, so thread `t` is lane `t % 64` of
+/// its console wave, in the lower half for `t % 64 < 32`. For [`half_atoms`] with `group` N.
+pub(super) fn group_thread(p: &Program, native: &crate::native::NativeProgram) -> Option<(Value, u32)> {
+    let StageIo::Cs(cs) = &native.io else { return None };
+    if !native.wave64 || cs.threads[0] <= 64 || cs.threads[1] != 1 || cs.threads[2] != 1 {
+        return None;
+    }
+    p.inputs.iter().find(|i| i.0 == Reg::V(0)).map(|i| (i.1, cs.threads[0]))
+}
+
 /// The compares of the lane number `lane` (0..63) with a constant that only lanes of the lower
 /// half of the console wave pass (0..31), and those only lanes of the upper half pass, as the
 /// atoms of their results.
 pub(super) fn half_atoms(p: &Program, lane: Value) -> (Vec<Atom>, Vec<Atom>) {
+    half_atoms_in(p, lane, 64)
+}
+
+/// [`half_atoms`] of a thread id `tid` (0..`group`) of a group that is one row of console
+/// waves ([`group_thread`]; `group` 64: one console wave, `tid` its lane): a test that only
+/// one thread passes (`tid == k`) is in the half of lane `k % 64`, `tid < k` for `k` up to 32
+/// in the lower one. With `group` 64 the same as [`half_atoms`] always was.
+pub(super) fn half_atoms_in(p: &Program, lane: Value, group: u32) -> (Vec<Atom>, Vec<Atom>) {
     let (mut lower, mut upper) = (Vec::new(), Vec::new());
     for inst in p.blocks.iter().flat_map(|b| &b.insts) {
         let Fields::Valu(v) = &inst.fields else { continue };
@@ -867,8 +887,8 @@ pub(super) fn half_atoms(p: &Program, lane: Value) -> (Vec<Atom>, Vec<Atom>) {
             continue;
         }
         let k = |o: &Operand| match *o {
-            Operand::Const(c) => crate::resource::inline(c).filter(|&k| k < 64),
-            Operand::Literal(x) if x < 64 => Some(x),
+            Operand::Const(c) => crate::resource::inline(c).filter(|&k| k < group),
+            Operand::Literal(x) if x < group => Some(x),
             _ => None,
         };
         let is_lane = |o: &Operand| matches!(*o, Operand::Vector { reg, .. } if inst.read(Reg::V(reg)) == Some(lane));
@@ -891,9 +911,10 @@ pub(super) fn half_atoms(p: &Program, lane: Value) -> (Vec<Atom>, Vec<Atom>) {
         let low = match test {
             "lt" if k <= 32 => true,
             "le" if k <= 31 => true,
-            "eq" => k <= 31,
-            "gt" if k >= 31 => false,
-            "ge" if k >= 32 => false,
+            "eq" => k % 64 <= 31,
+            // (above lane 31 of one console wave: only with the group that one wave)
+            "gt" if group == 64 && k >= 31 => false,
+            "ge" if group == 64 && k >= 32 => false,
             _ => continue,
         };
         let atoms = inst.writes.iter().filter(|w| matches!(w.0, Reg::S(_))).map(|w| Atom::Lane(w.1));

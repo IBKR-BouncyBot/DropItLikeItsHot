@@ -85,6 +85,9 @@ the results.
   from the game, no assets. Replacement shaders are kept out of this repository; describe them in the PR instead.
 - **Logs**: a state change logs one INFO line; something going wrong logs a WARN; nothing logs per frame.
 - **No network access, telemetry, uploads, or paid add-on unlocks.**
+- **No performance claims in the repository's text.** Code comments, the changelog, README.md, docs/SWITCHES.md
+  and the guides say what a change does, not how much faster it is: no fps figures, percentages or bench results.
+  Put your measurements in the PR description instead.
 - **Licence**: your code must be GPL-3.0-or-later compatible. Code from another project needs its licence and
   author named in the PR.
 - **Files stay small**: `crates/larp-gpu/src/host.rs` is held under 640 KiB by the pre-commit check; put new code in
@@ -118,3 +121,5 @@ The pre-commit hook (`cargo xtask policy --staged`) rejects game data and oversi
 - Keep the changelog entry plain: what the player sees, then the switch. No other games' or projects' names in the
   changelog (CREDITS.md is where sources are named).
 - Run `scripts\check.ps1` and paste the summary (tests passed / failed) in the PR.
+- No fps figures, percentages or "faster" claims in code comments, the changelog or docs; measurements go in the
+  PR description only.

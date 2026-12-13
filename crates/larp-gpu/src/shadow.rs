@@ -438,6 +438,62 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     made
 }
 
+/// `LARP_STAGE_WINDOWS=1` (off by default): a window outside buffers that
+/// is not mapped in the card's memory ([`window_mapped_for`] gave none: no
+/// GPU upload heaps, `LARP_CARD_MAP=off`, or no room) gets a side in the
+/// card's own memory, as a big title buffer's copy has ([`card_for`],
+/// [`Card`]): its buffer in the PC's memory becomes the CPU's side, which
+/// the refresh fills as before, the ranges it changed are copied up before
+/// each submission (`Host::card_before`), and shaders read the card's side
+/// in the card's memory instead of the PC's over the bus. What shaders
+/// write to it is found by the card's compare of the declared ranges, as
+/// for those copies. Read once.
+pub(crate) fn stage_windows() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_STAGE_WINDOWS"))
+}
+
+/// Staged windows ([`stage_windows`]), since the start: bytes alive of
+/// their card sides, windows staged, windows left read over the bus (no
+/// room by the layer's budget or past [`WINDOW_MAPPED_MOST`] staged).
+pub(crate) static STAGED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// The card's side of a staged window of `size` bytes (a multiple of
+/// 64 KiB), if it is to have one ([`stage_windows`]): under 1 GiB (the
+/// compare counts in 32 bits), the compare pass made, room by the layer's
+/// budget, and staged windows' card sides under [`WINDOW_MAPPED_MOST`]
+/// (the mapped windows' limit, which a host without the heaps does not
+/// use). Counted apart from [`CARD_BYTES`], so that windows never take
+/// the title buffers' room ([`CARD_MOST`]).
+fn window_staged_for(size: u64) -> Option<ID3D12Resource> {
+    if !stage_windows() || size >= 1 << 30 {
+        return None;
+    }
+    let host = host()?;
+    if !host.card_ready() {
+        return None;
+    }
+    let most = if crate::perf_flags::big_card_copies() { WINDOW_MAPPED_MOST_BIG } else { WINDOW_MAPPED_MOST };
+    let room = crate::cardmem::may_place(size);
+    if !room || STAGED[0].fetch_add(size, Ordering::Relaxed) + size > most {
+        if room {
+            STAGED[0].fetch_sub(size, Ordering::Relaxed);
+        }
+        STAGED[2].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    let buffer = host.uav_buffer(crate::hostmem::Pool::Copies, size);
+    if buffer.is_none() {
+        STAGED[0].fetch_sub(size, Ordering::Relaxed);
+    } else if STAGED[1].fetch_add(1, Ordering::Relaxed) == 0 {
+        tracing::info!(
+            "LARP_STAGE_WINDOWS=1: windows outside buffers not mapped in the card's memory are staged: filled in the \
+             PC's memory, the changed ranges copied to a side in the card's memory before each submission, read there"
+        );
+    }
+    buffer
+}
+
 /// The copies in the card's memory whose CPU side changed since they were
 /// last asked: each with the changed offsets, in order and joined where
 /// they touch. The ranges are taken: the caller copies them to the card's
@@ -451,6 +507,10 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// be merged came after are dropped.
 pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)> {
     let mut out = Vec::new();
+    let lockfree = card_dirty_lockfree();
+    if lockfree && !card_sweep_due(&CARD_ANY_DIRTY, &CARD_SENT_NEWEST, RELAY_FETCHED.load(Ordering::Acquire), &CARD_SKIPS) {
+        return out;
+    }
     let mut carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
     let fetched = RELAY_FETCHED.load(Ordering::Acquire);
     carded.retain(|weak| {
@@ -466,6 +526,10 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
                 let mut sent = c.sent.lock().unwrap_or_else(|e| e.into_inner());
                 sent.retain(|s| s.2 > fetched);
                 sent.extend(ranges.iter().map(|&(a, b)| (a, b, sent_as)));
+                // (Kept with the switch off too: it may go on mid-run, `larp_core::live`.)
+                if !ranges.is_empty() {
+                    CARD_SENT_NEWEST.fetch_max(sent_as, Ordering::AcqRel);
+                }
                 ranges
             })
             .unwrap_or_default();
@@ -475,6 +539,70 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
         true
     });
     out
+}
+
+/// `LARP_CARD_DIRTY_LOCKFREE=1` (off by default; modeape, larpcity/larp #5646): a submission with
+/// no copy in the card's memory changed on the CPU's side since the last look, and no note of a
+/// send a fetch still to be merged may need, returns from [`card_dirty`] at once, without locking
+/// [`CARDED`] and two locks of every copy there. Read once; live (`larp_core::live`): the change
+/// flag and the newest send noted are kept with it off too, so either value reads them right.
+fn card_dirty_lockfree() -> bool {
+    larp_core::live::CARD_DIRTY_LOCKFREE.on_or(card_dirty_lockfree_env)
+}
+
+fn card_dirty_lockfree_env() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch::on("LARP_CARD_DIRTY_LOCKFREE");
+        if on {
+            tracing::info!("perf: the card copies' changes looked at only when some were marked (LARP_CARD_DIRTY_LOCKFREE)");
+        }
+        on
+    })
+}
+
+/// With [`card_dirty_lockfree`]: set (under the copy's `dirty` lock, after its range is noted)
+/// whenever a copy in the card's memory changed on the CPU's side ([`Shadow::card_changed`]).
+static CARD_ANY_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// With [`card_dirty_lockfree`]: the newest send number noted in any copy's `sent`; once every
+/// fetch to be merged came after it (`RELAY_FETCHED` at or past it), a look would only drop notes.
+static CARD_SENT_NEWEST: AtomicU64 = AtomicU64::new(0);
+/// Looks skipped since the last one made: every 256th is made anyway, so that copies let go of
+/// leave [`CARDED`] and old notes are dropped.
+static CARD_SKIPS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a look over the card copies ([`card_dirty`]) may find anything: a change marked, or a
+/// note of a send that a fetch still to be merged (`fetched` and older) may need; else counted in
+/// `skips`, whose 256th makes one anyway. `any_dirty` is cleared before the look: a change marked
+/// after this is either taken by it or sets the flag again for the next.
+fn card_sweep_due(any_dirty: &std::sync::atomic::AtomicBool, sent_newest: &AtomicU64, fetched: u64, skips: &AtomicU64) -> bool {
+    let quiet = !any_dirty.load(Ordering::Acquire) && sent_newest.load(Ordering::Acquire) <= fetched;
+    if quiet && skips.fetch_add(1, Ordering::Relaxed) % 256 != 255 {
+        return false;
+    }
+    any_dirty.store(false, Ordering::Release);
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn a_card_look_is_due_on_a_change_or_a_note_a_fetch_may_need() {
+    use std::sync::atomic::AtomicBool;
+    let (dirty, newest, skips) = (AtomicBool::new(false), AtomicU64::new(0), AtomicU64::new(0));
+    // Quiet: skipped, but every 256th look is made anyway.
+    let made = (0..512).filter(|_| card_sweep_due(&dirty, &newest, 0, &skips)).count();
+    assert_eq!(made, 2);
+    // A change marked: due once, and the look clears the flag.
+    skips.store(0, Ordering::Relaxed);
+    dirty.store(true, Ordering::Relaxed);
+    assert!(card_sweep_due(&dirty, &newest, 0, &skips));
+    assert!(!dirty.load(Ordering::Relaxed));
+    assert!(!card_sweep_due(&dirty, &newest, 0, &skips));
+    // A send's note newer than every fetch merged: due until a fetch after it is merged.
+    newest.store(7, Ordering::Relaxed);
+    assert!(card_sweep_due(&dirty, &newest, 6, &skips));
+    assert!(card_sweep_due(&dirty, &newest, 6, &skips));
+    assert!(!card_sweep_due(&dirty, &newest, 7, &skips));
 }
 
 /// Ranges in order, those that overlap or touch as one.
@@ -689,22 +817,89 @@ fn merge_piece(now: &[u8], was: &[u8], title: &mut [u8], at: usize, runs: &mut V
 /// write to a guarded block anywhere waits for. A stretch of values the
 /// card changed in some bytes and not others (floats whose high byte
 /// stays) is a run every few bytes ([`STORED`] counts them). The bytes
-/// stored.
-fn store_runs(start: usize, bytes: &[u8], runs: &[(usize, usize)]) -> usize {
+/// stored. With [`merge_retry`] the runs not wholly stored (title memory not
+/// writable there, `crate::host::write_mapped`) are added to `failed`, in
+/// order, and not counted as stored.
+fn store_runs(start: usize, bytes: &[u8], runs: &[(usize, usize)], failed: &mut Vec<(usize, usize)>) -> usize {
     let (Some(&(first, _)), Some(&(last, n))) = (runs.first(), runs.last()) else {
         return 0;
     };
+    let retry = merge_retry();
+    let mut lost = 0;
     crate::watch::our_write(start + first, last + n - first, || {
         for &(a, n) in runs {
-            crate::host::write_mapped((start + a) as *mut u8, bytes[a..a + n].as_ptr(), n);
+            let whole = crate::host::write_mapped((start + a) as *mut u8, bytes[a..a + n].as_ptr(), n);
+            if retry && !whole {
+                failed.push((a, n));
+                lost += n;
+            }
         }
     });
-    let stored: usize = runs.iter().map(|&(_, n)| n).sum();
+    let stored: usize = runs.iter().map(|&(_, n)| n).sum::<usize>() - lost;
     #[cfg(feature = "diagnostics")]
     for (count, v) in STORED.iter().zip([1, runs.len(), last + n - first, stored]) {
         count.fetch_add(v as u64, Ordering::Relaxed);
     }
     stored
+}
+
+/// `LARP_MERGE_RETRY=1` (off; larp #5122, as vodka 0.5.3 has it): where a merge's write of the
+/// card's bytes into title memory fails (the page not writable at that moment), the copy's
+/// snapshot keeps what it held there ([`take_stored`]), so the card's bytes still differ from it
+/// and the next merge of the range stores them again. Without it the snapshot takes the card's
+/// bytes whether they reached title memory or not, and a failed write is not tried again. Read
+/// once; live (`larp_core::live`): each merge stands alone.
+fn merge_retry() -> bool {
+    larp_core::live::MERGE_RETRY.on_or(merge_retry_env)
+}
+
+fn merge_retry_env() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_MERGE_RETRY").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("LARP_MERGE_RETRY=1: a card write that did not reach title memory is merged again");
+        }
+        on
+    })
+}
+
+/// A snapshot's stretch (`held`, starting at offset `from` of the merged stretch) takes what the
+/// card wrote (`now`), except where a run of the merge was not stored (`failed`, offsets in the
+/// merged stretch, in order): there it keeps what it held, so the next merge stores those bytes
+/// again ([`merge_retry`]).
+fn take_stored(held: &mut [u8], now: &[u8], from: usize, failed: &[(usize, usize)]) {
+    let end = from + held.len();
+    let mut at = from;
+    for &(a, n) in failed {
+        let (a, b) = (a.max(from), (a + n).min(end));
+        if a >= b {
+            continue;
+        }
+        if at < a {
+            held[at - from..a - from].copy_from_slice(&now[at - from..a - from]);
+        }
+        at = at.max(b);
+    }
+    if at < end {
+        held[at - from..].copy_from_slice(&now[at - from..]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_run_not_stored_keeps_the_snapshot_for_the_next_merge() {
+    let now = [1u8; 16];
+    let mut held = [0u8; 16];
+    take_stored(&mut held, &now, 0, &[(2, 3), (10, 2)]);
+    assert_eq!(held, [1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1]);
+    // A stretch starting at 8 of the merged one, with a failed run across its start.
+    let mut held = [0u8; 8];
+    take_stored(&mut held, &now[..8], 8, &[(6, 4), (14, 4)]);
+    assert_eq!(held, [0, 0, 1, 1, 1, 1, 0, 0]);
+    let mut held = [0u8; 4];
+    take_stored(&mut held, &now[..4], 0, &[]);
+    assert_eq!(held, [1; 4]);
 }
 
 /// Diagnostics, since the last frame-rate line, of [`store_runs`]: stores,
@@ -1496,7 +1691,12 @@ impl Drop for Shadow {
             crate::copyslab::alive(self.len.next_multiple_of(1 << 16), false); // `LARP_COPY_SLABS`
         }
         if let Some(card) = &mut self.card {
-            CARD_BYTES[0].fetch_sub(card.size, Ordering::Relaxed);
+            // A staged window's side is counted apart (`window_staged_for`).
+            if window {
+                STAGED[0].fetch_sub(card.size, Ordering::Relaxed);
+            } else {
+                CARD_BYTES[0].fetch_sub(card.size, Ordering::Relaxed);
+            }
             if card.before.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
             }
@@ -2466,8 +2666,10 @@ impl Shadow {
                 let Some(first) = back_piece(host, old, &mut title, &mut runs, read) else {
                     continue;
                 };
-                // Only the runs the GPU changed ([`merge_piece`]).
-                written += store_runs(start + at + first, &title, &runs);
+                // Only the runs the GPU changed ([`merge_piece`]). The last landing of the
+                // range: a run not stored stays in the copy alone, as where title memory is not
+                // there to read.
+                written += store_runs(start + at + first, &title, &runs, &mut Vec::new());
             }
             // Our write shows as a title write at the copy's next refresh,
             // which copies those pages once more (some dozens of MB a
@@ -2560,8 +2762,15 @@ impl Shadow {
         }
         let mut runs = Vec::new();
         merge_piece(now, held, title, 0, &mut runs);
-        held.copy_from_slice(now);
-        store_runs(start + at, title, &runs)
+        if !merge_retry() {
+            held.copy_from_slice(now);
+            return store_runs(start + at, title, &runs, &mut Vec::new());
+        }
+        // The snapshot takes the card's bytes only where they reached title memory.
+        let mut failed = Vec::new();
+        let stored = store_runs(start + at, title, &runs, &mut failed);
+        take_stored(held, now, 0, &failed);
+        stored
     }
 
     /// After [`Shadow::copy_back_with`] of a submission's ranges: every submitted
@@ -3224,6 +3433,9 @@ impl Shadow {
             Some(last) if from <= last.1 && to >= last.0 => *last = (last.0.min(from), last.1.max(to)),
             _ => dirty.push((from, to)),
         }
+        // (`LARP_CARD_DIRTY_LOCKFREE`) After the range, under its lock: a look that cleared the
+        // flag before this either takes the range or finds the flag set again.
+        CARD_ANY_DIRTY.store(true, Ordering::Release);
     }
 
     /// Of a copy in the card's memory: the CPU's side (PC memory), the
@@ -3315,7 +3527,8 @@ impl Shadow {
             let mut runs = Vec::new();
             merge_piece(gpu, old, title, 0, &mut runs);
             old.copy_from_slice(title);
-            written = store_runs(start + at, title, &runs);
+            // The last landing: a run not stored stays in the copy alone.
+            written = store_runs(start + at, title, &runs, &mut Vec::new());
         } else {
             // Title memory is not mapped there: the copy keeps what the
             // card wrote, as before.
@@ -3378,12 +3591,16 @@ impl Shadow {
         title.resize(n, 0);
         let mapped = crate::host::read_into((start + at) as *const u8, title);
         let mut runs = Vec::new();
-        for (a, b) in outside(at, at + n, skip) {
+        let parts = outside(at, at + n, skip);
+        let retry = merge_retry() && mapped;
+        for &(a, b) in &parts {
             let (a, b) = (a - at, b - at);
             // Title memory that is not mapped: the CPU's side keeps what
             // the card wrote, as before; `title` is scratch then.
             merge_piece(&gpu[a..b], &held[a..b], &mut title[a..b], a, &mut runs);
-            held[a..b].copy_from_slice(&gpu[a..b]);
+            if !retry {
+                held[a..b].copy_from_slice(&gpu[a..b]);
+            }
         }
         if !mapped && !runs.is_empty() {
             let id = self.id;
@@ -3392,7 +3609,17 @@ impl Shadow {
         if !mapped {
             return 0;
         }
-        store_runs(start + at, title, &runs)
+        if !retry {
+            return store_runs(start + at, title, &runs, &mut Vec::new());
+        }
+        // The CPU's side takes the card's bytes only where they reached title memory.
+        let mut failed = Vec::new();
+        let stored = store_runs(start + at, title, &runs, &mut failed);
+        for &(a, b) in &parts {
+            let (a, b) = (a - at, b - at);
+            take_stored(&mut held[a..b], &gpu[a..b], a, &failed);
+        }
+        stored
     }
 }
 
@@ -3425,9 +3652,9 @@ impl Shadow {
     }
 }
 
-struct Entry {
+struct Entry<S = Arc<Shadow>> {
     end: u64,
-    shadow: Option<Arc<Shadow>>,
+    shadow: Option<S>,
     /// A buffer of the write-combined heap the GPU owns (`crate::wcheap`):
     /// its copy is made in the card's memory, never from title memory.
     taken: bool,
@@ -3676,6 +3903,8 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
         };
         if let Some(old) = map.insert((start, resource), Entry { end, shadow: None, taken, upload, object }) {
             told = told.max(old.end);
+            // Its copy goes after the lock, with the others (larp #5470).
+            stale.extend(old.shadow);
         }
         // The buffer answers for its range from now on (and the one it
         // replaced no more for its own). Told under the lock, as every
@@ -4228,13 +4457,56 @@ pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
 }
 
 /// The title released it; lists that still hold its copy keep it alive.
+/// Its copy, if the table held one, is retired after `BUFFERS`'s write lock
+/// is let go: dropping the last reference releases card memory, which
+/// every recording thread's lookup would wait for under the lock (larp
+/// #5470).
 pub(crate) fn unregister(resource: usize, start: u64) {
-    let mut map = buffers_mut();
-    // Another buffer or a window answers for its range from now on (told
-    // under the lock).
-    if let Some(entry) = map.remove(&(start, resource)) {
-        crate::descriptor::stage::changed(start, entry.end);
+    unregister_from(buffers_mut, resource, start, crate::descriptor::stage::changed, crate::host::retire);
+}
+
+/// [`unregister`] over `lock`'s table: `changed` under the lock, `retire`
+/// with the entry's copy after it.
+fn unregister_from<'a, S: 'a>(
+    lock: impl FnOnce() -> std::sync::RwLockWriteGuard<'a, BTreeMap<(u64, usize), Entry<S>>>,
+    resource: usize,
+    start: u64,
+    changed: impl FnOnce(u64, u64),
+    retire: impl FnOnce(S),
+) {
+    let gone = {
+        let mut map = lock();
+        // Another buffer or a window answers for its range from now on (told
+        // under the lock).
+        map.remove(&(start, resource)).and_then(|entry| {
+            changed(start, entry.end);
+            entry.shadow
+        })
+    };
+    if let Some(shadow) = gone {
+        retire(shadow);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn an_unregistered_copy_is_retired_outside_the_lock() {
+    static TABLE: RwLock<BTreeMap<(u64, usize), Entry<u32>>> = RwLock::new(BTreeMap::new());
+    let entry = |shadow| Entry { end: 0x2000, shadow, taken: false, upload: false, object: None };
+    TABLE.write().unwrap().insert((0x1000, 7), entry(Some(5)));
+    TABLE.write().unwrap().insert((0x3000, 8), entry(None));
+    let lock = || TABLE.write().unwrap();
+    let mut told = Vec::new();
+    let mut retired = Vec::new();
+    unregister_from(lock, 7, 0x1000, |a, b| told.push((a, b)), |s| {
+        assert!(TABLE.try_write().is_ok(), "retired under the table's lock");
+        retired.push(s);
+    });
+    unregister_from(lock, 8, 0x3000, |a, b| told.push((a, b)), |s| retired.push(s));
+    unregister_from(lock, 9, 0x5000, |a, b| told.push((a, b)), |s| retired.push(s));
+    assert_eq!(told, [(0x1000, 0x2000), (0x3000, 0x2000)]);
+    assert_eq!(retired, [5]);
+    assert!(TABLE.read().unwrap().is_empty());
 }
 
 /// The title buffer holding `address`, as (start, length), without making
@@ -5181,6 +5453,23 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
         None => host()?.shared_buffer(crate::hostmem::Pool::Copies, len)?,
     };
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
+    // `LARP_STAGE_WINDOWS`: the buffer in the PC's memory is the CPU's side
+    // of one in the card's memory that shaders see.
+    let staged = if is_mapped { None } else { window_staged_for(len) };
+    let (buffer, card) = match staged {
+        Some(on_card) => {
+            crate::host::name(&on_card, || format!("title memory {start:#x}+{len:#x} on the card (staged)"));
+            let card = Card {
+                staging: buffer,
+                before: Mutex::default(),
+                dirty: Mutex::default(),
+                sent: Mutex::default(),
+                size: len,
+            };
+            (on_card, Some(card))
+        }
+        None => (buffer, None),
+    };
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     tracing::trace!(
@@ -5195,10 +5484,17 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
     shadow.mapped = is_mapped;
+    shadow.card = card;
     let shadow = Arc::new(shadow);
     note(&shadow);
     map.insert((start, len), shadow.clone());
     crate::descriptor::stage::changed(start, start + len);
+    // A staged window's changed ranges go up with the other card copies'
+    // (`card_dirty`); the table's lock is let go first, as `lookup` does.
+    drop(map);
+    if shadow.card.is_some() {
+        CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
+    }
     Some(shadow)
 }
 

@@ -234,6 +234,10 @@ pub(crate) struct CopyUp {
     pub(crate) class: CopyClass,
     pub(crate) to: ID3D12Resource,
     pub(crate) from: ID3D12Resource,
+    /// The upload memory `from` is in, held with the copy so that it goes
+    /// back to the pool only once the copy is retired (`LARP_UPLOAD_POOL`;
+    /// none for memory of other kinds).
+    pub(crate) upload: Option<std::sync::Arc<uploadpool::PooledUpload>>,
     pub(crate) offset: u64,
     pub(crate) at: u64,
     pub(crate) len: u64,
@@ -678,8 +682,11 @@ pub(crate) fn references(object: &impl Interface) -> u32 {
 /// names any more (copies of windows of title memory).
 fn sweep() {
     tick();
-    // Staged views, every few frames (`crate::descriptor::stage`).
-    crate::descriptor::stage::sweep();
+    // Staged views, every few frames (`crate::descriptor::stage`); with
+    // `LARP_DESC_SWEEP_OUTSIDE=1` before the submission lock instead ([`Host::submit`]).
+    if !crate::descriptor::stage::sweep_outside() {
+        crate::descriptor::stage::sweep();
+    }
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
@@ -1364,6 +1371,29 @@ fn stood(since: std::time::Instant) {
     CARD_CLOCK_US[2].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
 }
 
+/// Whether the card's clock runs ([`Host::card_clock`]): set the first time
+/// it is wanted ([`card_clock_wanted`]), then for the rest of the run.
+static CARD_CLOCK_RUNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `LARP_CARD_CLOCK=always`: the card's clock runs from the first send, as
+/// before 1.4 (else only once it is wanted, [`card_clock_wanted`]).
+fn card_clock_always() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_CARD_CLOCK").is_ok_and(|v| v.trim().eq_ignore_ascii_case("always")))
+}
+
+/// Whether the card's clock is to run: its only readers are the performance
+/// panel's GPU row (once the panel has been shown this run) and a debug line
+/// (debug logging); `LARP_CARD_TIMES` and the GPU profiler runs keep it too.
+/// Until then no send pays the clock's signal, lock and wake-ups.
+fn card_clock_wanted() -> bool {
+    card_clock_always()
+        || crate::overlay::perf::ever_shown()
+        || crate::cardzones::times()
+        || crate::cardzones::prof()
+        || tracing::enabled!(tracing::Level::DEBUG)
+}
+
 /// What [`CARD_CLOCK_US`] is measured with.
 struct CardClock {
     /// A fence per host queue.
@@ -1581,6 +1611,11 @@ fn presents_ahead_line() {
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time. Returns the card's busy share by this count, in percent.
 fn card_clock_line(frames: f64, ms: f64) -> f64 {
+    if !CARD_CLOCK_RUNS.load(Ordering::Relaxed) {
+        // Not running: no share (the panel hides its GPU row on NaN).
+        CARD_CLOCK_US.iter().for_each(|c| c.store(0, Ordering::Relaxed));
+        return f64::NAN;
+    }
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
@@ -1748,6 +1783,9 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
             removed = true;
             text.push_str(&format!("; device removed: {e}"));
+            if let Some(hang) = crate::fg_hang::mark() {
+                text.push_str(&format!("; {hang}"));
+            }
             log_removal_context();
         }
         match host.log_messages() {
@@ -1836,6 +1874,9 @@ pub(crate) fn windows_pipeline_identity(adapter: &IDXGIAdapter3, pix: bool) -> O
     adapter_identity(&desc, &name.adapterDevicePath, driver, pix)
 }
 
+/// The adapter's PCI IDs from its device path, for the pipeline blobs' scope (nerr-kodachrome patch 9).
+mod pciids;
+
 fn adapter_identity(desc: &DXGI_ADAPTER_DESC1, name: &[u16], driver: u64, pix: bool) -> Option<WindowsIdentity> {
     if desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 | DXGI_ADAPTER_FLAG_REMOTE.0) as u32 != 0
         || desc.VendorId == 0
@@ -1846,7 +1887,22 @@ fn adapter_identity(desc: &DXGI_ADAPTER_DESC1, name: &[u16], driver: u64, pix: b
     }
     let end = name.iter().position(|&unit| unit == 0).filter(|&end| end != 0)?;
     let mut hash = blake3::Hasher::new();
-    for id in [desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision] {
+    // The IDs Windows' device path states, not those DXGI reports, which a tool in the process
+    // can override (the MFG Unlocker's GPU name override: a new scope, every pipeline compiled
+    // again, from its second start on); the same numbers where nothing overrides them.
+    let reported = [desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision];
+    let ids = pciids::real_ids(&name[..end], reported);
+    if ids != reported {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                reported = format_args!("{:04x}-{:04x}-{:08x}-{:02x}", reported[0], reported[1], reported[2], reported[3]),
+                device_path = format_args!("{:04x}-{:04x}-{:08x}-{:02x}", ids[0], ids[1], ids[2], ids[3]),
+                "host adapter: DXGI reports other IDs than the device path (an ID override); the pipeline blobs' folder follows the device path"
+            );
+        });
+    }
+    for id in ids {
         hash.update(&id.to_le_bytes());
     }
     for &unit in &name[..end] {
@@ -1872,6 +1928,57 @@ fn windows_pipeline_identity_uses_device_instance_across_luid_changes() {
     assert!(adapter_identity(&desc, &[0], 1, false).is_none());
     assert!(adapter_identity(&desc, &[65], 1, false).is_none());
     assert!(adapter_identity(&desc, &[65, 0], 0, false).is_none());
+}
+
+/// An overridden device ID (the MFG Unlocker's) gives the scope of the real card, and an
+/// adapter nobody overrides keeps the scope it had before the device path's IDs were read.
+#[cfg(test)]
+#[test]
+fn windows_pipeline_identity_follows_the_device_paths_ids() {
+    let path: Vec<u16> = r"\\?\PCI#VEN_10DE&DEV_2206&SUBSYS_403F1458&REV_A1#4&1&0&0019#{x}".encode_utf16().chain([0]).collect();
+    let real = DXGI_ADAPTER_DESC1 { VendorId: 0x10de, DeviceId: 0x2206, SubSysId: 0x403f_1458, Revision: 0xa1, ..Default::default() };
+    let spoofed = DXGI_ADAPTER_DESC1 { DeviceId: 0x2684, ..real };
+    let a = adapter_identity(&real, &path, 7, false).unwrap();
+    let b = adapter_identity(&spoofed, &path, 7, false).unwrap();
+    assert_eq!(a.adapter, b.adapter);
+    // Unchanged for a card nobody overrides: the old hash of DXGI's IDs and the path.
+    let mut old = blake3::Hasher::new();
+    for id in [real.VendorId, real.DeviceId, real.SubSysId, real.Revision] {
+        old.update(&id.to_le_bytes());
+    }
+    for &unit in &path[..path.len() - 1] {
+        let unit = u8::try_from(unit).map_or(unit, |ascii| u16::from(ascii.to_ascii_lowercase()));
+        old.update(&unit.to_le_bytes());
+    }
+    assert_eq!(a.adapter, *old.finalize().as_bytes());
+}
+
+/// On this PC's first adapter, nothing overriding its IDs: the device path states the same IDs
+/// DXGI reports, so the scope (and the blobs' folder) of a card nobody overrides is unchanged.
+#[cfg(test)]
+#[test]
+#[ignore = "requires a hardware adapter"]
+fn this_pcs_adapter_states_dxgis_ids_in_its_device_path() {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIFactory4};
+    // SAFETY: plain DXGI queries; the packet's header states its size.
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+        let desc = factory.EnumAdapters1(0).unwrap().GetDesc1().unwrap();
+        let mut name = DISPLAYCONFIG_ADAPTER_NAME {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME,
+                size: size_of::<DISPLAYCONFIG_ADAPTER_NAME>() as u32,
+                adapterId: desc.AdapterLuid,
+                id: 0,
+            },
+            ..Default::default()
+        };
+        assert_eq!(DisplayConfigGetDeviceInfo((&raw mut name).cast()), 0);
+        let reported = [desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision];
+        let path = String::from_utf16_lossy(&name.adapterDevicePath);
+        assert!(path.to_ascii_uppercase().contains("VEN_"), "{path}");
+        assert_eq!(pciids::real_ids(&name.adapterDevicePath, reported), reported, "{path}");
+    }
 }
 
 fn create() -> windows::core::Result<Host> {
@@ -2865,28 +2972,88 @@ fn record_twin_copy(
 /// ([`HostList::note_program`]), so the report of either names the programs
 /// the card stood in.
 ///
-/// Unset, it is on for the one start after a run whose device was removed
-/// without it ([`DRED_MARK`] in the pipeline cache folder, taken at the
-/// start): the next removal is then reported with the card's breadcrumbs.
-/// `0` keeps it off.
+/// Unset, it is on while the mark of a removal without it is there ([`DRED_MARK`] in the folder
+/// [`dred_mark_folder`] names): from the start after that removal until a removal is reported
+/// with the data ([`dred_captured`]), for at most [`DRED_MARK_STARTS`] starts. `0` keeps it off
+/// and leaves no mark; `1` keeps it on.
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let mark = crate::pipeline::cache_dir().map(|d| d.join(DRED_MARK));
-        let marked = mark.as_ref().is_some_and(|m| m.exists());
-        let on = dred_wanted(std::env::var("LARP_D3D12_DRED").ok().as_deref(), marked);
-        if on && marked && std::env::var_os("LARP_D3D12_DRED").is_none() {
-            let _ = mark.as_ref().map(std::fs::remove_file);
+        let env = std::env::var("LARP_D3D12_DRED").ok();
+        let (on, start) = dred_start(env.as_deref(), DRED_FOLDER.get().map(std::path::PathBuf::as_path));
+        if let Some(n) = start {
             tracing::warn!(
-                "device-removed data: on for this start, as the last run's device was removed without it                  (LARP_D3D12_DRED=0 keeps it off)"
+                "crash capture (DRED): on for this run because the last crash had no data (start {n} of at most \
+                 {DRED_MARK_STARTS}; LARP_D3D12_DRED=0 keeps it off)"
             );
         }
         on
     })
 }
 
-/// The file whose presence turns device-removed data on for the next start ([`dred_on`]).
+/// The file whose presence turns device-removed data on for the next starts ([`dred_on`]). It
+/// holds how many starts it has turned the data on for (empty: none yet, as 1.3 wrote it).
 const DRED_MARK: &str = "dred-next-start";
+
+/// The most starts one mark turns device-removed data on for ([`dred_start`]): its small cost is
+/// paid for at most this many sessions without a crash.
+const DRED_MARK_STARTS: u32 = 5;
+
+/// The folder of [`DRED_MARK`], given by the game's run alone ([`dred_mark_folder`]).
+static DRED_FOLDER: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// The run that plays the title names the folder of the mark that turns device-removed data on
+/// for the starts after a removal without it (`<LARP_CACHE_DIR>\pipelines`, where 1.3 wrote it),
+/// before the title makes its device. Until 1.3.3 the mark was looked for in the pipeline cache
+/// folder by whichever process made a device first: the launcher's `larp precompile` before Play
+/// made one, found the mark, turned the data on for itself and deleted the mark, so the game's
+/// start never had it on. `larp precompile` and the other commands do not call this: they
+/// neither take the mark nor write it.
+pub fn dred_mark_folder(dir: std::path::PathBuf) {
+    let _ = DRED_FOLDER.set(dir);
+}
+
+/// [`dred_on`] for this start, from `LARP_D3D12_DRED` (`env`) and the mark in `folder` (`None`
+/// in a process that does not play the title): whether it is on, and, when the mark turned it
+/// on, which of the mark's starts this is (1 to [`DRED_MARK_STARTS`]).
+///
+/// The mark is kept (a start that does not crash must not spend it) with this start counted in
+/// it; the last of its starts deletes it. A removal with the data on deletes it sooner
+/// ([`dred_captured`]). `LARP_D3D12_DRED` set leaves the mark as it is.
+fn dred_start(env: Option<&str>, folder: Option<&std::path::Path>) -> (bool, Option<u32>) {
+    let mark = folder.map(|d| d.join(DRED_MARK));
+    let marked = mark.as_ref().is_some_and(|m| m.exists());
+    let on = dred_wanted(env, marked);
+    if !(on && marked && env.is_none()) {
+        return (on, None);
+    }
+    let Some(m) = &mark else { return (on, None) };
+    let read = std::fs::read_to_string(m).ok();
+    let before = read.and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0);
+    let n = before.saturating_add(1).min(DRED_MARK_STARTS);
+    if n >= DRED_MARK_STARTS {
+        let _ = std::fs::remove_file(m);
+    } else {
+        let _ = std::fs::write(m, n.to_string());
+    }
+    (on, Some(n))
+}
+
+/// Writes the mark into `folder`, its starts counted from none ([`dred_start`] reads it).
+fn dred_mark(folder: Option<&std::path::Path>) -> std::io::Result<()> {
+    let folder = folder.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+    std::fs::create_dir_all(folder)?;
+    std::fs::write(folder.join(DRED_MARK), b"0")
+}
+
+/// A removal was reported with device-removed data on (its breadcrumbs and page-fault output
+/// read, even if empty): the mark has done its work and is deleted, so the next start runs
+/// without the data's cost.
+fn dred_captured(folder: Option<&std::path::Path>) {
+    if let Some(folder) = folder {
+        let _ = std::fs::remove_file(folder.join(DRED_MARK));
+    }
+}
 
 /// [`dred_on`] from `LARP_D3D12_DRED` (`env`) and the mark of a removal without it.
 fn dred_wanted(env: Option<&str>, marked: bool) -> bool {
@@ -2897,29 +3064,140 @@ fn dred_wanted(env: Option<&str>, marked: bool) -> bool {
     }
 }
 
-/// The device was removed with device-removed data off: on for the next start ([`dred_on`]),
+/// The device was removed with device-removed data off: on for the next starts ([`dred_on`]),
 /// unless `LARP_D3D12_DRED=0` keeps it off. What the report says of it.
 fn dred_next_start() -> &'static str {
-    if std::env::var("LARP_D3D12_DRED").as_deref() == Ok("0") {
+    dred_removed_without(
+        std::env::var("LARP_D3D12_DRED").ok().as_deref(),
+        DRED_FOLDER.get().map(std::path::PathBuf::as_path),
+    )
+}
+
+/// [`dred_next_start`] from `LARP_D3D12_DRED` (`env`) and the mark's `folder`.
+fn dred_removed_without(env: Option<&str>, folder: Option<&std::path::Path>) -> &'static str {
+    if env == Some("0") {
         return "; no breadcrumbs (device-removed data off by LARP_D3D12_DRED=0)";
     }
-    match crate::pipeline::cache_dir().map(|d| std::fs::write(d.join(DRED_MARK), b"")) {
-        Some(Ok(())) => {
-            "; no breadcrumbs (device-removed data was off: the next start turns it on once; LARP_D3D12_DRED=1              always)"
+    match dred_mark(folder) {
+        Ok(()) => {
+            "; no breadcrumbs (device-removed data was off: the next starts turn it on until a crash is captured \
+             (at most 5); LARP_D3D12_DRED=1 always)"
         }
-        _ => "; no breadcrumbs (device-removed data was off: LARP_D3D12_DRED=1 turns it on)",
+        Err(_) => "; no breadcrumbs (device-removed data was off: LARP_D3D12_DRED=1 turns it on)",
     }
 }
 
 #[cfg(test)]
 mod dred_tests {
+    use super::{DRED_MARK, DRED_MARK_STARTS, dred_captured, dred_removed_without, dred_start, dred_wanted};
+    use std::path::PathBuf;
+
+    /// A fresh `pipelines` folder (not made yet) under a temp folder of this test's own.
+    fn folder(test: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("larp-dred-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (dir.clone(), dir.join("pipelines"))
+    }
+
+    fn marked(folder: &std::path::Path) -> bool {
+        folder.join(DRED_MARK).exists()
+    }
+
     #[test]
     fn device_removed_data_follows_the_switch_then_the_mark() {
-        use super::dred_wanted;
         assert!(dred_wanted(Some("1"), false));
         assert!(!dred_wanted(Some("0"), true));
         assert!(dred_wanted(None, true));
         assert!(!dred_wanted(None, false));
+    }
+
+    /// A removal without the data marks the next starts (the folder is made if it is not there);
+    /// the report says so. No folder to write in: said, not panicked.
+    #[test]
+    fn dred_mark_is_set_after_a_crash_without_data() {
+        let (dir, folder) = folder("set");
+        let text = dred_removed_without(None, Some(&folder));
+        assert!(marked(&folder));
+        assert!(text.contains("the next starts turn it on until a crash is captured (at most 5)"), "{text}");
+        assert!(dred_removed_without(None, None).contains("LARP_D3D12_DRED=1 turns it on"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The start after the removal has the data on and keeps the mark, so a start that does not
+    /// crash does not spend it; the next start has it on again. A process that does not play the
+    /// title (`larp precompile`, no folder) neither takes the mark nor turns the data on.
+    #[test]
+    fn dred_mark_is_kept_across_a_start() {
+        let (dir, folder) = folder("kept");
+        dred_removed_without(None, Some(&folder));
+        assert_eq!(dred_start(None, None), (false, None), "the precompile");
+        assert!(marked(&folder));
+        assert_eq!(dred_start(None, Some(&folder)), (true, Some(1)));
+        assert!(marked(&folder), "kept after a start without a crash");
+        assert_eq!(dred_start(None, Some(&folder)), (true, Some(2)));
+        assert!(marked(&folder));
+        // A 1.3 mark (empty) counts as no starts yet.
+        std::fs::write(folder.join(DRED_MARK), b"").expect("written");
+        assert_eq!(dred_start(None, Some(&folder)), (true, Some(1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A removal reported with the data on deletes the mark: the next start is off.
+    #[test]
+    fn dred_mark_is_cleared_after_a_crash_with_data() {
+        let (dir, folder) = folder("captured");
+        dred_removed_without(None, Some(&folder));
+        assert_eq!(dred_start(None, Some(&folder)), (true, Some(1)));
+        dred_captured(Some(&folder));
+        assert!(!marked(&folder));
+        assert_eq!(dred_start(None, Some(&folder)), (false, None));
+        // Nothing to delete, or no folder: no harm.
+        dred_captured(Some(&folder));
+        dred_captured(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Without a crash the mark turns the data on for 5 starts, the last of which deletes it.
+    #[test]
+    fn dred_mark_is_cleared_after_five_starts() {
+        let (dir, folder) = folder("five");
+        dred_removed_without(None, Some(&folder));
+        for n in 1..=DRED_MARK_STARTS {
+            assert_eq!(dred_start(None, Some(&folder)), (true, Some(n)));
+            assert_eq!(marked(&folder), n < DRED_MARK_STARTS, "after start {n}");
+        }
+        assert_eq!(dred_start(None, Some(&folder)), (false, None), "the sixth start");
+        // A new removal without the data starts the count again.
+        dred_removed_without(None, Some(&folder));
+        assert_eq!(dred_start(None, Some(&folder)), (true, Some(1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `LARP_D3D12_DRED=0`: off whatever the mark, which a start neither takes nor counts, and a
+    /// removal leaves no mark.
+    #[test]
+    fn dred_switch_zero_keeps_it_off_and_writes_no_mark() {
+        let (dir, folder) = folder("zero");
+        let text = dred_removed_without(Some("0"), Some(&folder));
+        assert!(!marked(&folder));
+        assert!(text.contains("off by LARP_D3D12_DRED=0"), "{text}");
+        dred_removed_without(None, Some(&folder));
+        assert_eq!(dred_start(Some("0"), Some(&folder)), (false, None));
+        assert_eq!(std::fs::read_to_string(folder.join(DRED_MARK)).expect("kept"), "0", "not counted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `LARP_D3D12_DRED=1`: on every start, with or without a mark, which it neither takes nor
+    /// counts.
+    #[test]
+    fn dred_switch_one_keeps_it_on() {
+        let (dir, folder) = folder("one");
+        assert_eq!(dred_start(Some("1"), Some(&folder)), (true, None));
+        assert_eq!(dred_start(Some("1"), None), (true, None));
+        dred_removed_without(None, Some(&folder));
+        assert_eq!(dred_start(Some("1"), Some(&folder)), (true, None));
+        assert_eq!(std::fs::read_to_string(folder.join(DRED_MARK)).expect("kept"), "0", "not counted");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -3713,6 +3991,22 @@ enum Step {
     Exact(std::sync::Arc<crate::shadow::Shadow>, usize, usize, Ask),
 }
 
+impl Step {
+    /// Its kind and the bytes it moves, for `crate::preptimes`.
+    fn prep(&self) -> (crate::preptimes::Kind, usize) {
+        use crate::preptimes::Kind;
+        match self {
+            &Step::Copy(_, _, len, from) | &Step::Fill(_, _, len, from) => (Kind::of(from), len),
+            Step::Refresh(..) => (Kind::Refresh, 0),
+            Step::Exact(..) => (Kind::Exact, 0),
+            Step::Run(_) => (Kind::Run, 0),
+            Step::Host(_) => (Kind::Host, 0),
+            &Step::HostRead(_, len, _) => (Kind::HostRead, len),
+            Step::GpuWrite(..) => (Kind::GpuWrite, 0),
+        }
+    }
+}
+
 /// What a list does on the CPU when it is submitted: copies between host
 /// memory regions (title buffers, upload buffers and buffer copies), and
 /// the upload buffers its GPU commands read, kept until the list is reset.
@@ -3721,6 +4015,9 @@ struct Deferred {
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
+    /// Uploads from the pool (`LARP_UPLOAD_POOL=1`), given back at the
+    /// list's reset; counted with `uploads`.
+    pooled: Vec<std::sync::Arc<uploadpool::PooledUpload>>,
     /// The bytes of `uploads` (counted in [`ALIVE`] while they are held).
     upload_bytes: u64,
     /// Host objects the list's commands name (pipelines, root signatures,
@@ -3802,6 +4099,15 @@ impl Deferred {
         self.upload_bytes += size;
         self.uploads.push(buffer);
     }
+
+    /// As [`Self::hold_upload`], for upload memory from the pool: given
+    /// back at the list's reset (`LARP_UPLOAD_POOL=1`).
+    fn hold_pooled(&mut self, upload: std::sync::Arc<uploadpool::PooledUpload>) {
+        ALIVE[6].fetch_add(1, Ordering::Relaxed);
+        ALIVE[7].fetch_add(upload.bytes(), Ordering::Relaxed);
+        self.upload_bytes += upload.bytes();
+        self.pooled.push(upload);
+    }
 }
 
 impl Deferred {
@@ -3812,6 +4118,7 @@ impl Deferred {
         let Deferred {
             copies,
             uploads,
+            pooled,
             upload_bytes,
             kept,
             kept_ids,
@@ -3837,10 +4144,12 @@ impl Deferred {
             ends_at_write,
             structures,
         } = self;
-        ALIVE[6].fetch_sub(uploads.len() as u64, Ordering::Relaxed);
+        ALIVE[6].fetch_sub((uploads.len() + pooled.len()) as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(*upload_bytes, Ordering::Relaxed);
         copies.reuse();
         uploads.reuse();
+        // Back to the pool: the list's last submission finished.
+        pooled.reuse();
         *upload_bytes = 0;
         kept.reuse();
         kept_ids.reuse();
@@ -3950,7 +4259,11 @@ impl<K, S: Default> Reuse for std::collections::HashSet<K, S> {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
-        ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
+        // Dropped without a reset: let go, not given back to the pool.
+        for upload in &self.pooled {
+            upload.let_go_at_drop();
+        }
+        ALIVE[6].fetch_sub((self.uploads.len() + self.pooled.len()) as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
     }
 }
@@ -6003,7 +6316,11 @@ fn relay_worker() {
             }
         };
         match next {
-            Ok(items) => host.relay_land(items, &mut fetch),
+            Ok(items) => {
+                // `LARP_WAIT_PROFILE`: the fences this sets count from here (the card's fence just seen passing).
+                let _landing = crate::waitprof::relay_landing();
+                host.relay_land(items, &mut fetch);
+            }
             Err((queue, target)) => {
                 let waiting = std::time::Instant::now();
                 // SAFETY: the flight's queue's fence and this thread's event.
@@ -6395,10 +6712,18 @@ impl Host {
         }
     }
 
-    /// The card's clock ([`CARD_CLOCK_US`]), made at the first send.
+    /// The card's clock ([`CARD_CLOCK_US`]), made at the first send once it
+    /// is wanted ([`card_clock_wanted`]; `LARP_CARD_CLOCK=always`: at the
+    /// first send). `None` until then.
     fn card_clock(&self) -> Option<&'static CardClock> {
         static CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
         static WATCH: std::sync::Once = std::sync::Once::new();
+        if !CARD_CLOCK_RUNS.load(Ordering::Relaxed) {
+            if !card_clock_wanted() {
+                return None;
+            }
+            CARD_CLOCK_RUNS.store(true, Ordering::Relaxed);
+        }
         let clock = CLOCK
             .get_or_init(|| {
                 // SAFETY: plain fences on our device.
@@ -6704,6 +7029,7 @@ impl Host {
                     class: if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken },
                     to: send.copy.buffer.clone(),
                     from: send.upload.clone(),
+                    upload: None,
                     offset: send.offset,
                     at: send.at,
                     len: send.len,
@@ -7084,6 +7410,10 @@ impl Host {
             for c in copies {
                 retire(c.from);
                 retire(c.to);
+                // After `from`: the pool takes the memory back at its drop.
+                if let Some(upload) = c.upload {
+                    retire(upload);
+                }
             }
         }
     }
@@ -7220,7 +7550,15 @@ impl Host {
             self.card_sent(crate::queues::GRAPHICS);
         }
         // Until this submission has finished (it is counted started).
-        retire_all(0, drained.uploads.iter().filter_map(|u| u.buffer()).collect());
+        if uploadpool::on() {
+            // (`LARP_UPLOAD_POOL=1`: each arena once, in one retirement; Atlas v1.9 C60)
+            let once = uploadpool::once_each(drained.uploads.iter().filter_map(|u| u.buffer()));
+            if !once.is_empty() {
+                retire_one(0, once);
+            }
+        } else {
+            mipretire::retire_uploads(drained.uploads.iter().filter_map(|u| u.buffer()).collect());
+        }
         for handle in drained.mirrors {
             crate::descriptor::mirror_now(handle);
         }
@@ -7247,6 +7585,7 @@ impl Host {
     fn mips_send(&self, number: u64) {
         use crate::mips::Op;
         use crate::texevents::Hosted;
+        use mipwaves::Seen;
         // The kept textures' look at the card's memory, once a submission.
         crate::submitzones::to(crate::submitzones::Place::MipsTrim);
         crate::mips::submission();
@@ -7257,11 +7596,6 @@ impl Host {
         }
         mipstat::add(mipstat::SENDS, 1);
         let _zone = larp_tracy::zone!("mips: the handles' copies");
-        struct Seen {
-            hosted: std::sync::Arc<Hosted>,
-            texture: ID3D12Resource,
-            state: D3D12_RESOURCE_STATES,
-        }
         // (A texture the host had no memory for has no copy and no state.)
         fn find(seen: &mut Vec<Seen>, hosted: &std::sync::Arc<Hosted>) -> Option<usize> {
             if let Some(i) = seen.iter().position(|s| std::sync::Arc::ptr_eq(&s.hosted, hosted)) {
@@ -7291,69 +7625,75 @@ impl Host {
         // subresources inside them.
         let sent = unsafe {
             (|| -> windows::core::Result<()> {
-                let mut barriers = Vec::new();
-                for op in &ops {
-                    match op {
-                        Op::Upload { into, buffer, copies } => {
-                            mipstat::add(mipstat::UPLOADS, 1);
-                            mipstat::add(mipstat::UPLOAD_REGIONS, copies.len());
-                            buffers.push(buffer.clone());
-                            let Some(i) = find(&mut seen, into) else { continue };
-                            move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
-                            if !barriers.is_empty() {
-                                list.ResourceBarrier(&std::mem::take(&mut barriers));
+                if crate::cpuports::mips_send_fast() {
+                    // (`LARP_MIPS_SEND_FAST`: by a map, in barrier waves)
+                    mipwaves::record(&list, &ops, &mut seen, &mut shows, &mut buffers);
+                } else {
+                    let mut barriers = Vec::new();
+                    for op in &ops {
+                        match op {
+                            Op::Upload { into, buffer, copies } => {
+                                mipstat::add(mipstat::UPLOADS, 1);
+                                mipstat::add(mipstat::UPLOAD_REGIONS, copies.len());
+                                buffers.push(buffer.clone());
+                                let buffer = buffer.resource();
+                                let Some(i) = find(&mut seen, into) else { continue };
+                                move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
+                                if !barriers.is_empty() {
+                                    list.ResourceBarrier(&std::mem::take(&mut barriers));
+                                }
+                                for &(subresource, footprint) in copies {
+                                    let to = D3D12_TEXTURE_COPY_LOCATION {
+                                        pResource: std::mem::transmute_copy(&seen[i].texture),
+                                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+                                    };
+                                    let from = D3D12_TEXTURE_COPY_LOCATION {
+                                        pResource: std::mem::transmute_copy(buffer),
+                                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                                    };
+                                    list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                                }
                             }
-                            for &(subresource, footprint) in copies {
-                                let to = D3D12_TEXTURE_COPY_LOCATION {
-                                    pResource: std::mem::transmute_copy(&seen[i].texture),
-                                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+                            Op::Copy { from, into, subresources } => {
+                                mipstat::add(mipstat::COPIES, 1);
+                                mipstat::add(mipstat::COPY_REGIONS, subresources.len());
+                                let (Some(f), Some(i)) = (find(&mut seen, from), find(&mut seen, into)) else {
+                                    continue;
                                 };
-                                let from = D3D12_TEXTURE_COPY_LOCATION {
-                                    pResource: std::mem::transmute_copy(buffer),
-                                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
-                                };
-                                list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                                move_to(&mut seen, f, D3D12_RESOURCE_STATE_COPY_SOURCE, &mut barriers);
+                                move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
+                                if !barriers.is_empty() {
+                                    list.ResourceBarrier(&std::mem::take(&mut barriers));
+                                }
+                                for &(source, destination) in subresources {
+                                    let to = D3D12_TEXTURE_COPY_LOCATION {
+                                        pResource: std::mem::transmute_copy(&seen[i].texture),
+                                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: destination },
+                                    };
+                                    let from = D3D12_TEXTURE_COPY_LOCATION {
+                                        pResource: std::mem::transmute_copy(&seen[f].texture),
+                                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: source },
+                                    };
+                                    list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                                }
                             }
-                        }
-                        Op::Copy { from, into, subresources } => {
-                            mipstat::add(mipstat::COPIES, 1);
-                            mipstat::add(mipstat::COPY_REGIONS, subresources.len());
-                            let (Some(f), Some(i)) = (find(&mut seen, from), find(&mut seen, into)) else {
-                                continue;
-                            };
-                            move_to(&mut seen, f, D3D12_RESOURCE_STATE_COPY_SOURCE, &mut barriers);
-                            move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
-                            if !barriers.is_empty() {
-                                list.ResourceBarrier(&std::mem::take(&mut barriers));
+                            Op::Shows { handle, hosted } => {
+                                let _ = find(&mut seen, hosted);
+                                shows.push((*handle, hosted.clone()));
                             }
-                            for &(source, destination) in subresources {
-                                let to = D3D12_TEXTURE_COPY_LOCATION {
-                                    pResource: std::mem::transmute_copy(&seen[i].texture),
-                                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: destination },
-                                };
-                                let from = D3D12_TEXTURE_COPY_LOCATION {
-                                    pResource: std::mem::transmute_copy(&seen[f].texture),
-                                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: source },
-                                };
-                                list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
-                            }
-                        }
-                        Op::Shows { handle, hosted } => {
-                            let _ = find(&mut seen, hosted);
-                            shows.push((*handle, hosted.clone()));
                         }
                     }
-                }
-                for i in 0..seen.len() {
-                    let rest = seen[i].hosted.rest();
-                    move_to(&mut seen, i, rest, &mut barriers);
-                }
-                if !barriers.is_empty() {
-                    list.ResourceBarrier(&barriers);
+                    for i in 0..seen.len() {
+                        let rest = seen[i].hosted.rest();
+                        move_to(&mut seen, i, rest, &mut barriers);
+                    }
+                    if !barriers.is_empty() {
+                        list.ResourceBarrier(&barriers);
+                    }
                 }
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -7383,11 +7723,31 @@ impl Host {
         keep_small(number, (lease, list), Vec::new());
         self.card_sent(crate::queues::GRAPHICS);
         // Until this submission has finished (it is counted started).
-        retire_all(0, buffers);
+        // (`LARP_UPLOAD_POOL=1`: each arena once, in one retirement; Atlas v1.9 C60)
+        if uploadpool::on() {
+            let once = uploadpool::once_each(buffers);
+            if !once.is_empty() {
+                retire_one(0, once);
+            }
+        } else {
+            mipretire::retire_uploads(buffers);
+        }
         drop(seen);
         drop(ops);
         crate::submitzones::to(crate::submitzones::Place::MipsRemake);
         mipstat::add(mipstat::SHOWS, shows.len());
+        if mipretire::on() {
+            // (`LARP_MIP_RETIRE_ONCE`) Every handle's slots under one lock of the registry.
+            let handles: Vec<u64> = shows.iter().map(|(handle, _)| *handle).collect();
+            drop(shows);
+            let slots = crate::texevents::slots_showing_batch(&handles);
+            mipstat::add(mipstat::REMADE, slots.len());
+            crate::mips::remade(slots.len() as u64);
+            for slot in slots {
+                crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
+            }
+            return;
+        }
         for (handle, _) in shows {
             let slots = crate::texevents::slots_showing(handle);
             mipstat::add(mipstat::REMADE, slots.len());
@@ -7441,7 +7801,7 @@ impl Host {
                             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
                         };
                         let from = D3D12_TEXTURE_COPY_LOCATION {
-                            pResource: std::mem::transmute_copy(&u.buffer),
+                            pResource: std::mem::transmute_copy(u.buffer.resource()),
                             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
                         };
@@ -9310,6 +9670,11 @@ impl Host {
     /// it ran and was waited for after all.
     fn execute_own(&self, list: &HostList) -> u64 {
         late_threads();
+        // `LARP_PRESENT_FAST` (on by default): a list with none of the title's work goes
+        // its own short way (`presentfast`, larpcity/larp #1448).
+        if crate::perf_flags::present_fast() && presentfast::eligible(list) {
+            return self.execute_own_fast(list);
+        }
         let Some((submitted, sent)) = self.submit(&[list], true, true, crate::queues::GRAPHICS, [0; 2]) else {
             return 0;
         };
@@ -9361,6 +9726,35 @@ impl Host {
         number
     }
 
+    /// Before a submission counts as started, under the submission lock
+    /// (`submitted`): what the sweep lets go of is named by no list, and
+    /// nothing runs now (behind flights the sweep waits for a submission that
+    /// finds none in the air: there is one at every present). `late`: the
+    /// submission is sent ahead ([`Host::submit`]'s).
+    fn sweep_before(&self, submitted: &mut [u64; 2], late: bool) {
+        tick();
+        let behind = late && flying();
+        static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // (`LARP_SWEEP_BEHIND`) Or with flights in the air: what it lets go of is retired behind them.
+        if !behind || crate::perf_flags::sweep_behind() {
+            sweep();
+            SWEPT.store(now_ms(), Ordering::Relaxed);
+        } else if now_ms() > SWEPT.load(Ordering::Relaxed) + SWEEP_SETTLE_MS {
+            // With the present sent ahead nothing else brings a moment
+            // with nothing in the air: one is made for the sweep.
+            #[cfg(feature = "diagnostics")]
+            let waiting = std::time::Instant::now();
+            self.settle(submitted, WHY_SYNC);
+            #[cfg(feature = "diagnostics")]
+            {
+                READ_SETTLES[6].fetch_add(1, Ordering::Relaxed);
+                READ_SETTLES[7].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
+            }
+            sweep();
+            SWEPT.store(now_ms(), Ordering::Relaxed);
+        }
+    }
+
     /// Waits until the thread that lands flights ([`relay_worker`]) has
     /// landed everything in the air ([`late`]) and nothing is being landed.
     /// Every point that settled the flights comes here, so each still sees
@@ -9404,6 +9798,11 @@ impl Host {
         crate::copystat::submission_begins();
         // Diagnostics: the phases of the submission (`crate::vmcalls`).
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Begin);
+        // `LARP_DESC_SWEEP_OUTSIDE=1`: the staged views' sweep (every few frames, its own
+        // order of live lists decides what it frees) before the lock, not under it.
+        if crate::descriptor::stage::sweep_outside() {
+            crate::descriptor::stage::sweep();
+        }
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
@@ -9438,31 +9837,7 @@ impl Host {
             }
         }
         crate::submitzones::to(crate::submitzones::Place::Sweep);
-        tick();
-        let behind = late && flying();
-        // Before this submission counts as started: what the sweep lets go
-        // of is named by no list, and nothing runs now (behind flights the
-        // sweep waits for a submission that finds none in the air: there is
-        // one at every present).
-        static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        // (`LARP_SWEEP_BEHIND`) Or with flights in the air: what it lets go of is retired behind them.
-        if !behind || crate::perf_flags::sweep_behind() {
-            sweep();
-            SWEPT.store(now_ms(), Ordering::Relaxed);
-        } else if now_ms() > SWEPT.load(Ordering::Relaxed) + SWEEP_SETTLE_MS {
-            // With the present sent ahead nothing else brings a moment
-            // with nothing in the air: one is made for the sweep.
-            #[cfg(feature = "diagnostics")]
-            let waiting = std::time::Instant::now();
-            self.settle(&mut submitted, WHY_SYNC);
-            #[cfg(feature = "diagnostics")]
-            {
-                READ_SETTLES[6].fetch_add(1, Ordering::Relaxed);
-                READ_SETTLES[7].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
-            }
-            sweep();
-            SWEPT.store(now_ms(), Ordering::Relaxed);
-        }
+        self.sweep_before(&mut submitted, late);
         crate::submitzones::to(crate::submitzones::Place::Begin);
         let behind = late && flying();
         // The slots that waited for a texture's host copy, before the
@@ -10106,6 +10481,8 @@ impl Host {
             // vkd3d-proton has only the settings, as stubs: no data.
             return "; no device-removed data from this D3D12".to_owned();
         };
+        // This removal is reported with the data: the mark that turned it on is done.
+        dred_captured(DRED_FOLDER.get().map(std::path::PathBuf::as_path));
         let mut text = String::new();
         let mut fault_va = None;
         // SAFETY: the outputs are the runtime's, valid while the device
@@ -11213,9 +11590,9 @@ impl HostList {
 
     /// Copies `len` bytes of title memory at `src` into the list's upload
     /// memory at `dst` when the list is submitted.
-    /// (Or at the list's close, on the recording thread, for a table's
-    /// constant view whose source is in the transient pool:
-    /// `crate::fillclose`.)
+    /// (Or at the list's close, on the recording thread, where its bytes do
+    /// not depend on the order of submissions: a table's constant view from
+    /// the transient pool; with `LARP_PREP_AT_CLOSE` more, `crate::fillclose`.)
     pub(crate) fn defer_fill(&self, dst: *mut u8, src: *const u8, len: usize, from: StepFrom) {
         // A piece's address is not memory: its system copy is read
         // (`crate::pieces`).
@@ -11404,8 +11781,16 @@ impl HostList {
     /// A mapped upload buffer of `size` bytes, alive until the list is
     /// reset.
     ///
-    /// shortcut: one buffer per copy; pool them once uploads are frequent.
+    /// One buffer per copy; with `LARP_UPLOAD_POOL=1` taken from the pool
+    /// and given back at the list's reset (Atlas v1.9 C54).
     pub(crate) fn upload(&self, host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        if uploadpool::on() {
+            let upload = uploadpool::PooledUpload::take(host, size, "")?;
+            name(upload.resource(), || format!("list upload {:#x}", upload.bytes()));
+            let taken = (upload.resource().clone(), upload.data());
+            self.deferred().hold_pooled(upload);
+            return Some(taken);
+        }
         let (buffer, data) = host.upload_buffer(Pool::Upload, size)?;
         name(&buffer, || format!("list upload {size:#x}"));
         self.deferred().hold_upload(buffer.clone(), size);
@@ -11841,10 +12226,13 @@ impl HostList {
     /// As [`HostList::defer_host`], recording the title-memory range
     /// `[src, src + len)` read by `work` so late-wait / relay waits for
     /// in-flight writes to that range.
+    /// (Or at the list's close, with `LARP_PREP_AT_CLOSE`, where its source
+    /// is in the transient pool: `crate::fillclose`.)
     pub(crate) fn defer_host_read(&self, src: *const u8, len: usize, work: impl Fn() + Send + 'static) {
-        self.deferred()
-            .copies
-            .push(Step::HostRead(src as usize, len, Box::new(work)));
+        let mut deferred = self.deferred();
+        if let Some(work) = deferred.at_close.hold_read(src as usize, len, Box::new(work)) {
+            deferred.copies.push(Step::HostRead(src as usize, len, work));
+        }
     }
 
     /// Runs the list's submission-time steps; refreshes go into `batch`
@@ -11880,6 +12268,13 @@ impl HostList {
         self.card_declared.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.card_closed.lock().unwrap_or_else(|e| e.into_inner()).clear();
         for step in &self.deferred().copies {
+            // `LARP_PREP_TIMES`: the step timed by kind until it is done.
+            let _prep = if crate::preptimes::on() {
+                let (kind, bytes) = step.prep();
+                crate::preptimes::Timed::submission(kind, bytes)
+            } else {
+                None
+            };
             // The profiler's zone of the step, by kind (fine zones).
             let _zone = if larp_tracy::fine() {
                 use larp_tracy::location as at;
@@ -13226,7 +13621,7 @@ mod present;
 mod buffers;
 /// Alt+Enter and the display mode: the borderless switch of the shown window.
 mod window_mode;
-pub use window_mode::alt_enter;
+pub use window_mode::{alt_enter, cursor_free};
 /// `LARP_CARD_WAIT=report|1` (cnf-extras): timed, sliced card waits with a removed-device check and a bound.
 mod cardwait;
 /// `LARP_COPY_SCATTER`: the fed heap's copies as dispatches.
@@ -13236,6 +13631,7 @@ mod copyrec;
 /// `LARP_SUBMIT_TRIMS` (PR #272): retirements in batches, the reaper's budget.
 mod trims;
 pub(crate) use trims::{retire_all, retire_one};
+pub(crate) mod uploadpool;
 use trims::reaper_budget;
 mod copykick;
 pub(crate) mod heapspans;
@@ -13246,9 +13642,15 @@ pub(crate) mod sendprep;
 mod opensend;
 /// `LARP_SUBMIT_TIMES`: the mip handles' counts a frame (#238).
 mod mipstat;
+/// `LARP_MIP_RETIRE_ONCE` (qwe4559999, larpcity #5399).
+mod mipretire;
+/// `LARP_MIPS_SEND_FAST` (RodriMora, larpcity #4404).
+mod mipwaves;
 mod lean;
 /// `LARP_LAZY_TOUCH` (ExzoTikStyle, larpcity #1447).
 mod lazytouch;
+/// `LARP_PRESENT_FAST` (ExzoTikStyle, larpcity #1448): the present's own list sent the short way.
+mod presentfast;
 use lazytouch::FlightTouch;
 /// The grey stand-in for 2D texture views not made yet (larpcity #1818).
 mod neutral;

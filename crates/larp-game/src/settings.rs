@@ -120,7 +120,8 @@ pub enum Target {
 /// the launcher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RtKnob {
-    /// The RT denoisers' clarity: 0 off (the title's), 1 crisp, 2 rr_passthrough.
+    /// The RT denoisers' clarity: 0 off (the title's), 1 crisp, 2 raw (`rr_passthrough`), 3 gi
+    /// (crisp's GI part alone), 4 max, 5 auto (raw with DLSS Ray Reconstruction, else crisp).
     Clarity,
     /// Ultra's clean upgrades written into the GI High row: 0 off, 1 on.
     HighPlus,
@@ -190,6 +191,12 @@ pub enum World {
     FieldOfView,
     /// 0 off, 1 the cursor never shown over the game's window.
     HideCursor,
+    /// The ambient and scenario people the game spawns, as a share of its own density
+    /// ([`DENSITIES`]; `larp_hle::population`, vodka's).
+    CrowdDensity,
+    /// The road and parked vehicles the game spawns, as a share of its own density
+    /// ([`DENSITIES`]; `larp_hle::population`, vodka's).
+    TrafficDensity,
 }
 
 /// A setting of the performance panel.
@@ -203,6 +210,11 @@ pub enum Perf {
     Layout,
     /// 0 see-through, 1 solid.
     Background,
+    /// The colours of every panel larp draws (the F10 menu, this panel, the shaders' progress;
+    /// `larp_gpu::overlay::theme`): 0 dark, 1 light, 2 high contrast, 3 OLED black.
+    Theme,
+    /// Their accent: 0 orange, 1 blue, 2 green, 3 purple, 4 red, 5 pink.
+    Accent,
 }
 
 /// A setting of the pads.
@@ -236,19 +248,10 @@ pub enum Extra {
     /// The pause menu's Exit Game (`larp_hle::exitgame`): read once at the
     /// start, 0 off, 1 on.
     ExitGame,
-    /// A mouse look sensitivity of the keyboard and mouse, controls.ini's or bindings.ini's
-    /// (`larp_hle` gameinput), taken at once: a multiplier, 0.1 to 5.
-    MouseSens(MouseSens),
-}
-
-/// Which mouse look sensitivity: the base, or the one over it while aiming,
-/// in a vehicle (a bicycle too) or in an aircraft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseSens {
-    Look,
-    Aim,
-    Vehicle,
-    Aircraft,
+    /// The locale the title is given for its text and subtitles
+    /// (`larp_hle` modules' `language`): read once at the start, by the
+    /// text of the choice; `auto` Windows' own.
+    GameLanguage,
 }
 
 impl Target {
@@ -277,6 +280,8 @@ impl Target {
             Target::Perf(Perf::Size) => Some("100%"),
             Target::Perf(Perf::Layout) => Some("full"),
             Target::Perf(Perf::Background) => Some("see-through"),
+            Target::Perf(Perf::Theme) => Some("dark"),
+            Target::Perf(Perf::Accent) => Some("orange"),
             Target::Pad(PadPart::Prompts) => Some("PlayStation with a DualSense or DS4, else Xbox"),
             Target::Pad(PadPart::Triggers) => Some("on with a DualSense at the start"),
             Target::Pad(PadPart::Lightbar) => Some("the game's colours with a PlayStation pad at the start"),
@@ -285,7 +290,7 @@ impl Target {
             Target::Pad(PadPart::Haptics) => Some("on"),
             Target::Extra(Extra::FirstPersonFov) => Some("the game's"),
             Target::Extra(Extra::ExitGame) => Some("on"),
-            Target::Extra(Extra::MouseSens(_)) => Some("controls.ini's, else 1 (bindings.ini: 1)"),
+            Target::Extra(Extra::GameLanguage) => Some("auto: Windows' language"),
             Target::Pad(PadPart::HidesCursor) => Some("on"),
             Target::Pad(PadPart::FirstPersonHold) => Some("off"),
             Target::Monitor => Some("primary"),
@@ -305,7 +310,9 @@ impl Target {
             Target::World(World::DayLength) => Some("1.0x, the game's (2 h)"),
             Target::World(World::FieldOfView) => Some("1.00x, the game's"),
             Target::World(World::HideCursor) => Some("off"),
-            Target::RtTuning(_) => Some("off"),
+            Target::World(World::CrowdDensity | World::TrafficDensity) => Some("100%, the game's"),
+            Target::RtTuning(RtKnob::Clarity) => Some("crisp"),
+            Target::RtTuning(RtKnob::HighPlus) => Some("off"),
             Target::DualSense(knob) => Some(match knob {
                 DsKnob::MenuQuiet => "on",
                 DsKnob::Strength => "10",
@@ -444,6 +451,10 @@ pub const FOVS: &[Choice] = &[
     c("1.40x", 1.40),
 ];
 
+/// The crowd and traffic density options' choices: a share of the game's own density (vodka's
+/// sliders, held here to 25-100%: nothing above the game's own pools).
+pub const DENSITIES: &[Choice] = &[c("25%", 0.25), c("50%", 0.50), c("75%", 0.75), c("100%", 1.0)];
+
 /// The time of day option's choices: the game's clock left alone, then each hour (value the
 /// hour + 1).
 pub const TIMES: &[Choice] = &[
@@ -573,8 +584,8 @@ impl Topic {
             Topic::FrameGeneration => "Extra frames in between (not counted as game fps)",
             Topic::Controller => "Pads, prompts, rumble, mouse",
             Topic::DualSense => "Adaptive triggers, haptics, light bar; each row live",
-            Topic::World => "Weather, time of day, field of view (game build 1.0.2.1)",
-            Topic::PerfOverlay => "Move and size the panel (F1 or F9 shows it)",
+            Topic::World => "Weather, time of day, field of view, crowds and traffic (game build 1.0.2.1)",
+            Topic::PerfOverlay => "Move and size the panel (F1 or F9 shows it); the menus' colours",
         }
     }
 }
@@ -626,7 +637,7 @@ impl Setting {
             | Target::Pad(PadPart::Triggers | PadPart::TriggerStrength | PadPart::Haptics | PadPart::Lightbar) => {
                 return Topic::DualSense;
             }
-            Target::Pad(_) | Target::Extra(Extra::MouseSens(_)) => return Topic::Controller,
+            Target::Pad(_) => return Topic::Controller,
             Target::Extra(_) => return Topic::Display,
             _ => {}
         }
@@ -673,7 +684,7 @@ impl Setting {
 
 /// The layer's own options not verified yet (their labels say "(untested)"): experimental like the
 /// untested group ([`Setting::experimental`]). One that is verified leaves this list and its label's mark.
-const UNVERIFIED: &[&str] = &["rt_clarity", "gi_high_plus"];
+const UNVERIFIED: &[&str] = &["gi_high_plus"];
 
 /// An option given at the launch alone has a variable to be given by.
 const _: () = {
@@ -703,9 +714,6 @@ const VEHICLE_STEPS: &[Choice] = &[
 ];
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
-/// A mouse look sensitivity's multipliers (the launcher's rows offer the same).
-const MOUSE_SENS: &[Choice] =
-    &[c("0.1", 0.1), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0), c("3", 3.0)];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
@@ -713,13 +721,15 @@ const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c(
 /// meshes, wider near and detail ranges, 16/16 dynamic slices; PR #248 by sov87). Not verified
 /// here yet; neither console's default, so F10 marks it ([`Mark`]).
 const QUALITY_BVH: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0), c("ultra+", 4.0)];
-/// Low only: a player's run of the ray-tracing structures and the ray-traced sun and lamp shadows, as in
-/// 1.3 RC4 (1.3.1). Settings files of older builds often hold Medium for them, which 1.3 took and which
+/// Low only: a player's run of the ray-traced sun and lamp shadows, as in 1.3 RC4 (1.3.1; the ray-tracing
+/// structures too until 1.4). Settings files of older builds often hold Medium for them, which 1.3 took and which
 /// cost about 12% fps; a value above Low is refused ("makes no sense") and runs the default.
 const QUALITY_LOW_ONLY: &[Choice] = &[c("low", 0.0)];
 /// The options a player's run holds to fewer values than the title takes, with the title's whole list,
 /// which a developer's run (`LARP_DEV=1`) offers ([`Setting::all_choices`]).
-const HELD_BACK: &[(&str, &[Choice])] = &[("bvh_quality", QUALITY_BVH), ("rt_directional_shadows", QUALITY), ("rt_local_shadows", QUALITY)];
+/// The ray-tracing structures left this list in dilih-stable 1.4 (owner, 12-12: "use high bvh default"): they run the
+/// console's own and offer the whole list.
+const HELD_BACK: &[(&str, &[Choice])] = &[("rt_directional_shadows", QUALITY), ("rt_local_shadows", QUALITY)];
 
 /// A known issue of a setting's values from `from` up (in the title's order: low 0 to ultra 3).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -771,6 +781,23 @@ impl ConsoleDefault {
         self.larp.filter(|ours| (ours - title).abs() > 1e-4)
     }
 
+    /// The console tag F10 and the launcher put beside value `v` where the two consoles' defaults
+    /// differ (owner, 1.3.4): `Series S` beside Series S's, `Series X` beside Series X's. None where both
+    /// consoles use one value, or for a value neither uses (that is [`Self::mark`]'s).
+    pub fn tag(&self, v: f64) -> Option<&'static str> {
+        let same = |d: f64| (d - v).abs() < 1e-4;
+        if (self.series_s - self.series_x).abs() < 1e-4 {
+            return None;
+        }
+        if same(self.series_s) {
+            Some("Series S")
+        } else if same(self.series_x) {
+            Some("Series X")
+        } else {
+            None
+        }
+    }
+
     /// What F10 marks beside value `v`: nothing for larp's default or either console's; a known issue
     /// where `v` is in its range; else [`Mark::NonConsole`].
     pub fn mark(&self, v: f64) -> Option<Mark> {
@@ -787,7 +814,8 @@ impl ConsoleDefault {
 
 /// The settings whose default is the console's ([`ConsoleDefault`]): once held to fewer values by the
 /// safe settings (1.3 RC1 to RC4.1), in 1.3 offering the title's whole list with these marks; since 1.3.1
-/// the ray-tracing structures and sun and lamp shadows are Low alone again in a player's run ([`HELD_BACK`]). One place for
+/// sun and lamp shadows are Low alone again in a player's run ([`HELD_BACK`]; the ray-tracing structures too until
+/// 1.4, which runs the console's own for them). One place for
 /// "S default / X default / marked / known issue"; a row's about text says the same (a test checks).
 pub const CONSOLE_DEFAULTS: &[ConsoleDefault] = &[
     // Ultra made the reflections full resolution: an 8 x 8 grid on cars and glass at 1440p and up, and
@@ -799,8 +827,9 @@ pub const CONSOLE_DEFAULTS: &[ConsoleDefault] = &[
         larp: None,
         known: Some(KnownIssue { from: 3.0, issue: "PR #248", what: "an 8 x 8 grid on cars and glass" }),
     },
-    // larp's Low on Series X too (owner, 1.3): every bench and the 1.3 numbers ran at Low; High costs card time.
-    ConsoleDefault { key: "bvh_quality", series_s: 0.0, series_x: 2.0, larp: Some(0.0), known: None },
+    // The console's own (dilih-stable 1.4, owner 12-12: "use high bvh default"). larp's Low on both consoles from 1.3
+    // to 1.3.3.
+    ConsoleDefault { key: "bvh_quality", series_s: 0.0, series_x: 2.0, larp: None, known: None },
     // From Medium up the ray-traced sun shadows leave hair out; Low draws them from the cascades,
     // which have hair in them (owner, 2026-12-09). No issue was filed.
     ConsoleDefault {
@@ -842,12 +871,12 @@ pub enum Mark {
 }
 
 impl Mark {
-    /// The word beside the value in F10 (short: the value's room is narrow).
+    /// The word beside the value in F10 (short: the value's room is narrow). No issue number (owner,
+    /// 1.3.4): the description's [`Self::long`] names it.
     pub fn short(self) -> &'static str {
         match self {
             Mark::NonConsole => "non-console",
-            Mark::Known(k) if k.issue.is_empty() => "known issue",
-            Mark::Known(k) => k.issue,
+            Mark::Known(_) => "known issue",
         }
     }
 
@@ -857,8 +886,8 @@ impl Mark {
     pub fn warning(self, label: &str, value: &str) -> String {
         match self {
             Mark::NonConsole => format!("{label} {value}: not a console default. Apply anyway?"),
-            Mark::Known(k) if k.issue.is_empty() => format!("{label} {value}: known issue, {}. Not a console default. Apply anyway?", k.what),
-            Mark::Known(k) => format!("{label} {value}: known issue {}, {}. Not a console default. Apply anyway?", k.issue, k.what),
+            // (No issue number, as the mark: owner, 1.3.4.)
+            Mark::Known(k) => format!("{label} {value}: known issue, {}. Not a console default. Apply anyway?", k.what),
         }
     }
 
@@ -881,6 +910,12 @@ pub fn console_default(key: &str) -> Option<&'static ConsoleDefault> {
 /// console defaults.
 pub fn mark(key: &str, v: f64) -> Option<Mark> {
     console_default(key)?.mark(v)
+}
+
+/// F10's console tag beside value `v` of setting `key` ([`ConsoleDefault::tag`]): `Series S` or
+/// `Series X` where the consoles' defaults differ.
+pub fn console_tag(key: &str, v: f64) -> Option<&'static str> {
+    console_default(key)?.tag(v)
 }
 
 const fn field(at: usize, kind: Kind) -> Target {
@@ -966,7 +1001,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock. The console's are 30, 40 and 60; above 60 the layer's clock runs at the cap (the log's \"frame interval\" lines show it), and frame_cap can still hold the shown pictures under the refresh.",
+        about: "Only with Frame pacing at cap: the frames a second the game is held to, the frame interval the title asks for and the least step of its game clock. The console's are 30, 40 and 60; above 60 the layer's clock runs at the cap (the log's \"frame interval\" lines show it). With smooth pacing (the default) there is no frame-rate cap: the title's is put at 300 and this value is kept for cap. frame_cap can still hold the shown pictures under the refresh with either.",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
         // every apply. The title's interval table stops at its display
@@ -1097,7 +1132,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x), as many as the generator makes on this card: DLSS 4x on RTX 50; 2x on RTX 40, 4x with the MFG Unlocker or RTX 40: DLSS 3x and 4x; 2x on RTX 20/30 with the MFG Unlocker; FSR 2x and MVFG 4x on any card. Cards under 10 GB are held to 2x (3x and 4x filled 8 GB cards until the driver reset them). With DLSS, FSR, or Upscaler off (then from the game's own anti-aliasing, TAA). On a base of about 30 fps the pictures come unevenly; Frame pacing smooth helps.",
+        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x), as many as the generator makes on this card: DLSS 4x on RTX 50; on RTX 40 2x, 4x with the MFG Unlocker or the row RTX 40: DLSS 3x and 4x; on RTX 20/30 2x with the MFG Unlocker; FSR 2x and MVFG 4x on any card. Cards under 10 GB are held to 2x (3x and 4x filled 8 GB cards until the driver reset them). With DLSS, FSR, or Upscaler off (then from the game's own anti-aliasing, TAA). On a base of about 30 fps the pictures come unevenly; Frame pacing smooth helps.",
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
         when: When::Now,
@@ -1116,10 +1151,10 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "rt_clarity",
         page: Page::Picture,
-        label: "RT denoiser clarity (untested)",
-        about: "PR #282 (Ultra RT 2.0), not yet verified: tunes the game's reflection and global illumination denoisers live, and puts them back each frame where the game's time-of-day and weather change their own back. off: the game's own. crisp: for DLSS and DLSS Ray Reconstruction alike: a light two-pass reflection filter, shorter reflection and GI history, 1.5x reflection range, GI probe updates 1x12 (the game's 1x8). rr_passthrough (developer runs only, LARP_DEV=1): the game's reflection denoiser off, which feeds raw noise into Ray Reconstruction (grain, smearing). Each address is checked first; the hooks are placed only when something here is asked at the start.",
+        label: "RT denoiser clarity",
+        about: "How the game's ray-traced reflections and global illumination (GI) are cleaned up, changed live. Default: crisp. off: the game's own (long GI history: light trails behind moving things for seconds indoors). crisp: for DLSS and DLSS Ray Reconstruction alike: a light two-pass reflection filter, shorter reflection and GI history, 1.5x reflection range, GI probe updates 1x12 (the game's 1x8). gi: crisp's GI part alone (shorter GI probe and cache history, GI probe updates 1x12), the reflections the game's own: to tell GI history from the reflection changes. max: for fast cards: one reflection filter pass, 3x reflection range, the shortest GI history, GI probe updates 3x24 (nine times the game's), softer lamp shadow blends. raw: the game's reflection denoiser off, one sample straight to DLSS Ray Reconstruction; only while Ray Reconstruction runs, crisp otherwise. auto: raw while Ray Reconstruction runs, else crisp. The values are written again each frame wherever the game's time of day, weather or a scene changed them. Each address is checked first; the hooks are placed at the start (always, unless LARP_RT_Q3_NAN_GUARD=0 and nothing here is asked).",
         target: Target::RtTuning(RtKnob::Clarity),
-        choices: &[c("off", 0.0), c("crisp", 1.0), c("rr_passthrough", 2.0)],
+        choices: &[c("off", 0.0), c("crisp", 1.0), c("gi", 3.0), c("max", 4.0), c("raw", 2.0), c("auto", 5.0)],
         when: When::Now,
         env: Some("LARP_RT_CLARITY"),
     },
@@ -1197,46 +1232,6 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_FIRST_PERSON_FOV"),
     },
     Setting {
-        key: "mouse_sensitivity",
-        page: Page::Picture,
-        label: "Mouse look sensitivity",
-        about: "How far the camera turns for a mouse movement with controls.ini's keyboard and mouse: 1 is 0.086 degrees a mouse count (0.1 for a mouse of very high DPI). Taken at once; controls.ini's sensitivity where left at default. With a bindings.ini (the launcher's simple controller layout) it scales the file's look: 1 is the file's own.",
-        target: Target::Extra(Extra::MouseSens(MouseSens::Look)),
-        choices: MOUSE_SENS,
-        when: When::Now,
-        env: Some("LARP_MOUSE_SENS"),
-    },
-    Setting {
-        key: "aim_sensitivity",
-        page: Page::Picture,
-        label: "Mouse aiming sensitivity",
-        about: "The look sensitivity times this while aiming on foot (the right mouse button held); a scope's zoom slows it further, as the game does. Taken at once; controls.ini's aim_sensitivity where left at default (with bindings.ini: 1, as the look).",
-        target: Target::Extra(Extra::MouseSens(MouseSens::Aim)),
-        choices: MOUSE_SENS,
-        when: When::Now,
-        env: Some("LARP_MOUSE_SENS_AIM"),
-    },
-    Setting {
-        key: "vehicle_sensitivity",
-        page: Page::Picture,
-        label: "Mouse vehicle sensitivity",
-        about: "The look sensitivity times this in a car, on a motorbike, a boat or a bicycle. Taken at once; controls.ini's vehicle_sensitivity where left at default (with bindings.ini: 1, as the look).",
-        target: Target::Extra(Extra::MouseSens(MouseSens::Vehicle)),
-        choices: MOUSE_SENS,
-        when: When::Now,
-        env: Some("LARP_MOUSE_SENS_VEHICLE"),
-    },
-    Setting {
-        key: "aircraft_sensitivity",
-        page: Page::Picture,
-        label: "Mouse aircraft sensitivity",
-        about: "The look sensitivity times this in a plane, a helicopter or a blimp. Taken at once; controls.ini's aircraft_sensitivity where left at default (with bindings.ini: 1, as the look).",
-        target: Target::Extra(Extra::MouseSens(MouseSens::Aircraft)),
-        choices: MOUSE_SENS,
-        when: When::Now,
-        env: Some("LARP_MOUSE_SENS_AIRCRAFT"),
-    },
-    Setting {
         key: "exit_game",
         page: Page::Picture,
         label: "Exit Game in the pause menu",
@@ -1245,6 +1240,31 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Restart("the pause menu's hook is placed once, at the start"),
         env: Some("LARP_EXIT_GAME"),
+    },
+    Setting {
+        key: "game_language",
+        page: Page::Picture,
+        label: "Game language",
+        about: "The language of the game's text and subtitles: the locale it is given where it asks for the user's (auto: Windows' language, as before). Taken at the next start. From skuza-oss/vodka 0.5.5.",
+        target: Target::Extra(Extra::GameLanguage),
+        choices: &[
+            c("auto", 0.0),
+            c("en-US", 1.0),
+            c("fr-FR", 2.0),
+            c("de-DE", 3.0),
+            c("it-IT", 4.0),
+            c("es-ES", 5.0),
+            c("es-MX", 6.0),
+            c("pt-BR", 7.0),
+            c("pt-PT", 8.0),
+            c("ru-RU", 9.0),
+            c("pl-PL", 10.0),
+            c("ko-KR", 11.0),
+            c("zh-CN", 12.0),
+            c("zh-TW", 13.0),
+        ],
+        when: When::Restart("the game asks for its language once, at the start"),
+        env: Some("LARP_GAME_LANGUAGE"),
     },
     // The World page (Skodar's creative in-game tools, from his larp-dilih 1.2.2).
     Setting {
@@ -1317,11 +1337,32 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("LARP_HIDE_CURSOR"),
     },
+    // Crowd and traffic density (vodka by skuza-oss, 225e47f; issue #340).
+    Setting {
+        key: "crowd_density",
+        page: Page::Picture,
+        label: "Crowd density",
+        about: "How many people the game spawns around you, as a share of its own: the people walking the streets and those in scenes (sitting, working, standing about). It scales the game's ambient population: people a mission places are not scaled. It shows as people spawn and leave, so a street thins out over some seconds. 100% is the game's own and places no hook; a start with a lower value places it, and from then on a change here takes effect at once. Game build 1.0.2.1 only.",
+        target: Target::World(World::CrowdDensity),
+        choices: DENSITIES,
+        when: When::Now,
+        env: Some("LARP_CROWD_DENSITY"),
+    },
+    Setting {
+        key: "traffic_density",
+        page: Page::Picture,
+        label: "Traffic density",
+        about: "How many vehicles the game spawns around you, as a share of its own: the traffic on the roads and the parked cars. It scales the game's ambient population: vehicles a mission places are not scaled. It shows as vehicles spawn and leave. 100% is the game's own and places no hook; a start with a lower value places it, and from then on a change here takes effect at once. Game build 1.0.2.1 only.",
+        target: Target::World(World::TrafficDensity),
+        choices: DENSITIES,
+        when: When::Now,
+        env: Some("LARP_TRAFFIC_DENSITY"),
+    },
     Setting {
         key: "frame_cap",
         page: Page::Picture,
         label: "Pictures-shown cap",
-        about: "The layer's cap on the pictures the screen shows a second, frame generation's included (the game's own frame-rate cap above holds the game's frames): off; auto, just under the monitor's refresh (144 Hz: 138) so variable refresh (G-SYNC, FreeSync) stays in its range; or a number. LARP_FRAME_CAP also takes any number from 30 to 360 (larp-frontier).",
+        about: "The layer's cap on the pictures the screen shows a second, frame generation's included, with either frame pacing (with pacing at cap the Frame-rate cap above holds the game's frames too): off; auto, just under the monitor's refresh (144 Hz: 138) so variable refresh (G-SYNC, FreeSync) stays in its range; or a number. LARP_FRAME_CAP also takes any number from 30 to 360 (larp-frontier).",
         target: Target::FrameCap,
         choices: &[
             c("off", 0.0),
@@ -1342,10 +1383,10 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_pacing",
         page: Page::Picture,
         label: "Frame pacing",
-        about: "cap: the game runs as fast as it can under the caps. smooth: its frames are held to the time they have lately taken, so they come at one even rate (and frame generation's pictures with them), at some cost in average frame rate where they are uneven (larp-frontier).",
+        about: "smooth (the default): no frame-rate cap, the game runs as fast as it can; a frame that comes out clearly quicker than the last ones (under 0.92 of their median) is held a little (a tenth of that median at most), so frame times stay even. cap: the game's frames held to the Frame-rate cap, at even steps of it (what the benches use). The pictures-shown cap holds with either.",
         target: Target::FramePacing,
         choices: &[c("cap", 0.0), c("smooth", 1.0)],
-        when: When::Restart("read once, at the first present"),
+        when: When::Restart("read once, at the start"),
         env: Some("LARP_FRAME_PACING"),
     },
     Setting {
@@ -1454,7 +1495,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "kept_textures",
         page: Page::Picture,
         label: "Kept texture cache",
-        about: "The most video memory the cache of texture detail the game let go may keep. By default a 24th of the target (128 MB to 1 GB), on every card since 1.2.4.1. Taken at the next start (DelusionFix 1.6.0, larp-frontier).",
+        about: "The most video memory the cache of texture detail the game let go may keep. By default a 24th of the target (128 MB to 1 GB), on every card. Taken at the next start (DelusionFix 1.6.0, larp-frontier).",
         target: Target::KeptTextures,
         choices: &[c("2 GB", 2048.0), c("4 GB", 4096.0), c("8 GB", 8192.0), c("16 GB", 16384.0)],
         when: When::Restart("read once, at the first trim"),
@@ -1534,7 +1575,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "ds_haptics",
         page: Page::Picture,
         label: "Haptics",
-        about: "A DualSense on USB plays the PlayStation version's haptic effects on its actuators (the game's PadHaptics sounds, through the controller's audio device). On by default since 1.3; without a DualSense it does nothing. Bluetooth has no such device: there Haptics over Bluetooth (test) sends them in the pad's own reports.",
+        about: "A DualSense on USB plays the PlayStation version's haptic effects on its actuators (the game's PadHaptics sounds, through the controller's audio device). On by default; without a DualSense it does nothing. Bluetooth has no such device: there Haptics over Bluetooth (test) sends them in the pad's own reports.",
         target: Target::Pad(PadPart::Haptics),
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Restart("hooked once, at the start"),
@@ -1544,7 +1585,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "ds_bt_haptics",
         page: Page::Picture,
         label: "Haptics over Bluetooth (test)",
-        about: "With Haptics on, a DualSense on Bluetooth gets the haptic effects too, sent as a PS5 sends them (sound samples in the pad's own reports, 3000 a second), with the same volume, boost, softening, strength and comfort. A test, on by default since 1.3 (off: the motors only, as before): say how it feels. Over USB the audio device plays them as before.",
+        about: "With Haptics on, a DualSense on Bluetooth gets the haptic effects too, sent as a PS5 sends them (sound samples in the pad's own reports, 3000 a second), with the same volume, boost, softening, strength and comfort. A test, on by default (off: the motors only): say how it feels. Over USB the audio device plays them as before.",
         target: Target::DualSense(DsKnob::BtHaptics),
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
@@ -1846,6 +1887,28 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
+    // The launcher's Theme and Accent colour rows write these (1.4); LARP_THEME and LARP_ACCENT give them at
+    // the start (larp_hle settings `THEME_VARIABLES`) without fixing them: these rows still change them.
+    Setting {
+        key: "ui_theme",
+        page: Page::Picture,
+        label: "Menu theme",
+        about: "The colours of larp's in-game panels: this menu, the performance panel and the shaders' progress. Dark (the default), light (a light grey, more opaque over bright scenes), high contrast (black, white and yellow) or OLED black. The launcher's Theme row sets the same. It changes at once.",
+        target: Target::Perf(Perf::Theme),
+        choices: &[c("dark", 0.0), c("light", 1.0), c("contrast", 2.0), c("oled", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ui_accent",
+        page: Page::Picture,
+        label: "Menu accent",
+        about: "The accent colour of larp's in-game panels: the selected row, the arrows, the line on top. Orange is the default. High contrast always uses yellow. The launcher's Accent colour row sets the same. It changes at once.",
+        target: Target::Perf(Perf::Accent),
+        choices: &[c("orange", 0.0), c("blue", 1.0), c("green", 2.0), c("purple", 3.0), c("red", 4.0), c("pink", 5.0)],
+        when: When::Now,
+        env: None,
+    },
     Setting {
         key: "scaling_mode",
         page: Page::Picture,
@@ -1961,7 +2024,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("water_quality", "Water quality", "Quality of water.", 0x4dc, Kind::I32, QUALITY, When::Now),
     untested("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", 0x4f0, Kind::Bool, SWITCH, When::Now),
     untested("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", 0x4f4, Kind::I32, QUALITY, When::Now),
-    console_field("bvh_quality", "Ray-tracing structure quality", "Quality of the structures the rays are traced through. larp's default: Low, held there as in 1.3 RC4. The console's own (Series S: low, Series X: high). Higher values cost about 12% fps and are refused (Developer mode allows them; ultra+ is the title's tier 4, not yet tested here, PR #248).", 0x4f8, Kind::I32, QUALITY_LOW_ONLY, When::Now),
+    console_field("bvh_quality", "Ray-tracing structure quality", "Quality of the structures the rays are traced through. Default: the console's own (Series S: low, Series X: high). ultra+ is the title's tier 4, not yet tested here (PR #248). Picking a value the consoles don't use asks first.", 0x4f8, Kind::I32, QUALITY_BVH, When::Now),
     untested("damage_models_enabled", "Damage models", "Damage models of vehicles and objects.", 0x4fc, Kind::Bool, SWITCH, When::Now),
     untested("decal_quality", "Decal quality", "Quality of decals.", 0x500, Kind::I32, QUALITY, When::Now),
     untested("decoration_resolution_shift", "Decoration texture shift", "Resolution of decoration textures, as a power-of-two shift down.", 0x504, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Reset),
@@ -2059,8 +2122,17 @@ mod tests {
             assert!(SETTINGS.iter().any(|s| s.key == *key), "{key} is an option");
         }
         let of = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap().experimental();
-        assert!(of("water_quality") && of("rt_clarity") && of("gi_high_plus"));
+        assert!(of("water_quality") && of("gi_high_plus"));
         assert!(!of("upscaler") && !of("frame_rate") && !of("ds_bt_haptics"));
+        // RT denoiser clarity is a player's row since 1.4 (crisp by default, owner).
+        assert!(!of("rt_clarity"));
+        let clarity = SETTINGS.iter().find(|s| s.key == "rt_clarity").unwrap();
+        assert_eq!(clarity.label, "RT denoiser clarity");
+        assert_eq!(clarity.target.layer_default(), Some("crisp"));
+        assert_eq!(
+            clarity.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(),
+            [("off", 0.0), ("crisp", 1.0), ("gi", 3.0), ("max", 4.0), ("raw", 2.0), ("auto", 5.0)]
+        );
         // The settings with console defaults are a player's to change: not experimental.
         for d in CONSOLE_DEFAULTS {
             assert!(!of(d.key), "{}", d.key);
@@ -2104,9 +2176,6 @@ mod tests {
         assert_eq!(topic("exit_game"), Topic::Display);
         assert_eq!(topic("pad_hides_cursor"), Topic::Controller);
         assert_eq!(topic("pad_first_person_hold"), Topic::Controller);
-        for key in ["mouse_sensitivity", "aim_sensitivity", "vehicle_sensitivity", "aircraft_sensitivity"] {
-            assert_eq!(topic(key), Topic::Controller);
-        }
         assert_eq!(topic("pad_rumble"), Topic::Controller);
         assert_eq!(topic("ds_trigger_strength"), Topic::DualSense);
         assert_eq!(topic("ds_haptics"), Topic::DualSense);
@@ -2115,16 +2184,16 @@ mod tests {
         assert_eq!(topic("frame_pacing"), Topic::Display);
         assert_eq!(topic("hdr_tonemap"), Topic::Display);
         assert_eq!(topic("dlss_mfg_unlock"), Topic::FrameGeneration);
-        for key in ["season", "weather", "weather_hold", "time_of_day", "day_length", "field_of_view", "hide_cursor"] {
+        for key in ["season", "weather", "weather_hold", "time_of_day", "day_length", "field_of_view", "hide_cursor", "crowd_density", "traffic_density"] {
             assert_eq!(topic(key), Topic::World);
         }
-        for key in ["perf_position", "perf_size", "perf_layout", "perf_background"] {
+        for key in ["perf_position", "perf_size", "perf_layout", "perf_background", "ui_theme", "ui_accent"] {
             assert_eq!(topic(key), Topic::PerfOverlay);
         }
     }
 
     #[test]
-    fn the_console_default_settings_offer_the_titles_whole_list_but_three_held_at_low_in_a_players_run() {
+    fn the_console_default_settings_offer_the_titles_whole_list_but_two_held_at_low_in_a_players_run() {
         let row = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap();
         let texts = |key: &str| row(key).all_choices().iter().map(|c| c.text).collect::<Vec<_>>();
         let players = |key: &str| row(key).choices.iter().map(|c| c.text).collect::<Vec<_>>();
@@ -2147,13 +2216,14 @@ mod tests {
         assert_eq!(texts("bvh_quality"), ["low", "medium", "high", "ultra", "ultra+"]);
         assert_eq!(texts("rt_lod_light_shadows"), ["off", "on"]);
         assert_eq!(texts("rt_dynamic_shadows"), ["off", "on"]);
-        // 1.3.1, as in 1.3 RC4: a player's run has Low alone for the structures and the sun and lamp shadows.
+        // 1.3.1, as in 1.3 RC4: a player's run has Low alone for the sun and lamp shadows (the structures too
+        // until 1.4: owner 12-12, "use high bvh default").
         let held: Vec<&str> = HELD_BACK.iter().map(|(k, _)| *k).collect();
-        assert_eq!(held, ["bvh_quality", "rt_directional_shadows", "rt_local_shadows"]);
+        assert_eq!(held, ["rt_directional_shadows", "rt_local_shadows"]);
         for key in held {
             assert_eq!(players(key), ["low"], "{key}");
         }
-        for key in ["global_illumination_quality", "shadow_soft_shadows", "rt_lod_light_shadows", "rt_dynamic_shadows"] {
+        for key in ["global_illumination_quality", "bvh_quality", "shadow_soft_shadows", "rt_lod_light_shadows", "rt_dynamic_shadows"] {
             assert_eq!(players(key), texts(key), "{key}");
         }
         // Each a player's row of F10 and the file's [picture], with both consoles' defaults and each known
@@ -2178,17 +2248,18 @@ mod tests {
         let d = |key: &str| console_default(key).unwrap();
         // (Series S, Series X): only the ray-tracing structures differ.
         let both = |key: &str| (d(key).on(true), d(key).on(false));
-        // What runs left at default: the title's own, but larp's Low structures and soft shadows on both.
+        // What runs left at default: the title's own, but larp's Low soft shadows on both (the structures run
+        // the console's own since 1.4: Series S Low, Series X High).
         let runs = |key: &str| (d(key).runs(true), d(key).runs(false));
-        assert_eq!(runs("bvh_quality"), (0.0, 0.0));
+        assert_eq!(runs("bvh_quality"), (0.0, 2.0));
         assert_eq!(runs("shadow_soft_shadows"), (0.0, 0.0));
         assert_eq!(runs("global_illumination_quality"), (1.0, 1.0));
-        assert_eq!(d("bvh_quality").over(2.0), Some(0.0));
+        assert_eq!(d("bvh_quality").over(2.0), None);
         assert_eq!(d("bvh_quality").over(0.0), None);
         assert_eq!(d("shadow_soft_shadows").over(2.0), Some(0.0));
         assert_eq!(d("rt_local_shadows").over(2.0), None, "no larp default: the title's own");
         let larps: Vec<&str> = CONSOLE_DEFAULTS.iter().filter(|d| d.larp.is_some()).map(|d| d.key).collect();
-        assert_eq!(larps, ["bvh_quality", "shadow_soft_shadows"]);
+        assert_eq!(larps, ["shadow_soft_shadows"]);
         assert_eq!(both("global_illumination_quality"), (1.0, 1.0));
         assert_eq!(both("bvh_quality"), (0.0, 2.0));
         assert_eq!(both("rt_directional_shadows"), (0.0, 0.0));
@@ -2222,13 +2293,14 @@ mod tests {
             assert_eq!(mark(key, v), Some(Mark::NonConsole), "{key} {v}");
         }
         // Neither, with a known issue.
-        assert_eq!(short("global_illumination_quality", 3.0), Some("PR #248"));
+        // (No issue number beside the value, owner 1.3.4: the description names it.)
+        assert_eq!(short("global_illumination_quality", 3.0), Some("known issue"));
         for v in [1.0, 2.0, 3.0] {
-            assert_eq!(short("rt_local_shadows", v), Some("#244"), "{v}");
+            assert_eq!(short("rt_local_shadows", v), Some("known issue"), "{v}");
             assert_eq!(short("rt_directional_shadows", v), Some("known issue"), "{v}");
         }
-        assert_eq!(short("shadow_soft_shadows", 1.0), Some("#180"));
-        assert_eq!(short("shadow_soft_shadows", 3.0), Some("#180"));
+        assert_eq!(short("shadow_soft_shadows", 1.0), Some("known issue"));
+        assert_eq!(short("shadow_soft_shadows", 3.0), Some("known issue"));
         // In words; never "untested", which is the experimental rows'.
         assert_eq!(mark("rt_local_shadows", 2.0).unwrap().long(), "known issue #244: black 16 x 16 blocks in lamp shadows");
         assert_eq!(mark("global_illumination_quality", 3.0).unwrap().long(), "known issue PR #248: an 8 x 8 grid on cars and glass");
@@ -2237,13 +2309,30 @@ mod tests {
         // F10's question before it applies one (the launcher's says the same: launcher/RenderMarks.cs).
         assert_eq!(
             mark("rt_local_shadows", 1.0).unwrap().warning("Ray-traced local shadows", "medium"),
-            "Ray-traced local shadows medium: known issue #244, black 16 x 16 blocks in lamp shadows. Not a console default. Apply anyway?"
+            "Ray-traced local shadows medium: known issue, black 16 x 16 blocks in lamp shadows. Not a console default. Apply anyway?"
         );
         assert_eq!(
             mark("rt_directional_shadows", 2.0).unwrap().warning("Ray-traced sun shadows", "high"),
             "Ray-traced sun shadows high: known issue, hair casts no shadow in the sun. Not a console default. Apply anyway?"
         );
         assert_eq!(Mark::NonConsole.warning("Ray-tracing structure quality", "ultra+"), "Ray-tracing structure quality ultra+: not a console default. Apply anyway?");
+        for d in CONSOLE_DEFAULTS {
+            for v in [0.0, 1.0, 2.0, 3.0, 4.0] {
+                if let Some(m) = d.mark(v) {
+                    assert!(!m.short().contains('#') && !m.warning("x", "y").contains('#'), "{} {v}: no issue number", d.key);
+                }
+            }
+        }
+        // Console tags where the consoles' defaults differ (the structures alone): Series S's Low, Series X's
+        // High; a value neither uses has its mark instead; where both use one value, no tag.
+        assert_eq!(console_tag("bvh_quality", 0.0), Some("Series S"));
+        assert_eq!(console_tag("bvh_quality", 2.0), Some("Series X"));
+        assert_eq!(console_tag("bvh_quality", 1.0), None);
+        assert_eq!(console_tag("shadow_soft_shadows", 2.0), None);
+        assert_eq!(console_tag("rt_local_shadows", 0.0), None);
+        assert_eq!(console_tag("water_quality", 0.0), None);
+        let tagged: Vec<&str> = CONSOLE_DEFAULTS.iter().filter(|d| d.tag(d.series_s).is_some()).map(|d| d.key).collect();
+        assert_eq!(tagged, ["bvh_quality"]);
         for d in CONSOLE_DEFAULTS {
             let s = SETTINGS.iter().find(|s| s.key == d.key).unwrap();
             for c in s.all_choices() {
@@ -2263,7 +2352,7 @@ mod tests {
             let says = if sv == xv { format!("(Series S and X: {sv}") } else { format!("(Series S: {sv}, Series X: {xv})") };
             assert!(s.about.contains(&says), "{}: {says}", d.key);
             assert!(!s.about.contains("DEV=1"), "{}", d.key);
-            // The three held at Low (1.3.1) say so, and what Developer mode does; the others are not held.
+            // The two held at Low (1.3.1; the structures until 1.4) say so, and what Developer mode does; the others are not held.
             let held = HELD_BACK.iter().any(|(k, _)| *k == d.key);
             assert_eq!(s.about.contains("held"), held, "{}", d.key);
             assert_eq!(s.about.contains("are refused (Developer mode allows them"), held, "{}", d.key);

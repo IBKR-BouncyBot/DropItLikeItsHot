@@ -1,17 +1,22 @@
-﻿# The tester package of larp-dilih, in one command (from DILIH's scripts\package-testers.ps1). CNF's release
-# layout, so larp's testers find their way: bin\larp.exe and its runtime, configure.cmd / series-x.cmd /
-# series-s.cmd / options.ini (CNF's, package\), plus our larp-launcher.exe, README.txt (package\README.txt),
-# controls.ini (the built-in keymap) and bin\bindings.ini (the simple controller layout, 1.3),
-# BUILD.txt (commit, date, what is in it), SOURCE-OFFER.txt (GPL-3.0 section 6(b): no source in the package),
-# LICENSE, CREDITS.md and licenses\ (package\licenses: the runtime's licence texts, SOURCES.txt says from where).
-# It goes into a folder outside the repository and its .zip; nothing is uploaded.
+﻿# The tester package of dilih-stable (larp-dilih before 1.4), in one command (from DILIH's scripts\package-testers.ps1).
+# Its layout since 1.4 (scripts\package-layout.ps1, owner: "remove all the fat"): dilih-stable.exe (the launcher),
+# README.txt (package\README.txt), CHANGELOG.md, CREDITS.md and LICENSE at the top; guides\ (package\guides: the user
+# guides); data\7952987A\settings.ini (package\data: the default settings a new user folder is made from; no saves);
+# bin\ with larp.exe, larp-v3.exe (the same larp for processors with AVX2, x86-64-v3; the launcher picks) and its runtime, bindings.ini (mouse and keyboard's keys since 1.4: the default layout), BUILD.txt
+# (commit, date, what is in it), SOURCE-OFFER.txt (GPL-3.0 section 6(b): no source in the package) and licenses\
+# (package\bin\licenses: the runtime's licence texts, SOURCES.txt says from where). The saves, settings and cache live in
+# %LOCALAPPDATA%\dilih-stable, never in the package. CNF's no-launcher scripts (configure.cmd, series-x.cmd, series-s.cmd,
+# options.ini) and HOW-TO-PLAY.txt were dropped in 1.4.
+# It goes into a folder outside the repository and its .zip, with SHA256SUMS.txt (the zip's SHA-256, in
+# sha256sum's format) beside them; nothing is uploaded. Upload SHA256SUMS.txt with the zip: the launcher's Update to
+# X.Y installs only a release that has it.
 #
 # The build is a clean checkout of the commit to package in a folder outside the user profile (-BuildDir), so
 # no path of this PC ends up in the programs; the script stops if one does. The package's own files (package\)
 # come from this script's checkout, so any commit can be packaged.
 #
 #   $env:LARP_SHADERS_DIR = 'C:/path/to/larp-shaders'
-#   powershell -ExecutionPolicy Bypass -File .\scripts\package-testers.ps1 -Branch larp-dilih [-Commit <rev>]
+#   powershell -ExecutionPolicy Bypass -File .\scripts\package-testers.ps1 -Branch dilih-stable [-Commit <rev>]
 #
 #   -Branch <name>  the branch to package (origin's when it has one, else the local one); named in BUILD.txt
 #   -Commit <rev>   a commit of that branch instead of its tip
@@ -36,12 +41,20 @@
 #   -BuildDir       the checkout and its cargo target (default C:\build\larp-dilih); removed at the end
 #   -KeepBuild      leave it
 #   -Out <folder>   where the package goes (default %USERPROFILE%\larp-packages)
+#   -ViseVersion, -ViseSha
+#                   VISE (github.com/letilav0/VISE, MIT), bundled since 1.4 (owner 2026-12-11: "we should ship with
+#                   VISE", for the autosave script): the release pinned here (0.4.0, the newest on 2026-12-11) and its
+#                   Windows runner bundle's SHA-256. To move to a newer release: set both from that release's
+#                   SHA256SUMS.txt (VISE-Runner-Bundle-<version>-windows-x64.zip) after a look at its notes.
+#   -ViseCache <folder>
+#                   where the bundle and its SHA256SUMS.txt are kept (default %USERPROFILE%\larp-play\vise, beside the
+#                   runtime, never in git); downloaded there from the release when missing, checked every time.
 #
 # Never in the package: ray-tracing position fetch's preview runtime (D3D12-sm610, shader-replace-610; it is
 # off by default), game files, saves, caches, logs. The last step lists every file against an allowlist.
 # Run it only when no game runs (heavy.sh): a release build takes several GB of RAM.
 param(
-    [string]$Branch = 'larp-dilih',
+    [string]$Branch = 'dilih-stable',
     [string]$Commit = '',
     [ValidateSet('include', 'exclude')][string]$Shaders = 'include',
     [string]$AtlasDir = (Join-Path $env:USERPROFILE 'larp-atlas'),
@@ -50,11 +63,15 @@ param(
     [string]$Contact = 'Request the complete corresponding source of this build in the channel or server where you obtained this package.',
     [string]$BuildDir = 'C:\build\larp-dilih',
     [switch]$KeepBuild,
-    [string]$Out = (Join-Path $env:USERPROFILE 'larp-packages')
+    [string]$Out = (Join-Path $env:USERPROFILE 'larp-packages'),
+    [string]$ViseVersion = '0.4.0',
+    [string]$ViseSha = '63FF34F61F2B126630FC43480197D867B86408A5A78D6C2753C1D1D8A7E20E6E',
+    [string]$ViseCache = (Join-Path $env:USERPROFILE 'larp-play\vise')
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path $PSScriptRoot -Parent
-if (Get-Process larp, larp-cnf, dilih -ErrorAction SilentlyContinue) { throw 'larp.exe (or dilih.exe) runs: package when the game is closed' }
+. (Join-Path $PSScriptRoot 'package-layout.ps1')
+if (Get-Process larp, larp-v3, larp-cnf, dilih -ErrorAction SilentlyContinue) { throw 'larp.exe (or dilih.exe) runs: package when the game is closed' }
 $Out = [IO.Path]::GetFullPath($Out)
 $BuildDir = [IO.Path]::GetFullPath($BuildDir)
 if ($Out.StartsWith($here, [StringComparison]::OrdinalIgnoreCase)) { throw "-Out must be outside the repository: $Out" }
@@ -106,20 +123,34 @@ if (-not $VcRedist) {
 # larp.exe and the launcher, built in the checkout (larp's build also compiles the replacement shaders into
 # <checkout>\target\shader-replace, and makes the icon the launcher's build takes, target\icon\larp.ico).
 # Source paths in the program's messages: the checkout's as '.', the cargo registry's as '~'.
-$env:RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=~ --remap-path-prefix=$BuildDir=."
+# Two programs of one commit (1.4): larp.exe for every x86-64 processor (target\), then larp-v3.exe, the same built
+# with -C target-cpu=x86-64-v3 into its own target folder (target-v3\); the launcher starts larp-v3.exe where the
+# processor has AVX2 (launcher\CpuLevel.cs). One after the other: both builds write target\shader-replace and
+# target\icon, and larp-v3.exe must not be older than larp.exe (the launcher takes an older one as left over).
+$remap = "--remap-path-prefix=$($env:USERPROFILE)=~ --remap-path-prefix=$BuildDir=."
 $env:LARP_ATLAS_DIR = $AtlasDir   # (crates\larp-gpu\build.rs: the build fails if the tables are not there)
 Push-Location $BuildDir
 $ErrorActionPreference = 'Continue'   # (cargo writes its progress to the error stream)
-try { & cargo build --release --locked -p larp --target-dir (Join-Path $BuildDir 'target'); $built = $LASTEXITCODE }
+try {
+    $env:RUSTFLAGS = $remap
+    & cargo build --release --locked -p larp --target-dir (Join-Path $BuildDir 'target'); $built = $LASTEXITCODE
+    if ($built -eq 0) {
+        $env:RUSTFLAGS = "$remap -C target-cpu=x86-64-v3"
+        & cargo build --release --locked -p larp --target-dir (Join-Path $BuildDir 'target-v3'); $builtV3 = $LASTEXITCODE
+    }
+}
 finally { Pop-Location; Remove-Item Env:RUSTFLAGS, Env:LARP_ATLAS_DIR; $ErrorActionPreference = 'Stop' }
 if ($built -ne 0) { throw 'larp did not build' }
+if ($builtV3 -ne 0) { throw 'larp (x86-64-v3) did not build' }
 $larp = Join-Path $BuildDir 'target\release\larp.exe'
+$larpV3 = Join-Path $BuildDir 'target-v3\release\larp-v3.exe'
+Copy-Item (Join-Path $BuildDir 'target-v3\release\larp.exe') $larpV3 -Force
 & (Join-Path $BuildDir 'scripts\build-launcher.ps1')
-$launcher = Join-Path $BuildDir 'target\launcher\larp-launcher.exe'
+$launcher = Join-Path $BuildDir 'target\launcher\dilih-stable.exe'
 
 # No path of this PC's user in either program, as 8-bit or UTF-16 text (the strings check).
 $userPath = '[A-Za-z]:[\\/]+Users[\\/]+' + [regex]::Escape($env:USERNAME) + '\b'
-foreach ($exe in $larp, $launcher) {
+foreach ($exe in $larp, $larpV3, $launcher) {
     $bytes = [IO.File]::ReadAllBytes($exe)
     $texts = @([Text.Encoding]::GetEncoding(28591).GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes),
         [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1))
@@ -127,15 +158,19 @@ foreach ($exe in $larp, $launcher) {
     if ($hit) { throw "$exe holds a path of this PC's user ($($hit.Value)...)" }
 }
 
-$name = "larp-dilih-$commitShort"
-$dir = Join-Path $Out $name
-Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+# dilih-stable-<version>.zip (the launcher's version: 1.4.0.0 is 1.4, 1.4.1.0 is 1.4.1) with one top folder, dilih-stable,
+# in <Out>\dilih-stable-<version>-<commit>\.
+$asm = [regex]::Match((Get-Content -Raw (Join-Path $BuildDir 'launcher\Launcher.cs')), 'AssemblyVersion\("(\d+)\.(\d+)\.(\d+)').Groups
+if (-not $asm[1].Success) { throw 'no AssemblyVersion in launcher\Launcher.cs' }
+$version = "$($asm[1].Value).$($asm[2].Value)" + $(if ($asm[3].Value -ne '0') { ".$($asm[3].Value)" } else { '' })
+$name = "dilih-stable-$version-$commitShort"
+$work = Join-Path $Out $name
+$dir = Join-Path $work 'dilih-stable'
+Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $work | Out-Null
 $bin = Join-Path $dir 'bin'
 New-Item -ItemType Directory $dir | Out-Null
 Copy-Item (Join-Path $here 'package\*') $dir -Recurse
-# The default keyboard and mouse layout (the owner's keymap; larp.exe has the same built in) as controls.ini,
-# which larp reads from the package's folder; the repository keeps it as keymap.txt (.ini is not an allowed type).
-Copy-Item (Join-Path $BuildDir 'crates\larp-hle\src\modules\gameinput\keymap.txt') (Join-Path $dir 'controls.ini')
 foreach ($d in 'D3D12', 'dlss', 'fsr', 'streamline', 'shader-replace', 'fonts') { New-Item -ItemType Directory -Force (Join-Path $bin $d) | Out-Null }
 # The overlay's fonts (SIL OFL 1.1; licenses\fonts): the official files get-runtime.ps1 pins, by the same SHA-256.
 $fontSha = [ordered]@{
@@ -150,9 +185,10 @@ foreach ($f in $fontSha.Keys) {
     Copy-Item $src (Join-Path $bin 'fonts')
 }
 Copy-Item $larp $bin
-# The simple controller layout (the owner's bindings.ini, 2026-12-08) as bin\bindings.ini beside larp.exe, which the
-# launcher gives larp (LARP_MNK_BINDINGS) when the player picks it in Folders > Mouse and keys; the repository keeps
-# it as bindings.txt (.ini is not an allowed type).
+Copy-Item $larpV3 $bin
+# Mouse and keyboard's keys (1.4, larp-frontier's default layout) as bin\bindings.ini beside larp.exe, which the
+# launcher gives larp (LARP_MNK_BINDINGS, LARP_NATIVE_BINDINGS); the repository keeps it as bindings.txt (.ini is
+# not an allowed type).
 Copy-Item (Join-Path $BuildDir 'crates\larp-hle\src\modules\gameinput\bindings.txt') (Join-Path $bin 'bindings.ini')
 Copy-Item $launcher $dir
 foreach ($f in 'LICENSE', 'CREDITS.md', 'CHANGELOG.md') { Copy-Item (Join-Path $BuildDir $f) $dir }
@@ -174,10 +210,35 @@ foreach ($f in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') { Copy-
 if (-not (Test-Path (Join-Path $Runtime 'SDL3.dll'))) { throw "no SDL3.dll in $Runtime (the official SDL3 win32-x64 release)" }
 Copy-Item (Join-Path $Runtime 'SDL3.dll') $bin
 
-# Licences: the runtime's come with package\licenses; ours (compiled into larp.exe) from the checkout.
-$lic = Join-Path $dir 'licenses'
-foreach ($part in 'D3D12', 'dlss', 'fsr', 'vcruntime', 'sdl', 'streamline', 'fonts', 'fontdue', 'libdeflate') {
-    if (-not (Get-ChildItem -File (Join-Path $lic $part) -ErrorAction SilentlyContinue)) { throw "no licence text in package\licenses\$part" }
+# VISE in bin\vise\, on by default (larp's LARP_VISE, the launcher's Add-ons > VISE): the pinned release's Windows runner
+# bundle, checked against -ViseSha and the release's own SHA256SUMS.txt. The files the launcher's VISE button takes
+# (launcher\Vise.cs, Target and Place): vise_core.dll, vise.ini, profiles\*.json, plugins\*.asi (vise-mnk.asi, VISE's own
+# keyboard and mouse, in plugins\disabled\: larp's stay in charge), licenses\*.txt, scripts\**.luau (its examples and
+# libraries: VISE runs only scripts\*.luau, so they stay idle) and the mods\ notes. Never its xinput1_4.dll (larp starts
+# the core itself), installer, tools or SDK. package\bin\vise\scripts\autosave.luau (ours) is already there.
+$viseZipName = "VISE-Runner-Bundle-$ViseVersion-windows-x64.zip"
+New-Item -ItemType Directory -Force $ViseCache | Out-Null
+$viseZip = Join-Path $ViseCache $viseZipName
+$viseSums = Join-Path $ViseCache "VISE-$ViseVersion-SHA256SUMS.txt"
+$viseUrl = "https://github.com/letilav0/VISE/releases/download/v$ViseVersion/"
+foreach ($pair in @(@($viseSums, 'SHA256SUMS.txt'), @($viseZip, $viseZipName))) {
+    if (-not (Test-Path $pair[0])) { Invoke-WebRequest -UseBasicParsing -UserAgent 'package-script' -Uri ($viseUrl + $pair[1]) -OutFile $pair[0] }
+}
+$viseListed = Get-Content $viseSums | ForEach-Object { if ($_ -match ('^([0-9a-fA-F]{64}) [ *]?' + [regex]::Escape($viseZipName) + '\s*$')) { $Matches[1].ToUpperInvariant() } } | Select-Object -First 1
+$viseHave = (Get-FileHash $viseZip -Algorithm SHA256).Hash
+if (-not $viseListed) { throw "$viseSums does not list $viseZipName" }
+if ($viseHave -ne $viseListed -or $viseHave -ne $ViseSha.ToUpperInvariant()) { throw "$viseZip is not VISE $ViseVersion's bundle (SHA-256 $viseHave; SHA256SUMS.txt $viseListed; pinned $ViseSha)" }
+$vise = Join-Path $bin 'vise'
+Copy-ViseBundle $viseZip $vise
+# VISE's licence (MIT) and Luau's (MIT, built into its plugin) with the others in bin\licenses\vise\ too.
+New-Item -ItemType Directory -Force (Join-Path $bin 'licenses\vise') | Out-Null
+Copy-Item (Join-Path $vise 'licenses\VISE.txt') (Join-Path $bin 'licenses\vise\LICENSE.txt')
+if (Test-Path (Join-Path $vise 'licenses\Luau.txt')) { Copy-Item (Join-Path $vise 'licenses\Luau.txt') (Join-Path $bin 'licenses\vise\Luau-LICENSE.txt') }
+
+# Licences: the runtime's come with package\bin\licenses; ours (compiled into larp.exe) from the checkout.
+$lic = Join-Path $bin 'licenses'
+foreach ($part in 'D3D12', 'dlss', 'fsr', 'vcruntime', 'sdl', 'streamline', 'fonts', 'fontdue', 'libdeflate', 'vise') {
+    if (-not (Get-ChildItem -File (Join-Path $lic $part) -ErrorAction SilentlyContinue)) { throw "no licence text in package\bin\licenses\$part" }
 }
 New-Item -ItemType Directory -Force (Join-Path $lic 'd3d12ma'), (Join-Path $lic 'nis'), (Join-Path $lic 'native-truekeys') | Out-Null
 Copy-Item (Join-Path $BuildDir 'crates\larp-gpu\d3d12ma\LICENSE.txt'), (Join-Path $BuildDir 'crates\larp-gpu\d3d12ma\NOTICES.txt') (Join-Path $lic 'd3d12ma')
@@ -204,8 +265,9 @@ if ($Shaders -eq 'include') {
     # 1.3: the variants build.rs compiles from replace-hdr (HDR tone mapping, loaded with HDR and a tone mapper),
     # replace-atlas (the local-shadow atlas layout, on by default) and replace-novig (Vignette Off), beside the
     # plain programs: <hash>.<stage>.<variant>.dxil. Without them the package ran unlike the tested build.
+    # 1.4: replace-lamp (the lamp shadow fix) and replace-leaf (the sun shadows' alpha test), both on by default.
     $variantCount = 0
-    foreach ($v in 'replace-hdr', 'replace-atlas', 'replace-novig') {
+    foreach ($v in 'replace-hdr', 'replace-atlas', 'replace-novig', 'replace-lamp', 'replace-leaf') {
         $vsrc = Join-Path $env:LARP_SHADERS_DIR $v
         if (-not (Test-Path $vsrc)) { continue }
         foreach ($src in Get-ChildItem -File (Join-Path $vsrc '*.hlsl')) {
@@ -218,31 +280,13 @@ if ($Shaders -eq 'include') {
     }
 }
 
-# options.ini: CNF's, as its release has it (an .ini cannot be in the repository: xtask policy).
-@(
-    '; What series-x.cmd and series-s.cmd start the game with: read at each launch.'
-    ''
-    '; Frames a second the game aims for: 30, 40, 60. The game''s own is 30. It wins over the'
-    '; frame-rate cap of the menu in the game (F10).'
-    'frame_rate = 60'
-    ''
-    '; The upscaler (DLSS or FSR), its mode and sharpening, frame generation and Reflex are set in the game, in the menu F10 shows: a'
-    '; change there takes effect while the game runs and is kept in data\.'
-    ''
-    '; The game''s budget for streamed textures and geometry in MB: default, or a number lower than'
-    '; the game''s own (6236 as a Series X, 3977 as a Series S), as 2000. For a card whose memory'
-    '; fills (the VRAM row of the panel, F9). The game drops texture detail to fit; too low and'
-    '; textures load and drop in turn. A number at or above the game''s own changes nothing.'
-    'stream_budget = default'
-) | Set-Content -Path (Join-Path $dir 'options.ini') -Encoding ASCII
-
 $today = Get-Date
 @(
     "Written offer for source code (GNU General Public License version 3, section 6(b))"
     ''
-    "This package holds larp-dilih, built $($today.ToString('yyyy-MM-dd')) from commit $full ($Branch). It is"
+    "This package holds dilih-stable $version, built $($today.ToString('yyyy-MM-dd')) from commit $full ($Branch). It is"
     'larp by CNF (GPL-3.0) with changes by DropItLikeItsHot; CREDITS.md names every project it'
-    'comes from. bin\larp.exe and larp-launcher.exe are licensed under the GNU General Public License, version 3'
+    'comes from. bin\larp.exe, bin\larp-v3.exe and dilih-stable.exe are licensed under the GNU General Public License, version 3'
     'or (at your option) any later version; the full text is in LICENSE.'
     ''
     'The source code is not included in this package. For at least three years from'
@@ -260,51 +304,45 @@ $today = Get-Date
     'WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the'
     'GNU General Public License for more details: LICENSE, or https://www.gnu.org/licenses/.'
     ''
-    'The third-party files in bin\ (Microsoft, NVIDIA, AMD) are not covered by the GPL; their own licences are'
-    'in licenses\.'
-) | Set-Content -Path (Join-Path $dir 'SOURCE-OFFER.txt') -Encoding ASCII
+    'The third-party files in bin\ (Microsoft, NVIDIA, AMD, and VISE in bin\vise) are not covered by the GPL; their own licences are'
+    'in bin\licenses\.'
+) | Set-Content -Path (Join-Path $bin 'SOURCE-OFFER.txt') -Encoding ASCII
 
 function Get-Version([string]$file) { (Get-Item (Join-Path $bin $file)).VersionInfo.FileVersion }
 @(
-    "larp-dilih tester package $name"
+    "dilih-stable $version, package $name"
     "Built $($today.ToString('yyyy-MM-dd HH:mm')) from branch $Branch, commit $full ($commitDate), in a clean checkout."
     "Packaged by scripts\package-testers.ps1 of commit $scriptCommit."
-    "Replacement shaders: $(if ($Shaders -eq 'include') { "included ($shaderCount in bin\shader-replace, plus $variantCount HDR / shadow-atlas / no-vignette variants)" } else { 'not included (bin\shader-replace is empty: the translator''s output runs for those programs)' })"
+    "Replacement shaders: $(if ($Shaders -eq 'include') { "included ($shaderCount in bin\shader-replace, plus $variantCount HDR / shadow-atlas / no-vignette / lamp / leaf variants)" } else { 'not included (bin\shader-replace is empty: the translator''s output runs for those programs)' })"
+    'Programs: bin\larp.exe for every x86-64 processor; bin\larp-v3.exe the same, built with -C target-cpu=x86-64-v3 (AVX2), which the launcher starts where the processor has it (Settings > Advanced > CPU build).'
     'Ray-tracing position fetch: off, and its preview runtime is not in the package.'
+    "VISE $ViseVersion (github.com/letilav0/VISE, MIT; $viseZipName, SHA-256 $viseHave) in bin\vise, on by default (LARP_VISE), with the autosave script."
     "Runtime: Agility SDK D3D12Core $coreVersion, DLSS $(Get-Version 'dlss\nvngx_dlss.dll'), FSR upscaler $(Get-Version 'fsr\amd_fidelityfx_upscaler_dx12.dll'), Visual C++ runtime $(Get-Version 'vcruntime140.dll')."
-    'Licences: LICENSE (GPL-3.0-or-later), licenses\ (SOURCES.txt says where each comes from). Source: SOURCE-OFFER.txt.'
-) | Set-Content -Path (Join-Path $dir 'BUILD.txt') -Encoding ASCII
+    'Licences: LICENSE (GPL-3.0-or-later), bin\licenses\ (SOURCES.txt says where each comes from). Source: bin\SOURCE-OFFER.txt.'
+) | Set-Content -Path (Join-Path $bin 'BUILD.txt') -Encoding ASCII
 
-# Every file against the allowlist: no game data (the Atlas tables are inside larp.exe, never loose), no preview
-# runtime, no cache, save or log.
-$allowed = @(
-    '^(README\.txt|HOW-TO-PLAY\.txt|BUILD\.txt|SOURCE-OFFER\.txt|LICENSE|CREDITS\.md|CHANGELOG\.md|options\.ini|configure\.cmd|series-[sx]\.cmd|larp-launcher\.exe|controls\.ini)$'
-    '^bin\\(larp\.exe|launch\.ps1|configure\.ps1|msvcp140\.dll|vcruntime140(_1)?\.dll|SDL3\.dll|bindings\.ini)$'
-    '^bin\\D3D12\\(D3D12Core|d3d12SDKLayers)\.dll$'
-    '^bin\\dlss\\nvngx_dlss[dg]?\.dll$'
-    '^bin\\streamline\\(sl\.(interposer|common|dlss_g|reflex|pcl)|nvngx_dlssg)\.dll$'
-    '^bin\\fsr\\amd_fidelityfx_(loader|upscaler|framegeneration)_dx12\.dll$'
-    '^bin\\fonts\\(ChakraPetch-SemiBold|InterVariable|JetBrainsMono-Bold)\.ttf$'
-    '^bin\\vise\\scripts\\autosave\.luau$'
-    '^bin\\shader-replace\\[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)$'
-    '^bin\\shader-replace\\[0-9a-f]{16}\.(compute|pixel)\.(hdr|atlas|novig)\.dxil$'
-    '^licenses\\SOURCES\.txt$'
-    '^licenses\\[^\\]+\\[^\\.]+(\.(txt|md|rtf|pdf|html?))?$'
-)
+# Every file against the allowlist (scripts\package-layout.ps1): no game data (the Atlas tables are inside larp.exe,
+# never loose), no preview runtime, no cache, save or log, nothing of the layout before 1.4.
 $files = Get-ChildItem -Recurse -File $dir
 $rel = $files | ForEach-Object { $_.FullName.Substring($dir.Length + 1) }
-$bad = $rel | Where-Object { $r = $_; -not ($allowed | Where-Object { $r -cmatch $_ }) }
-if ($bad) { throw "not for a tester package: $($bad -join ', ')" }
+$bad = @(Test-PackageLayout $dir)
+if ($bad) { throw "not a tester package: $($bad -join '; ')" }
 if ($Shaders -eq 'exclude' -and ($rel -like 'bin\shader-replace\*')) { throw 'replacement shaders in an -Shaders exclude package' }
 
-$zip = "$dir.zip"
+$zip = Join-Path $work "dilih-stable-$version.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 # Entry names with '/', as zip has them (.NET Framework writes '\' unless told).
 [AppContext]::SetSwitch('Switch.System.IO.Compression.ZipFile.UseBackslash', $false)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 # CreateFromDirectory keeps the empty bin\shader-replace of an exclude package (larp stops without it).
 [IO.Compression.ZipFile]::CreateFromDirectory($dir, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+# SHA256SUMS.txt beside the zip, in sha256sum's format (lower-case hash, two spaces, the name; LF), for the
+# release page: `sha256sum -c SHA256SUMS.txt`, or PowerShell's Get-FileHash against the line. (Nipeno's PR, e74722d7.)
+$sums = Join-Path $work 'SHA256SUMS.txt'
+$zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText($sums, "$zipHash  $(Split-Path $zip -Leaf)`n", [Text.Encoding]::ASCII)
 if (-not $KeepBuild) { & git -C $here worktree remove --force $BuildDir }
 $files | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.FullName.Substring($dir.Length + 1) }
 '{0,12:N0}  in {1} files; zip {2:N0} bytes' -f ($files | Measure-Object Length -Sum).Sum, $files.Count, (Get-Item $zip).Length
 "package: $zip"
+"SHA-256: $sums ($zipHash)"

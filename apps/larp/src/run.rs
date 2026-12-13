@@ -22,6 +22,16 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();
     let cfg = larp_core::Config::load()?;
+    // Started without the launcher (no LARP_DATA_DIR): the user folder's saves and settings.ini made from the install's
+    // data\ where they are missing, as the launcher does (larp_core::seed). The harness and the launcher name their own.
+    if std::env::var_os("LARP_DATA_DIR").filter(|v| !v.is_empty()).is_none()
+        && let Some(root) = std::env::current_exe().ok().as_deref().and_then(larp_core::seed::install_root)
+    {
+        for line in larp_core::seed::seed_data(&root.join("data"), &cfg.data_dir) {
+            println!("data           {line}");
+            tracing::info!("data: {line}");
+        }
+    }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = larp_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
@@ -30,9 +40,13 @@ pub fn run(
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
+    crate::cpu_level::say_run();
 
     let images = cfg.cache_subdir("images")?;
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    // The mark a removal without device-removed data leaves for the next start, taken by this run
+    // alone (not by the launcher's precompile before it): `<LARP_CACHE_DIR>\pipelines`.
+    larp_hle::modules::d3d12x::dred_mark_folder(cfg.cache_dir.join("pipelines"));
     // Old shader sets and pipeline folders, a few minutes in, on a background thread.
     if execute {
         larp_hle::modules::d3d12x::start_cache_prune(cfg.cache_dir.clone());
@@ -149,67 +163,65 @@ pub fn run(
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
     // Memory below its rated speed (XMP/EXPO off): a line (`advisor`, larp-frontier).
     crate::advisor::check();
-    // Button prompts (after gamingwithhomie/larp dfb445b01): PlayStation symbols (Cross / Circle /
-    // Square / Triangle / L1-R2 / Touchpad) or PC keyboard key caps.
-    //   LARP_PROMPTS=auto (default; `last` and `follow` too): they follow the device used last,
-    //     key caps after the keyboard or mouse, the pad's pictures after a pad (PlayStation
-    //     symbols for a DualSense/DS4, else Xbox's), for each menu or HUD part loaded after the
-    //     switch (larp-frontier's `last`; the default since 1.3 RC4). With pads only
-    //     (`LARP_CONTROLS=pad`): PlayStation symbols if a DualSense/DS4 is connected, else Xbox's.
+    // Button prompts (larp-frontier's): PlayStation symbols (Cross / Circle / Square / Triangle /
+    // L1-R2 / Touchpad) or PC keyboard key caps.
+    //   LARP_PROMPTS=auto (default): with mouse and keyboard on (bindings.ini), the icons follow the
+    //     input used last, key caps of the keys bindings.ini binds after the keyboard or mouse, the
+    //     pad's after a pad (PlayStation symbols for a DualSense/DS4, else Xbox's), for each menu or
+    //     HUD part loaded after the switch. With it off: PlayStation symbols if a DualSense/DS4 is
+    //     connected, else Xbox's.
     //   LARP_PROMPTS=playstation|ps|dualsense: PlayStation symbols
     //   LARP_PROMPTS=keys|keycaps|keyboard|kb: keyboard key caps
     //   LARP_PROMPTS=xbox: the stock Xbox prompts
     // Unset: settings.ini's button_prompts (the F10 menu's Controller page).
-    // LARP_PROMPTS_LIVE (on by default since 1.3.1; larpcity/larp #3135, callmejaf): with `auto`,
-    //   prompts already on screen and the HUD's switch too, the moment the device changes (a hook on
-    //   the UI runtime's class lookup). =0: not placed, 1.3's prompts.
     {
         use larp_game::prompts::Style;
         let prompts_env = std::env::var("LARP_PROMPTS").ok().or_else(|| larp_hle::settings::chosen("button_prompts").map(str::to_owned));
         let asked = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
-        let keys = larp_hle::modules::gameinput::prompt_keys();
-        let keyboard = keys.is_some() || std::env::var_os("LARP_MNK_BINDINGS").is_some();
-        match prompt_choice(asked.as_deref(), keyboard, larp_hle::modules::gameinput::playstation_pad_present) {
-            Prompts::Follow => {
-                if let Some(b) = build {
-                    let pad = larp_hle::modules::gameinput::playstation_pad_present().then_some(Style::PlayStation);
-                    // The pad's pictures first when a pad is there at the start, else the keys', until either is used.
-                    larp_core::pad::note_input(!larp_hle::modules::gameinput::pad_connected());
-                    if let Some(keys) = keys {
-                        larp_game::prompts::use_bound_keys(keys);
-                    }
-                    let label = if pad.is_some() { "key caps or PlayStation symbols" } else { "key caps or the pad's pictures" };
-                    let live = prompts_live();
+        let bound = larp_hle::modules::gameinput::bound_prompt_keys();
+        let choice = prompt_choice(asked.as_deref(), bound.is_some(), larp_hle::modules::gameinput::playstation_pad_present);
+        // Key caps name the keys bindings.ini binds (F for Interact), not the stand-in pad's.
+        if matches!(choice, Prompts::Follow | Prompts::Fixed(Some(Style::KeyCaps)))
+            && let Some(keys) = bound
+        {
+            let n = keys.iter().filter(|(_, k)| !k.is_empty()).count();
+            larp_game::prompts::use_bound_keys(keys);
+            println!("prompts        key caps from bindings.ini ({n} controls bound)");
+        }
+        if let Some(b) = build {
+            match choice {
+                Prompts::Follow => {
+                    // The keyboard first: the player started with mouse and keyboard on.
+                    larp_core::pad::note_input(true);
+                    let ps = larp_hle::modules::gameinput::playstation_pad_present();
+                    let pad = ps.then_some(Style::PlayStation);
+                    let label = if ps { "key caps or PlayStation symbols" } else { "key caps or the pad's pictures" };
                     // SAFETY: the mapped image of this build, before the title runs.
-                    match unsafe { larp_game::prompts::hook::install_auto(&image, b.key_prompts, pad, live) } {
-                        Ok(()) => println!("prompts        {label}, by the device used last: hook placed"),
+                    match unsafe { larp_game::prompts::hook::install_auto(&image, b.key_prompts, pad) } {
+                        Ok(()) => println!("prompts        {label}, by the input used last: hook placed"),
                         Err(refused) => println!("prompts        {label}: {refused}"),
                     }
                 }
-            }
-            Prompts::Fixed(Some(style)) => {
-                if let Some(b) = build {
+                Prompts::Fixed(Some(style)) => {
                     let label = match style {
                         Style::PlayStation => "PlayStation symbols",
                         Style::KeyCaps => "Keyboard key caps",
                     };
-                    // Key caps name the keys controls.ini binds (else the stand-in pad's).
-                    if style == Style::KeyCaps
-                        && let Some(keys) = keys
-                    {
-                        larp_game::prompts::use_bound_keys(keys);
-                    }
                     // SAFETY: the mapped image of this build, before the title runs.
                     match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
                         Ok(()) => println!("prompts        {label}: hook placed"),
                         Err(refused) => println!("prompts        {label}: {refused}"),
                     }
                 }
+                Prompts::Fixed(None) => {}
             }
-            Prompts::Fixed(None) => {}
         }
         larp_hle::modules::gameinput::install_dualsense_triggers();
     }
+    // Reserve a virtual-only cushion below 4 GiB before the host D3D12 device
+    // (e.g. AMD `amdxc64.dll`) is created, so the title's 32-bit descriptor
+    // heap reservation always fits.
+    larp_hle::modules::xmem::reserve_low4g_cushion();
     // Which processors title threads run on, before anything starts one.
     larp_hle::modules::placement::start();
     // Any output but the title's own five modes (21:9, 32:9, 16:10, 5K, a monitor's
@@ -246,6 +258,7 @@ pub fn run(
     crate::subrender::recording_threads(&hash, image.base());
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
+    crate::fencewait::install(&hash, image.base());
     crate::tintfix::install(&hash, image.base());
     crate::hooks::audio_mix_unlock(&hash, image.base());
     crate::hooks::spatial_audio_init(&hash, image.base());
@@ -255,14 +268,23 @@ pub fn run(
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
+    // Mouse and keyboard (`LARP_MNK_BINDINGS`, Gimzzy larp 2.0.0's, as larp-frontier has it): the 1:1
+    // look, the menus' and map's cursor, before the title runs.
     larp_hle::mouselook::install_for(&hash, image.base());
-    // Which camera director is in charge, read once a poll (`LARP_CAMERA_DIRECTOR`; build 1.0.2.1 only).
-    larp_hle::camdirector::install(&hash, image.base(), image.info().size_of_image as usize);
     // `LARP_CHUNKS` (on unless `0`): pipelines made ahead by where the player stands.
     let at = larp_game::hooks::hooks(&hash).and_then(|h| h.player_position);
     larp_hle::modules::d3d12x::chunks_install(image.base(), &hash, at.map(|a| (a.ped, a.position_at, a.vehicle, a.camera)));
-    // Native keyboard and mouse (native-truekeys), only with LARP_NATIVE_INPUT=1.
-    larp_hle::native_input::install(&hash, image.base());
+    // Native keyboard and mouse (`LARP_NATIVE_INPUT=1`, the launcher's Mouse and keyboard; from
+    // native-truekeys, as larp-frontier has it): the game's own controls read the keys and mouse
+    // buttons of bindings.ini, its menus take the pointer, the world map the mouse. Known build only.
+    if larp_hle::native::enabled() {
+        larp_hle::native_input::install(&hash, image.base());
+        // SAFETY: the mapped title image, before any title thread runs.
+        unsafe { larp_hle::mapmouse::install(image.base()) };
+    }
+    // The seat and the vehicle camera's auto-centre against the mouse (larp-frontier's `vehicle`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { larp_hle::vehicle::install(&hash, image.base()) };
     // `LARP_JOIN_WAKE` (off): the main thread's task-graph joins wake the job workers for queued work.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::joinwake::install(&hash, image.base()) };
@@ -288,6 +310,8 @@ pub fn run(
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
+    // Crowd and traffic density (vodka's; only when a density under 100% is asked).
+    crate::hooks::population(&hash, image.base());
     // The pause menu's Exit Game (`exit_game`, on by default since 1.3 RC4.1; build 1.0.2.1 only).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::exitgame::install(&hash, image.base()) };
@@ -615,18 +639,6 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
     }
 }
 
-/// `LARP_PROMPTS_LIVE`: prompts on screen and the HUD's follow the device used last too
-/// (`larp_game::prompts::hook::install_auto`). On by default (owner, 1.3.1: 1.3 showed key caps
-/// while playing on a pad); `=0` places no class lookup hook, 1.3's prompts.
-fn prompts_live() -> bool {
-    prompts_live_from(std::env::var_os("LARP_PROMPTS_LIVE").as_deref())
-}
-
-/// [`prompts_live`] from the variable's value (`None`: unset).
-fn prompts_live_from(value: Option<&std::ffi::OsStr>) -> bool {
-    larp_core::switch::value_on_by_default("LARP_PROMPTS_LIVE", value)
-}
-
 /// The prompts' pictures `button_prompts` / `LARP_PROMPTS` (lower case) asks for.
 #[derive(Debug, PartialEq, Eq)]
 enum Prompts {
@@ -637,8 +649,8 @@ enum Prompts {
 }
 
 /// [`Prompts`] for `asked` (lower case): `xbox`, `playstation` and `keys` fix them; auto (unset,
-/// `auto`, `last`, `follow`, anything else) follows the device used last while the keyboard and
-/// mouse drive the game (`keyboard`), and with pads only asks whether a PlayStation pad is connected.
+/// `auto`, anything else) follows the input used last while mouse and keyboard is on (`keyboard`:
+/// bindings.ini), and with it off asks whether a PlayStation pad is connected (larp-frontier's).
 fn prompt_choice(asked: Option<&str>, keyboard: bool, playstation: impl FnOnce() -> bool) -> Prompts {
     use larp_game::prompts::Style;
     match asked {
@@ -656,23 +668,8 @@ mod prompt_tests {
     use larp_game::prompts::Style;
 
     #[test]
-    fn live_prompts_are_on_unless_turned_off() {
-        // On by default (1.3.1): unset, the class lookup hook is placed with `auto` (LARP_PROMPTS_LIVE).
-        use std::ffi::OsStr;
-        assert!(super::prompts_live_from(None));
-        assert!(super::prompts_live_from(Some(OsStr::new("1"))));
-        // =0 (or off): live is false, so install_auto places no class lookup hook (hook.rs class_lookup_wanted).
-        for off in ["0", "off", "false", "no"] {
-            assert!(!super::prompts_live_from(Some(OsStr::new(off))), "{off}");
-        }
-        if std::env::var_os("LARP_PROMPTS_LIVE").is_none() {
-            assert!(super::prompts_live());
-        }
-    }
-
-    #[test]
     fn auto_follows_the_device_used_last() {
-        for asked in [None, Some("auto"), Some("last"), Some("follow"), Some("default")] {
+        for asked in [None, Some("auto"), Some("default")] {
             assert_eq!(prompt_choice(asked, true, || true), Prompts::Follow, "{asked:?}");
             assert_eq!(prompt_choice(asked, true, || false), Prompts::Follow, "{asked:?}");
         }

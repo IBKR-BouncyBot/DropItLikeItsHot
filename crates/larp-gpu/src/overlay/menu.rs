@@ -8,8 +8,9 @@
 //! covers the same part of a 1080p, 1440p or 4K picture and its text is
 //! rasterised at the size it is shown at.
 
-use super::draw::{ASH, BONE, DIVIDER, EMBER, GRAPHITE, PINK, Picture, SOFT, mark};
+use super::draw::{Picture, mark};
 use super::text::{self, Face};
+use super::theme::Palette;
 
 /// The rows a page shows at once; it scrolls past them.
 pub const VISIBLE_ROWS: usize = 6;
@@ -88,8 +89,6 @@ const VALUE_W: f32 = 190.0;
 const ARROW_W: f32 = 44.0;
 const DESC_TOP: f32 = ROWS_TOP + ROW_H * VISIBLE_ROWS as f32 + 8.0;
 const ABOUT_LINES: usize = 4;
-/// The panel's graphite is this opaque (the mockup's rgba(18, 16, 20, .92)).
-const OPACITY: f32 = 0.92;
 
 /// Where the menu's panel goes on an output, in its pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,14 +124,15 @@ pub(crate) fn tab_box(i: usize, n: usize) -> [f32; 4] {
     [0.0, top, RAIL, top + h]
 }
 
-/// The panel for `menu` on an output `width` x `height`; `None` without fonts.
-pub(crate) fn raster(menu: &Menu, width: u32, height: u32) -> Option<Picture> {
+/// The panel for `menu` on an output `width` x `height` in `pal`'s colours (Dark's ground is the mockup's
+/// rgba(18, 16, 20, .92)); `None` without fonts.
+pub(crate) fn raster(menu: &Menu, width: u32, height: u32, pal: &Palette) -> Option<Picture> {
     if !text::ready() {
         return None;
     }
     let g = geometry(width, height);
     let s = g.scale;
-    let mut p = Picture::filled(g.width, g.height, GRAPHITE, OPACITY);
+    let mut p = Picture::filled(g.width, g.height, pal.ground, pal.opacity);
     let px = |v: f32| v * s;
     let line = s.round().max(1.0);
     // Text set in the middle of a box's height, from its capital's height.
@@ -141,35 +141,35 @@ pub(crate) fn raster(menu: &Menu, width: u32, height: u32) -> Option<Picture> {
     // Header: the mark, "dilih", SETTINGS · version, and F10 to close.
     let (outer, hollow) = mark();
     let at = |pts: &[(f32, f32)]| pts.iter().map(|&(x, y)| (px(28.0 + x), px(20.0 + y))).collect::<Vec<_>>();
-    p.polygon(&at(&outer), EMBER, 1.0);
-    p.polygon(&at(&hollow), GRAPHITE, 1.0);
+    p.polygon(&at(&outer), pal.accent, 1.0);
+    p.polygon(&at(&hollow), pal.ground, 1.0);
     let base = mid(Face::Title, 26.0, 0.0, HEADER);
-    let end = p.text(Face::Title, px(26.0), px(68.0), base, "dilih", BONE, 0.02);
+    let end = p.text(Face::Title, px(26.0), px(68.0), base, "dilih", pal.text, 0.02);
     let small = mid(Face::Title, 13.0, 0.0, HEADER);
-    p.text(Face::Title, px(13.0), end + px(14.0), small, &format!("SETTINGS \u{b7} {}", menu.version).to_uppercase(), ASH, 0.14);
+    p.text(Face::Title, px(13.0), end + px(14.0), small, &format!("SETTINGS \u{b7} {}", menu.version).to_uppercase(), pal.dim, 0.14);
     let close = "F10 to close";
     let cw = text::width(Face::Body, px(13.0), close, 0.0);
-    p.text(Face::Body, px(13.0), px(W - 28.0) - cw, mid(Face::Body, 13.0, 0.0, HEADER), close, ASH, 0.0);
-    p.fill(0.0, px(HEADER), g.width as f32, px(HEADER) + line, DIVIDER, 1.0);
+    p.text(Face::Body, px(13.0), px(W - 28.0) - cw, mid(Face::Body, 13.0, 0.0, HEADER), close, pal.dim, 0.0);
+    p.fill(0.0, px(HEADER), g.width as f32, px(HEADER) + line, pal.divider, 1.0);
 
     // The rail of pages.
-    p.fill(px(RAIL), px(HEADER), px(RAIL) + line, px(PROMPTS_TOP), DIVIDER, 1.0);
+    p.fill(px(RAIL), px(HEADER), px(RAIL) + line, px(PROMPTS_TOP), pal.divider, 1.0);
     for (i, name) in menu.pages.iter().enumerate() {
         let [l, t, r, b] = tab_box(i, menu.pages.len());
         let on = i == menu.page;
         if on {
-            p.fill(px(l), px(t), px(r), px(b), EMBER, 0.12);
-            p.fill(px(l), px(t), px(l + 3.0), px(b), EMBER, 1.0);
+            p.fill(px(l), px(t), px(r), px(b), pal.accent, 0.12);
+            p.fill(px(l), px(t), px(l + 3.0), px(b), pal.accent, 1.0);
         }
         let label = text::fit(Face::Title, px(15.0), &name.to_uppercase(), 0.06, px(RAIL - 30.0));
-        p.text(Face::Title, px(15.0), px(l + 25.0), mid(Face::Title, 15.0, t, b), &label, if on { BONE } else { ASH }, 0.06);
+        p.text(Face::Title, px(15.0), px(l + 25.0), mid(Face::Title, 15.0, t, b), &label, if on { pal.text } else { pal.dim }, 0.06);
     }
 
     // The page's title and hint.
     let title_base = px(118.0);
-    let end = p.text(Face::Title, px(28.0), px(RAIL + 28.0), title_base, &menu.title, BONE, 0.02);
+    let end = p.text(Face::Title, px(28.0), px(RAIL + 28.0), title_base, &menu.title, pal.text, 0.02);
     let hint = text::fit(Face::Body, px(13.0), &menu.hint, 0.0, px(W - 28.0) - end - px(12.0));
-    p.text(Face::Body, px(13.0), end + px(12.0), title_base, &hint, ASH, 0.0);
+    p.text(Face::Body, px(13.0), end + px(12.0), title_base, &hint, pal.dim, 0.0);
 
     // The rows shown.
     for slot in 0..VISIBLE_ROWS {
@@ -179,27 +179,27 @@ pub(crate) fn raster(menu: &Menu, width: u32, height: u32) -> Option<Picture> {
             if i == menu.rows.len() && !menu.footnote.is_empty() {
                 let [l, t, r, b] = row_box(slot);
                 let note = text::fit(Face::Body, px(13.0), &menu.footnote, 0.0, px(r - l - 30.0));
-                p.text(Face::Body, px(13.0), px(l + 15.0), mid(Face::Body, 13.0, t, b), &note, ASH, 0.0);
+                p.text(Face::Body, px(13.0), px(l + 15.0), mid(Face::Body, 13.0, t, b), &note, pal.dim, 0.0);
             }
             break;
         };
         let [l, t, r, b] = row_box(slot);
         let on = i == menu.selected;
         if on {
-            p.fill(px(l), px(t), px(r), px(b), EMBER, 0.10);
-            p.fill(px(l), px(t), px(l + 3.0), px(b), EMBER, 1.0);
+            p.fill(px(l), px(t), px(r), px(b), pal.accent, 0.10);
+            p.fill(px(l), px(t), px(l + 3.0), px(b), pal.accent, 1.0);
         }
         let value_right = r - 12.0 - ARROW_W;
         let value_left = value_right - VALUE_W;
         // The label, then its tags, as far as the value's arrow.
         let room = px(value_left - ARROW_W - 8.0);
         let label = text::fit(Face::Body, px(16.0), &row.label, 0.0, room - px(l + 15.0));
-        let mut x = p.text(Face::Body, px(16.0), px(l + 15.0), mid(Face::Body, 16.0, t, b), &label, if row.idle.is_some() { ASH } else { BONE }, 0.0);
+        let mut x = p.text(Face::Body, px(16.0), px(l + 15.0), mid(Face::Body, 16.0, t, b), &label, if row.idle.is_some() { pal.dim } else { pal.text }, 0.0);
         for tag in &row.tags {
             let (word, colour) = match tag {
-                Tag::Restart => ("RESTART", PINK),
-                Tag::Untested => ("UNTESTED", ASH),
-                Tag::Env => ("ENV", ASH),
+                Tag::Restart => ("RESTART", pal.warn),
+                Tag::Untested => ("UNTESTED", pal.dim),
+                Tag::Env => ("ENV", pal.dim),
             };
             let tw = text::width(Face::Title, px(11.0), word, 0.06);
             let (bx0, bx1) = (x + px(10.0), x + px(10.0) + tw + px(12.0));
@@ -219,21 +219,21 @@ pub(crate) fn raster(menu: &Menu, width: u32, height: u32) -> Option<Picture> {
             && room - x > px(40.0)
         {
             let why = text::fit(Face::Body, px(13.0), why, 0.0, room - x - px(10.0));
-            p.text(Face::Body, px(13.0), x + px(10.0), mid(Face::Body, 13.0, t, b), &why, ASH, 0.0);
+            p.text(Face::Body, px(13.0), x + px(10.0), mid(Face::Body, 13.0, t, b), &why, pal.dim, 0.0);
         }
         // ◀ value ▶
         let editing = on && menu.editing;
-        let colour = if !row.arrows { ASH } else if editing { EMBER } else { BONE };
+        let colour = if !row.arrows { pal.dim } else if editing { pal.accent } else { pal.text };
         let value = text::fit(Face::Title, px(16.0), &row.value, 0.0, px(VALUE_W - 8.0));
         let vw = text::width(Face::Title, px(16.0), &value, 0.0);
         p.text(Face::Title, px(16.0), px((value_left + value_right) / 2.0) - vw / 2.0, mid(Face::Title, 16.0, t, b), &value, colour, 0.0);
         if row.arrows {
             let cy = (t + b) / 2.0;
             let arrow = |cx: f32, dir: f32| vec![(px(cx - 5.0 * dir), px(cy - 7.0)), (px(cx + 6.0 * dir), px(cy)), (px(cx - 5.0 * dir), px(cy + 7.0))];
-            p.polygon(&arrow(value_left - ARROW_W / 2.0, -1.0), EMBER, 1.0);
-            p.polygon(&arrow(value_right + ARROW_W / 2.0, 1.0), EMBER, 1.0);
+            p.polygon(&arrow(value_left - ARROW_W / 2.0, -1.0), pal.accent, 1.0);
+            p.polygon(&arrow(value_right + ARROW_W / 2.0, 1.0), pal.accent, 1.0);
             if editing {
-                p.fill(px(value_left + 20.0), px(b - 9.0), px(value_right - 20.0), px(b - 9.0) + line * 2.0, EMBER, 1.0);
+                p.fill(px(value_left + 20.0), px(b - 9.0), px(value_right - 20.0), px(b - 9.0) + line * 2.0, pal.accent, 1.0);
             }
         }
     }
@@ -243,29 +243,29 @@ pub(crate) fn raster(menu: &Menu, width: u32, height: u32) -> Option<Picture> {
         vec![(px(cx - 5.0), px(cy - 3.0 * d)), (px(cx + 5.0), px(cy - 3.0 * d)), (px(cx), px(cy + 4.0 * d))]
     };
     if menu.top > 0 {
-        p.polygon(&tri(W - 8.0, ROWS_TOP + 8.0, true), EMBER, 1.0);
+        p.polygon(&tri(W - 8.0, ROWS_TOP + 8.0, true), pal.accent, 1.0);
     }
     if menu.top + VISIBLE_ROWS < menu.rows.len() + usize::from(!menu.footnote.is_empty()) {
-        p.polygon(&tri(W - 8.0, DESC_TOP - 16.0, false), EMBER, 1.0);
+        p.polygon(&tri(W - 8.0, DESC_TOP - 16.0, false), pal.accent, 1.0);
     }
 
     // The description of the selected row.
     let (dl, dr) = (RAIL + 28.0, W - 28.0);
-    p.fill(px(dl), px(DESC_TOP), px(dr), px(DESC_TOP) + line, DIVIDER, 1.0);
+    p.fill(px(dl), px(DESC_TOP), px(dr), px(DESC_TOP) + line, pal.divider, 1.0);
     let mut base = px(DESC_TOP + 30.0);
     let head = text::fit(Face::Title, px(13.0), &menu.about_title.to_uppercase(), 0.12, px(dr - dl));
-    p.text(Face::Title, px(13.0), px(dl), base, &head, EMBER, 0.12);
+    p.text(Face::Title, px(13.0), px(dl), base, &head, pal.accent, 0.12);
     for l in text::wrap(Face::Body, px(14.0), &menu.about, px(dr - dl), ABOUT_LINES) {
         base += px(21.0);
-        p.text(Face::Body, px(14.0), px(dl), base, &l, SOFT, 0.0);
+        p.text(Face::Body, px(14.0), px(dl), base, &l, pal.soft, 0.0);
     }
     if !menu.status.is_empty() {
         let status = text::fit(Face::Body, px(13.0), &menu.status, 0.0, px(dr - dl));
-        p.text(Face::Body, px(13.0), px(dl), px(PROMPTS_TOP - 14.0), &status, if menu.warn { PINK } else { ASH }, 0.0);
+        p.text(Face::Body, px(13.0), px(dl), px(PROMPTS_TOP - 14.0), &status, if menu.warn { pal.warn } else { pal.dim }, 0.0);
     }
 
     // The prompts.
-    p.fill(0.0, px(PROMPTS_TOP), g.width as f32, px(PROMPTS_TOP) + line, DIVIDER, 1.0);
+    p.fill(0.0, px(PROMPTS_TOP), g.width as f32, px(PROMPTS_TOP) + line, pal.divider, 1.0);
     let cy = (PROMPTS_TOP + H) / 2.0;
     let ps = menu.pad == Pad::PlayStation;
     let prompts: Vec<(Key, &str)> = if menu.editing {
@@ -286,19 +286,19 @@ pub(crate) fn raster(menu: &Menu, width: u32, height: u32) -> Option<Picture> {
             _ => 26.0,
         };
         let (k0, k1, t, b) = (px(x), px(x + kw), px(cy - 13.0), px(cy + 13.0));
-        p.fill(k0, t, k1, t + line, EMBER, 1.0);
-        p.fill(k0, b - line, k1, b, EMBER, 1.0);
-        p.fill(k0, t, k0 + line, b, EMBER, 1.0);
-        p.fill(k1 - line, t, k1, b, EMBER, 1.0);
+        p.fill(k0, t, k1, t + line, pal.accent, 1.0);
+        p.fill(k0, b - line, k1, b, pal.accent, 1.0);
+        p.fill(k0, t, k0 + line, b, pal.accent, 1.0);
+        p.fill(k1 - line, t, k1, b, pal.accent, 1.0);
         let kc = x + kw / 2.0;
         match key {
             Key::Text(t) => {
                 let tw = text::width(Face::Title, px(12.0), t, 0.0);
-                p.text(Face::Title, px(12.0), px(kc) - tw / 2.0, mid(Face::Title, 12.0, cy - 13.0, cy + 13.0), t, EMBER, 0.0);
+                p.text(Face::Title, px(12.0), px(kc) - tw / 2.0, mid(Face::Title, 12.0, cy - 13.0, cy + 13.0), t, pal.accent, 0.0);
             }
             Key::Arrows => {
                 for (cx, d) in [(kc - 8.0, -1.0), (kc + 8.0, 1.0)] {
-                    p.polygon(&[(px(cx - 4.0 * d), px(cy - 6.0)), (px(cx + 5.0 * d), px(cy)), (px(cx - 4.0 * d), px(cy + 6.0))], EMBER, 1.0);
+                    p.polygon(&[(px(cx - 4.0 * d), px(cy - 6.0)), (px(cx + 5.0 * d), px(cy)), (px(cx - 4.0 * d), px(cy + 6.0))], pal.accent, 1.0);
                 }
             }
             Key::Cross => {
@@ -306,7 +306,7 @@ pub(crate) fn raster(menu: &Menu, width: u32, height: u32) -> Option<Picture> {
                     let (a, w) = (6.0, 1.1);
                     p.polygon(
                         &[(px(kc - a - w), px(cy - a * d + w * d)), (px(kc - a + w), px(cy - a * d - w * d)), (px(kc + a + w), px(cy + a * d - w * d)), (px(kc + a - w), px(cy + a * d + w * d))],
-                        EMBER,
+                        pal.accent,
                         1.0,
                     );
                 }
@@ -314,7 +314,7 @@ pub(crate) fn raster(menu: &Menu, width: u32, height: u32) -> Option<Picture> {
             Key::Circle => {
                 let (cx, cyy) = (px(kc), px(cy));
                 let (r0, r1) = (px(4.6), px(6.8));
-                p.shape([cx - r1, cyy - r1, cx + r1, cyy + r1], EMBER, 1.0, |x, y| {
+                p.shape([cx - r1, cyy - r1, cx + r1, cyy + r1], pal.accent, 1.0, |x, y| {
                     let d = ((x - cx).powi(2) + (y - cyy).powi(2)).sqrt();
                     d >= r0 && d <= r1
                 });
@@ -322,17 +322,17 @@ pub(crate) fn raster(menu: &Menu, width: u32, height: u32) -> Option<Picture> {
             Key::Triangle => {
                 let outer = [(px(kc), px(cy - 7.0)), (px(kc + 7.5), px(cy + 5.5)), (px(kc - 7.5), px(cy + 5.5))];
                 let inner = [(px(kc), px(cy - 3.2)), (px(kc + 4.3), px(cy + 3.6)), (px(kc - 4.3), px(cy + 3.6))];
-                p.polygon(&outer, EMBER, 1.0);
-                p.polygon(&inner, GRAPHITE, OPACITY);
+                p.polygon(&outer, pal.accent, 1.0);
+                p.polygon(&inner, pal.ground, pal.opacity);
             }
         }
-        let end = p.text(Face::Body, px(13.0), px(x + kw + 8.0), mid(Face::Body, 13.0, cy - 13.0, cy + 13.0), does, SOFT, 0.0);
+        let end = p.text(Face::Body, px(13.0), px(x + kw + 8.0), mid(Face::Body, 13.0, cy - 13.0, cy + 13.0), does, pal.soft, 0.0);
         x = end / s + 22.0;
     }
     let keys = "Keys: arrows \u{b7} Enter \u{b7} Esc \u{b7} PgUp/PgDn \u{b7} Del";
     let kw = text::width(Face::Body, px(12.0), keys, 0.0);
     if px(W - 28.0) - kw > px(x) {
-        p.text(Face::Body, px(12.0), px(W - 28.0) - kw, mid(Face::Body, 12.0, cy - 13.0, cy + 13.0), keys, ASH, 0.0);
+        p.text(Face::Body, px(12.0), px(W - 28.0) - kw, mid(Face::Body, 12.0, cy - 13.0, cy + 13.0), keys, pal.dim, 0.0);
     }
 
     p.cut_corners(g.cut);
@@ -418,7 +418,7 @@ mod tests {
             pad: Pad::PlayStation,
         };
         for (w, h) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
-            let p = raster(&menu, w, h).expect("fonts are there");
+            let p = raster(&menu, w, h, &Palette::DARK).expect("fonts are there");
             let g = geometry(w, h);
             assert_eq!((p.width, p.height), (g.width, g.height));
             // The cut corners are see-through, the middle is the 92% graphite or more.
@@ -430,12 +430,29 @@ mod tests {
         }
         // A short page: its footnote lands in the slot after its last row.
         let short = Menu { rows: menu.rows[..3].to_vec(), selected: 0, top: 0, ..menu };
-        assert!(raster(&short, 2560, 1440).is_some());
+        assert!(raster(&short, 2560, 1440, &Palette::DARK).is_some());
+
+        // The themes (1.4): Dark + orange draws the look before them pixel for pixel; Light's ground is its grey
+        // at its own opacity and none of the ember is left with another accent.
+        use super::super::theme::{Accent, Theme};
+        let before = raster(&short, 1920, 1080, &Palette::DARK).unwrap();
+        assert_eq!(raster(&short, 1920, 1080, &Palette::of(Theme::Dark, Accent::Orange)).unwrap(), before);
+        let light = Palette::of(Theme::Light, Accent::Green);
+        let p = raster(&short, 1920, 1080, &light).unwrap();
+        let alpha = (light.opacity * 255.0).round() as u8;
+        let ground = light.ground.map(|v| (f32::from(v) * light.opacity).round() as u8);
+        assert!(p.pixels.iter().filter(|c| **c == [ground[0], ground[1], ground[2], alpha]).count() > p.pixels.len() / 2, "mostly Light's ground");
+        assert!(!p.pixels.iter().any(|c| c[..3] == super::super::draw::EMBER), "no ember with the green accent");
+        assert!(p.pixels.iter().any(|c| c[..3] == light.accent));
+        for theme in super::super::theme::THEMES {
+            assert!(raster(&short, 2560, 1440, &Palette::of(theme, Accent::Pink)).is_some(), "{}", theme.name());
+        }
     }
 }
 
 /// Dev aid: `LARP_OVERLAY_PREVIEW=<folder> cargo test -p larp-gpu --lib -- --ignored preview` writes the menu at
-/// 1080p, 1440p and 4K over a grey frame as BMP files there (with the package's fonts: `LARP_FONTS_DIR`).
+/// 1080p, 1440p and 4K over a grey frame as BMP files there (with the package's fonts: `LARP_FONTS_DIR`), and at 1440p in
+/// each theme over a dark and a bright frame.
 #[cfg(test)]
 mod preview {
     use super::*;
@@ -499,11 +516,20 @@ mod preview {
             pad: Pad::Xbox,
         };
         for (w, h) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
-            let p = raster(&menu, w, h).expect("fonts");
+            let p = raster(&menu, w, h, &Palette::DARK).expect("fonts");
             bmp(&dir.join(format!("menu-{h}.bmp")), &p, [0x2A, 0x30, 0x38]);
         }
+        // Each theme (1.4) over a dark and a bright frame, with its default accent and with blue.
+        for theme in super::super::theme::THEMES {
+            for accent in [super::super::theme::Accent::Orange, super::super::theme::Accent::Blue] {
+                let p = raster(&menu, 2560, 1440, &Palette::of(theme, accent)).unwrap();
+                for (scene, ground) in [("dark", [0x2A, 0x30, 0x38]), ("bright", [0xE8, 0xE4, 0xD8])] {
+                    bmp(&dir.join(format!("menu-{}-{}-{scene}-1440.bmp", theme.name(), accent.name())), &p, ground);
+                }
+            }
+        }
         let ps = Menu { pad: Pad::PlayStation, editing: false, page: 6, selected: 0, ..menu };
-        bmp(&dir.join("menu-ps-1440.bmp"), &raster(&ps, 2560, 1440).unwrap(), [0x2A, 0x30, 0x38]);
+        bmp(&dir.join("menu-ps-1440.bmp"), &raster(&ps, 2560, 1440, &Palette::DARK).unwrap(), [0x2A, 0x30, 0x38]);
         // The performance panel, full, see-through, at 1440p's standard scale.
         use super::super::{Band, Look, Panel, Row, Span, Tone, raster as small};
         let s = |column: u16, text: &str, tone: Tone| Span { column, text: text.into(), tone };

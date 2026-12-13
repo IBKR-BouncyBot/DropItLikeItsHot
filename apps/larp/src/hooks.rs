@@ -1327,7 +1327,9 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     if global_table_written(index) || GLOBAL_TABLE_INSIDE.get() {
         return original(context, block);
     }
-    if global_table_striped() {
+    // (With lists written down, `LARP_DEFER_LISTS`, the one lock: a rewrite takes the locks of
+    // the tables it writes against the draws being translated, one rewrite at a time.)
+    if global_table_striped() && !larp_hle::thin_lists() {
         return global_table_bound_striped(original, context, block);
     }
     let held = match GLOBAL_TABLE_LOCK.try_lock() {
@@ -1346,9 +1348,14 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
         }
     };
     GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
+    // Lists written down (`LARP_DEFER_LISTS`): the tables the rewrite writes
+    // are kept from the draws being translated until it ends. Under the lock
+    // above: one rewrite at a time takes the tables' locks. None otherwise.
+    let drained = larp_hle::thin_drain();
     GLOBAL_TABLE_INSIDE.set(true);
     let result = original(context, block);
     GLOBAL_TABLE_INSIDE.set(false);
+    drop(drained);
     drop(held);
     result
 }
@@ -2396,6 +2403,94 @@ pub fn lod_scale(blake3_hex: &str, base: usize) {
     }
 }
 
+/// The population getters as they were (`larp_game::hooks::Population`).
+static PED_DESIRED_SCALE: AtomicUsize = AtomicUsize::new(0);
+static PED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static PED_SCENARIO_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static VEHICLE_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static VEHICLE_PARKED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+
+/// In place of a population getter (vodka's, skuza-oss 225e47f): the getter as it was, then its
+/// `f32` in `xmm0` times the scale (`larp_hle::population`; 1.0, the title's own, unless asked).
+/// The flags are kept; the getter gets its shadow space and the stack on 16 bytes, and every
+/// register it was given.
+macro_rules! density_hook {
+    ($name:ident, $original:ident, $scale:path) => {
+        #[unsafe(naked)]
+        extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "pushfq",
+                "sub rsp, 0x20",
+                "call qword ptr [rip + {original}]",
+                "vmulss xmm0, xmm0, dword ptr [rip + {scale}]",
+                "add rsp, 0x20",
+                "popfq",
+                "ret",
+                original = sym $original,
+                scale = sym $scale,
+            )
+        }
+    };
+}
+
+density_hook!(ped_desired_scale_hook, PED_DESIRED_SCALE, larp_hle::population::CROWD);
+density_hook!(ped_density_hook, PED_DENSITY, larp_hle::population::CROWD);
+density_hook!(ped_scenario_density_hook, PED_SCENARIO_DENSITY, larp_hle::population::CROWD);
+density_hook!(vehicle_density_hook, VEHICLE_DENSITY, larp_hle::population::TRAFFIC);
+density_hook!(vehicle_parked_density_hook, VEHICLE_PARKED_DENSITY, larp_hle::population::TRAFFIC);
+
+/// Detours the title's population density getters in the image at `base`, if it is a build we
+/// have them for, so the crowd and traffic density options (`crowd_density`, `traffic_density`;
+/// `LARP_CROWD_DENSITY`, `LARP_TRAFFIC_DENSITY`) scale its people and vehicles. Only when a
+/// density under 100% is asked at the start: at 100% nothing is placed, the title's own as
+/// before. Each getter's first bytes are compared before its detour; a group (people, vehicles)
+/// whose getters are not all placed stays at the title's own. vodka (skuza-oss), 225e47f; issue
+/// #340. Call before the title runs, after the settings are loaded.
+pub fn population(blake3_hex: &str, base: usize) {
+    if !larp_hle::population::placing() {
+        tracing::debug!("population: crowd and traffic density at 100%, the game's own: no hooks placed");
+        return;
+    }
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.population.as_ref()) else {
+        tracing::warn!("population: no hooks for this build: crowd and traffic density stay the game's own");
+        larp_hle::population::hooked(false, false);
+        return;
+    };
+    let place = |name: &str, f: &larp_game::hooks::Function, hook: usize, original: &AtomicUsize| {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+        // code runs yet; `detour` compares the entry's bytes and checks they are whole
+        // instructions before it writes anything.
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+            Ok(()) => {
+                tracing::debug!("population: {name} at title+{:#x} hooked", f.rva);
+                true
+            }
+            Err(e) => {
+                tracing::warn!("population: {name} at title+{:#x} not placed: {e}", f.rva);
+                false
+            }
+        }
+    };
+    // Each group stops at its first getter not placed: a group is scaled all or not at all.
+    let crowd = place("ped desired scale", &p.ped_desired_scale, ped_desired_scale_hook as *const () as usize, &PED_DESIRED_SCALE)
+        && place("ped density", &p.ped_density, ped_density_hook as *const () as usize, &PED_DENSITY)
+        && place("ped scenario density", &p.ped_scenario_density, ped_scenario_density_hook as *const () as usize, &PED_SCENARIO_DENSITY);
+    let traffic = place("vehicle density", &p.vehicle_density, vehicle_density_hook as *const () as usize, &VEHICLE_DENSITY)
+        && place(
+            "vehicle parked density",
+            &p.vehicle_parked_density,
+            vehicle_parked_density_hook as *const () as usize,
+            &VEHICLE_PARKED_DENSITY,
+        );
+    larp_hle::population::hooked(crowd, traffic);
+    let said = |ok: bool, v: f32| if ok { format!("{:.0}%", v * 100.0) } else { "not placed, the game's own".to_owned() };
+    tracing::info!(
+        "population: crowd density {}, traffic density {} (F10 World changes them at once)",
+        said(crowd, larp_hle::population::crowd()),
+        said(traffic, larp_hle::population::traffic())
+    );
+}
+
 /// Takes out the title's limit on the camera's turn between two frames, which made the
 /// motion vectors of fast turns far too short (`larp_game::hooks::Hooks::turn_limit`;
 /// `LARP_TURN_LIMIT=1` leaves it). larpcity/larp PR #3362 (moistman7), from SAS CNF LARP
@@ -2911,13 +3006,14 @@ pre_hook!(sr_frame_update_hook, sr_frame_updating, SR_FRAME_UPDATE);
 pre_hook!(sr_destroy_hook, sr_destroying, SR_DESTROY);
 
 /// Ultra RT 2.0 ray-tracing tuning (sov87): detours `sr_init_reset`, `sr_frame_update`, and (when
-/// the Q3 guard is asked) `sr_destroy` in the image at `base` only when a part of it is asked at
-/// the start (`rt_clarity`, `gi_high_plus`, `LARP_RT_Q3_NAN_GUARD=1`, `LARP_GI_ULTRA_PROBES`);
-/// else nothing is placed. Call before the title runs, after the settings are loaded.
+/// the Q3 guard is on) `sr_destroy` in the image at `base` only when a part of it is asked at the
+/// start (`rt_clarity`, `gi_high_plus`, `LARP_RT_Q3_NAN_GUARD`, on unless `=0` since 1.4,
+/// `LARP_GI_ULTRA_PROBES`, `LARP_GI_BATCH`); else nothing is placed. Call before the title runs, after the settings
+/// are loaded.
 pub fn rt_clarity(blake3_hex: &str, base: usize) {
     larp_hle::rt_clarity::read_env();
     if !larp_hle::rt_clarity::asked() {
-        tracing::debug!("rt tuning: nothing asked (rt_clarity, gi_high_plus, LARP_RT_Q3_NAN_GUARD, LARP_GI_ULTRA_PROBES); no hooks placed");
+        tracing::info!("rt tuning: nothing asked (rt_clarity off, gi_high_plus off, LARP_RT_Q3_NAN_GUARD=0, LARP_GI_ULTRA_PROBES and LARP_GI_BATCH unset); no hooks placed");
         return;
     }
     let Some(table) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.rt_clarity.as_ref()) else {
@@ -2963,6 +3059,7 @@ pub fn rt_clarity(blake3_hex: &str, base: usize) {
                 clarity = larp_hle::rt_clarity::mode().label(),
                 q3_guard = larp_hle::rt_clarity::q3_guard_asked(),
                 q3_probes = larp_hle::rt_clarity::q3_probes().label(),
+                gi_batch = ?larp_hle::rt_clarity::gi_batch(),
                 "rt tuning: sr_init_reset at title+{:#x} hooked (Ultra RT 2.0; each value checked at the first reflection reset)",
                 f.rva
             );

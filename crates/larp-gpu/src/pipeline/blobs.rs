@@ -251,6 +251,11 @@ pub(crate) fn save_created() {
         Some(Err(e)) => tracing::warn!(error = %e, "pipeline creations: the list for the next start is not saved"),
         _ => {}
     }
+    match super::manifest::flush() {
+        Some(Ok(entries)) => tracing::debug!(entries, "pipeline warm manifest: saved for the next start"),
+        Some(Err(e)) => tracing::warn!(error = %e, "pipeline warm manifest: not saved"),
+        None => {}
+    }
 }
 
 /// The option of vkd3d-proton's `VKD3D_CONFIG` that has it keep compiled
@@ -404,6 +409,30 @@ thread_local! {
     /// This thread makes a pipeline only for its blob ([`unless_on_disk`]),
     /// and whether [`pipeline`] passed one over because it had one.
     static WARMING: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+    /// The name of the pipeline [`pipeline`] (or [`pass_over_if_on_disk`]) was last asked for on
+    /// this thread ([`take_last_name`]).
+    static LAST_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The name of the pipeline [`pipeline`] was last asked for on this thread, made, loaded or
+/// passed over, taken (so `None` until it is asked for another): what `super::manifest` keeps
+/// against a title pipeline's key.
+pub(crate) fn take_last_name() -> Option<String> {
+    LAST_NAME.with(|name| name.borrow_mut().take())
+}
+
+fn note_name(name: &str) {
+    LAST_NAME.with(|last| *last.borrow_mut() = Some(name.to_owned()));
+}
+
+/// The folder this run's blobs are kept in (`None`: kept in memory alone, or none).
+pub(crate) fn entries_dir() -> Option<&'static Path> {
+    store()?.entries.as_deref()
+}
+
+/// Whether the entry named `name` is queued for the writer or on disk (`super::manifest`).
+pub(crate) fn on_disk_now(name: &str) -> bool {
+    store().is_some_and(|store| store.on_disk(name))
 }
 
 /// `make`'s result and whether it was passed over: with `warming`, a
@@ -465,6 +494,7 @@ pub(crate) fn warm_root_skip() -> bool {
 /// [`pipeline`] would pass it over ([`unless_on_disk`]), counted and said
 /// as [`passed_over`] then; only with [`warm_root_skip`].
 pub(crate) fn pass_over_if_on_disk(name: &str) -> bool {
+    note_name(name);
     if !(warm_root_skip() && WARMING.get().0 && store().is_some_and(|store| store.on_disk(name))) {
         return false;
     }
@@ -600,6 +630,49 @@ static REFUSED: Mutex<BTreeMap<i32, u64>> = Mutex::new(BTreeMap::new());
 /// Pipelines not created because their entry was there ([`unless_on_disk`]).
 pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 
+/// `LARP_DRIVER_CACHE_AT_MENU=1` (off by default), read once.
+fn driver_cache_at_menu() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| larp_core::switch::on("LARP_DRIVER_CACHE_AT_MENU"))
+}
+
+/// `LARP_DRIVER_CACHE_AT_MENU=1`: once, at the first graphics pipeline created from its blob (at
+/// the menu, where the listed ones are made), the same pipeline is also compiled without its blob
+/// and let go, so that the driver opens its own disk cache there and not in play. NVIDIA's driver
+/// maps that file (`%LOCALAPPDATA%\NVIDIA\DXCache`) and reads through it at the first creation
+/// that needs it: on their PC one creation in play held 2.2 s (1.39 million page faults), another
+/// session five held 3.7 s together; done at the menu it took 1.9 s there and play had no such
+/// hold. Whether a compile without a blob is what makes the driver open it is not known. From
+/// nerr-kodachrome (kodachromez) patch 5, GPL-3.0-or-later.
+fn open_driver_cache<T>(name: &str, kind: &'static str, create: &impl Fn(Option<&[u8]>) -> windows::core::Result<T>) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let began = Instant::now();
+        let made = guard::create(name, kind, "make", label_now, || create(None)).is_ok();
+        tracing::info!(
+            made,
+            ms = began.elapsed().as_millis() as u64,
+            "pipeline blobs: one pipeline compiled without its blob at the start, for the driver to open its disk cache \
+             before play (LARP_DRIVER_CACHE_AT_MENU)"
+        );
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn the_driver_cache_is_opened_once_without_a_blob() {
+    use std::sync::atomic::AtomicUsize;
+    let calls = AtomicUsize::new(0);
+    let create = |blob: Option<&[u8]>| -> windows::core::Result<u32> {
+        assert!(blob.is_none(), "compiled without its blob");
+        calls.fetch_add(1, Relaxed);
+        Ok(1)
+    };
+    open_driver_cache("0123456789abcdef", "graphics", &create);
+    open_driver_cache("0123456789abcdef", "graphics", &create);
+    assert_eq!(calls.load(Relaxed), 1);
+}
+
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
 /// if there is one, else (or if the host refuses it) by `create(None)`,
 /// its blob then queued for the writer. Returned at once in every case.
@@ -618,6 +691,7 @@ fn pipeline_in<T>(
     create: impl Fn(Option<&[u8]>) -> windows::core::Result<T>,
     cached_blob: impl FnOnce(&T) -> windows::core::Result<Arc<[u8]>>,
 ) -> windows::core::Result<T> {
+    note_name(name);
     if WARMING.get().0 && kind != "compute" && store.is_some_and(|store| store.on_disk(name)) {
         WARMING.set((true, true));
         PASSED_OVER.fetch_add(1, Relaxed);
@@ -627,6 +701,9 @@ fn pipeline_in<T>(
     let began = Instant::now();
     let (found, replace) = match store.map_or(Found::Absent, |store| read(store, name)) {
         Found::Blob(blob) => {
+            if KINDS[kind] != "compute" && driver_cache_at_menu() {
+                open_driver_cache(name, KINDS[kind], &create);
+            }
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);

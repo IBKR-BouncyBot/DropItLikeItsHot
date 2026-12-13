@@ -700,6 +700,9 @@ pub(super) fn frame_thread_class() -> Class {
         Some("larp-submit-ahead") => Class::Submit,
         Some("larp-late-wait" | "larp-value-wait" | "larp-textures" | "larp-frame-pacer") => Class::Helper,
         Some(name) if name.starts_with("larp-wide-") => Class::Helper,
+        // (`LARP_DEFER_LISTS`: the title's list calls made on the layer's threads, the
+        // recording threads' work: their priority and processors.)
+        Some(name) if name.starts_with("larp-list-") => Class::Recorder,
         // (Upstream's `LARP_URGENT_THREADS=1`, not read in this port, bound the urgent
         // pipeline threads as frame threads.)
         Some(name) if name.starts_with("larp-pipelines-urgent-") => Class::Helper,

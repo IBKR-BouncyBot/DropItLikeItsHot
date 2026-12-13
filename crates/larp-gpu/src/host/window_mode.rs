@@ -94,6 +94,43 @@ pub(super) fn post_borderless(hwnd: HWND) {
     };
 }
 
+/// The mouse pointer, freed with F2 ([`alt_enter`]; larp-frontier's).
+static FREE_CURSOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// F2 has freed the mouse pointer: the title is to get nothing from the mouse.
+pub fn cursor_free() -> bool {
+    FREE_CURSOR.load(Ordering::Acquire)
+}
+
+fn show_arrow() {
+    // SAFETY: the system's own arrow, set for the pointer.
+    unsafe {
+        if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+            SetCursor(Some(arrow));
+        }
+    }
+}
+
+fn toggle_free_cursor() {
+    let free = !FREE_CURSOR.fetch_xor(true, Ordering::AcqRel);
+    // SAFETY: plain calls on the window's own thread.
+    unsafe {
+        if free {
+            let _ = windows::Win32::UI::WindowsAndMessaging::ClipCursor(None);
+            // The count of ShowCursor calls, raised until the pointer shows.
+            for _ in 0..16 {
+                if windows::Win32::UI::WindowsAndMessaging::ShowCursor(true) >= 0 {
+                    break;
+                }
+            }
+            show_arrow();
+        } else {
+            SetCursor(None);
+        }
+    }
+    tracing::info!(free, "mouse pointer: F2");
+}
+
 /// For the procedure of a window (the title's, through `larp-hle`, or
 /// ours), before anything else sees `message`: true if it is Alt+Enter in
 /// the window the picture is shown in, which then goes no further. The key
@@ -107,6 +144,19 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     let shown = hwnd as usize == super::SHOWN_IN.load(Ordering::Acquire);
     if shown {
         events::message(HWND(hwnd), message, wparam);
+        // F2 frees the mouse pointer and shows it over the picture; F2 again leaves it to the
+        // window (Gimzzy larp 2.0.0's, as larp-frontier has it).
+        const VK_F2: usize = 0x71;
+        if message == WM_KEYDOWN && wparam == VK_F2 {
+            if lparam & REPEAT == 0 {
+                toggle_free_cursor();
+            }
+            return true;
+        }
+        if message == WM_SETCURSOR && FREE_CURSOR.load(Ordering::Acquire) {
+            show_arrow();
+            return true;
+        }
     }
     let enter = match message {
         WM_SYSKEYDOWN => wparam == VK_RETURN,

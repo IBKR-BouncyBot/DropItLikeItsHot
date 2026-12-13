@@ -5,6 +5,24 @@
 use super::bitcode::{Attr, Md, Module, Ty, V};
 use super::container::{self, Binding, Psv, SigElement};
 
+thread_local! {
+    /// The opaque reflection denoiser's history cap and spatial-blur bypass for the program being translated
+    /// (`super::by_hash::rt_temporal_blend_cap`; from rickestrickster/larp v1.3.0-rr-release, GPL-3.0, as
+    /// cuddlyblanket/larp-frontier carries it).
+    static RT_TEMPORAL_CAP: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    static RT_SPATIAL_BYPASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` (a program's lowering and finish) with the reflection denoiser's adjustments asked.
+pub(super) fn with_rt_temporal_cap<R>(cap: Option<f32>, spatial_bypass: bool, f: impl FnOnce() -> R) -> R {
+    let was_cap = RT_TEMPORAL_CAP.replace(cap);
+    let was_spatial = RT_SPATIAL_BYPASS.replace(spatial_bypass);
+    let r = f();
+    RT_TEMPORAL_CAP.set(was_cap);
+    RT_SPATIAL_BYPASS.set(was_spatial);
+    r
+}
+
 #[cfg(test)]
 thread_local! {
     /// `(sampler, nonuniform)` of each view-heap handle made on this thread
@@ -233,6 +251,9 @@ pub(crate) mod flags {
     pub const TYPED_UAV_LOADS: u64 = 1 << 13;
     pub const WAVE_OPS: u64 = 1 << 19;
     pub const BARYCENTRICS: u64 = 1 << 22;
+    /// LowPrecisionPresent with UseNativeLowPrecision: 16-bit types (`half`, `i16`) in the
+    /// module (`LARP_F16_HOST_ROUND`). `SFI0`: native 16-bit operations.
+    pub const NATIVE_16: u64 = (1 << 5) | (1 << 23);
     pub const INT64: u64 = 1 << 20;
     pub const ATOMIC_TYPED64: u64 = 1 << 27;
     pub const ATOMIC_HEAP64: u64 = 1 << 32;
@@ -480,6 +501,13 @@ impl Shader {
         g
     }
 
+    /// Updates `@lds` and its GEPs if `lds_dwords` grew after `@lds` was first created.
+    pub fn sync_lds_size(&mut self) {
+        if let Some(g) = self.lds {
+            self.m.resize_global_array(g, self.lds_dwords);
+        }
+    }
+
     /// Calls `dx.op.<name>` (class and overload) with `opcode` and `args`.
     pub fn op(
         &mut self,
@@ -723,6 +751,36 @@ impl Shader {
         nonuniform: bool,
         props: (u32, u32),
     ) -> V {
+        self.heap_handle_as(block, index, sampler, nonuniform, props, super::heap_first_lane())
+    }
+
+    /// [`Self::heap_handle`], with `first_lane` for `LARP_HEAP_FIRST_LANE`
+    /// ([`super::heap_first_lane`]): in a pixel program a uniform index that
+    /// is not a constant is taken from the first lane, before the clamp
+    /// below, so AMD's Windows compiler sees a scalar index (#345; larpcity
+    /// #151, #636). Not in other stages, whose lanes keep their own indices,
+    /// nor in lane pairs, where a host lane carries two console lanes.
+    fn heap_handle_as(
+        &mut self,
+        block: usize,
+        index: V,
+        sampler: bool,
+        nonuniform: bool,
+        props: (u32, u32),
+        first_lane: bool,
+    ) -> V {
+        let index = if first_lane
+            && self.pixel
+            && !nonuniform
+            && !matches!(index, V::Const(_))
+            && !super::lower::in_lane_pairs()
+        {
+            self.flags |= flags::WAVE_OPS;
+            let i32t = self.t.i32;
+            self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])
+        } else {
+            index
+        };
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         let limit = VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)
@@ -822,6 +880,16 @@ impl Shader {
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
+        // `LARP_RR_RT_BLEND` (`super::by_hash::rt_temporal_blend_cap`): the reflection denoiser's
+        // adjustments, then folding and dead code so the history reads they leave go.
+        let mut adjusted = 0usize;
+        if RT_SPATIAL_BYPASS.get() {
+            adjusted += self.m.bypass_rt_spatial_filter();
+        }
+        if let Some(cap) = RT_TEMPORAL_CAP.get() {
+            adjusted += self.m.cap_rt_temporal_resolve(cap);
+        }
+        let passes = if adjusted > 0 { passes | super::bitcode::opt::FOLD | super::bitcode::opt::DEAD } else { passes };
         if passes != 0 {
             self.m.optimise(passes);
             let used = self.m.usage();
@@ -832,6 +900,8 @@ impl Shader {
                 (flags::RESOURCE_HEAP, used.heap_views),
                 (flags::SAMPLER_HEAP, used.heap_samplers),
                 (flags::ATOMIC_TYPED64 | flags::ATOMIC_HEAP64, used.atomic64),
+                // (`LARP_F16_HOST_ROUND`: a narrowing whose result went leaves no 16-bit value)
+                (flags::NATIVE_16, used.native16),
             ] {
                 if !used {
                     self.flags &= !flag;
@@ -1201,6 +1271,9 @@ impl Shader {
         if self.flags & flags::BARYCENTRICS != 0 {
             features |= 0x2_0000;
         }
+        if self.flags & flags::NATIVE_16 != 0 {
+            features |= 0x4_0000;
+        }
         if self.flags & flags::RESOURCE_HEAP != 0 {
             features |= 0x200_0000;
         }
@@ -1426,5 +1499,125 @@ mod salt_tests {
         assert_eq!(super::salted_ident(Some("")), "larp");
         assert_eq!(super::salted_ident(Some(" 0 ")), "larp");
         assert_eq!(super::salted_ident(Some(" run7 ")), "larp salt run7");
+    }
+}
+
+#[cfg(test)]
+mod first_lane_tests {
+    //! `LARP_HEAP_FIRST_LANE` ([`super::super::heap_first_lane`]; #345, larpcity/larp #151,
+    //! #636): which heap handles take their index from the first lane, and that the op comes
+    //! before the heap clamp.
+    use super::super::lower::with_lane_pairs;
+    use super::*;
+
+    /// A value the program computes (not a constant), as a table read gives one.
+    fn per_lane(s: &mut Shader) -> V {
+        let (b, zero, i32t) = (s.entry, s.m.i32(0), s.t.i32);
+        s.op(b, "threadId.i32", Attr::ReadNone, i32t, 93, &[zero])
+    }
+
+    /// The `dx.op` calls the heap handle of `index` made, and whether the program then says
+    /// it uses wave operations.
+    fn handle_ops(s: &mut Shader, index: V, sampler: bool, nonuniform: bool, first_lane: bool) -> (Vec<String>, bool) {
+        let b = s.entry;
+        let (_, ops) = recording(|| s.heap_handle_as(b, index, sampler, nonuniform, (11, 0), first_lane));
+        (ops, s.flags & flags::WAVE_OPS != 0)
+    }
+
+    fn reads_first_lane(ops: &[String]) -> bool {
+        ops.iter().any(|o| o == "waveReadLaneFirst.i32")
+    }
+
+    #[test]
+    fn a_uniform_pixel_index_is_read_from_the_first_lane_before_the_clamp() {
+        for sampler in [false, true] {
+            let mut ps = Shader::new(true);
+            let index = per_lane(&mut ps);
+            let (ops, wave_ops) = handle_ops(&mut ps, index, sampler, false, true);
+            assert!(wave_ops, "sampler {sampler}: {ops:?}");
+            let at = |name: &str| ops.iter().position(|o| o == name);
+            let first = at("waveReadLaneFirst.i32").unwrap_or_else(|| panic!("sampler {sampler}: {ops:?}"));
+            let handle = at("createHandleFromHeap").expect("a handle");
+            assert!(first < handle, "{ops:?}");
+            // The clamp (UMin; always made for a sampler, for a view when a heap limit is
+            // set) takes the first lane's index, so what it bounds is what the handle reads.
+            if let Some(clamp) = at("binary.i32") {
+                assert!(first < clamp && clamp < handle, "{ops:?}");
+            }
+            assert_eq!(ops.iter().filter(|o| *o == "waveReadLaneFirst.i32").count(), 1, "{ops:?}");
+        }
+    }
+
+    #[test]
+    fn other_handles_are_left_as_they_were() {
+        // (what, pixel, constant index, nonuniform, switch on, in lane pairs)
+        let cases = [
+            ("switch off", true, false, false, false, false),
+            ("non-uniform index", true, false, true, true, false),
+            ("constant index", true, true, false, true, false),
+            ("compute (not pixel)", false, false, false, true, false),
+            ("lane pairs", true, false, false, true, true),
+        ];
+        for (what, pixel, constant, nonuniform, on, pairs) in cases {
+            for sampler in [false, true] {
+                let mut s = Shader::new(pixel);
+                let index = if constant { s.m.i32(42) } else { per_lane(&mut s) };
+                let (ops, wave_ops) = if pairs {
+                    with_lane_pairs(|| handle_ops(&mut s, index, sampler, nonuniform, on))
+                } else {
+                    handle_ops(&mut s, index, sampler, nonuniform, on)
+                };
+                assert!(!reads_first_lane(&ops), "{what}, sampler {sampler}: {ops:?}");
+                assert!(!wave_ops, "{what}, sampler {sampler}: {ops:?}");
+                // The same calls as with the switch off.
+                let mut off = Shader::new(pixel);
+                let index = if constant { off.m.i32(42) } else { per_lane(&mut off) };
+                let (off_ops, _) = handle_ops(&mut off, index, sampler, nonuniform, false);
+                assert_eq!(ops, off_ops, "{what}, sampler {sampler}");
+            }
+        }
+    }
+
+    /// A whole pixel program: a raw buffer view picked from the heap at an index read from
+    /// the user data (uniform, not a constant), written once. With the switch it passes the
+    /// validator (where `dxil.dll` is) and declares wave operations, the first lane's read
+    /// surviving the clean-up; without it nothing changes.
+    #[test]
+    fn a_pixel_program_with_the_first_lane_read_validates() {
+        let build = |first_lane: bool| {
+            let mut s = Shader::new(true);
+            let b = s.entry;
+            let cb = s.user_data_handle();
+            s.user_data = 1;
+            let row = s.m.i32(0);
+            let cbuf_ret = s.t.cbuf_ret;
+            let r = s.op(b, "cbufferLoadLegacy.i32", Attr::ReadOnly, cbuf_ret, 59, &[cb, row]);
+            let index = s.m.extract(b, r, 0);
+            let (h, ops) = recording(|| s.heap_handle_as(b, index, false, false, (11 | 0x1000, 0), first_lane));
+            let (at, undef, one) = (s.m.i32(0), s.m.undef(s.t.i32), s.m.i32(1));
+            let (mask, align) = (s.m.i8(1), s.m.i32(4));
+            let void = s.t.void;
+            s.op(b, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[h, at, undef, one, undef, undef, undef, mask, align]);
+            s.m.terminate(b, super::super::bitcode::Term::Ret);
+            (s.finish(), ops)
+        };
+        let (on, on_ops) = build(true);
+        let (off, off_ops) = build(false);
+        assert!(reads_first_lane(&on_ops), "{on_ops:?}");
+        assert!(!reads_first_lane(&off_ops), "{off_ops:?}");
+        let features = |dxil: &[u8]| {
+            let c = crate::Container::parse(dxil).expect("container");
+            let sfi = c.part(crate::FourCC::SFI0).expect("SFI0");
+            u64::from_le_bytes(sfi.data.try_into().expect("8 bytes"))
+        };
+        assert_ne!(features(&on) & 0x4000, 0, "wave operations declared");
+        assert_eq!(features(&off) & 0x4000, 0, "no wave operations without the switch");
+        assert_ne!(on, off);
+        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+            for (what, dxil) in [("on", &on), ("off", &off)] {
+                let mut copy = dxil.clone();
+                v.validate(&mut copy).unwrap_or_else(|e| panic!("{what}: DXIL validation failed: {e}"));
+            }
+        }
     }
 }

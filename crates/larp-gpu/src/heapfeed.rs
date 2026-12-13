@@ -362,10 +362,10 @@ fn unlocked() -> bool {
     })
 }
 
-/// `LARP_TRIM=1` (off by default; from dsvk/bandaid, GPL-3.0-or-later): the
-/// two clock reads of every announcement's section of the feed's lock (8,500
-/// a frame on the title's threads, inside the lock) are left out; the frame
-/// line's "ms the lock was held" then reads 0.
+/// `LARP_TRIM` (on by default; `LARP_TRIM=0` turns it off; from dsvk/bandaid,
+/// GPL-3.0-or-later): the two clock reads of every announcement's section of
+/// the feed's lock (8,500 a frame on the title's threads, inside the lock)
+/// are left out; the frame line's "ms the lock was held" then reads 0.
 fn trim() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| !std::env::var("LARP_TRIM").is_ok_and(|v| v.trim() == "0"))
@@ -2023,6 +2023,7 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
             class: CopyClass::Heap,
             to: buffer.clone(),
             from: q.buffer.clone(),
+            upload: None,
             offset: q.offset,
             at: q.at,
             len: q.len,

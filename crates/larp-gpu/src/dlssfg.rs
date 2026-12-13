@@ -272,7 +272,56 @@ fn most_now(generator: Generator, offered: u32) -> u32 {
     // Past what the card reports with the RTX 40 unlock on (`crate::mfg_unlock`).
     let most = if crate::mfg_unlock::lifts(generator) { MOST_GENERATED } else { most_of(generator, offered, DLSS_MOST.load(Relaxed)) };
     let turing_or_ampere = crate::vendor::turing_or_ampere(crate::vendor::vendor(), crate::vendor::device());
+    let most = rtx_40_cap(generator, most, crate::vendor::rtx_40_card(), unlock_cap());
     small_card(rtx_20_30(generator, most, turing_or_ampere), crate::vendor::own_mb())
+}
+
+/// `LARP_FG_UNLOCK_CAP=2` (off): DLSS frame generation on an RTX 40 card held to its own 2x, the MFG
+/// Unlocker or the built-in unlock on or not (issue #351). Read once.
+fn unlock_cap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_FG_UNLOCK_CAP").is_ok_and(|v| v.trim() == "2");
+        if on {
+            tracing::info!("frame generation: DLSS held to 2x on RTX 40 cards (LARP_FG_UNLOCK_CAP=2)");
+        }
+        on
+    })
+}
+
+/// `most` held to one generated frame (2x) for DLSS frame generation (the layer's or Skodar's) on an
+/// RTX 40 card (`rtx_40`) with `LARP_FG_UNLOCK_CAP=2` (`cap`); else as it is.
+fn rtx_40_cap(generator: Generator, most: u32, rtx_40: bool, cap: bool) -> u32 {
+    if cap && past_card(generator, most, rtx_40) { 1 } else { most }
+}
+
+/// Whether `count` generated frames by `generator` are past what the card's own DLSS frame
+/// generation makes: more than one (3x, 4x) by DLSS or Skodar on an RTX 40 card (`rtx_40`), whose
+/// own most is 2x; there they come from the MFG Unlocker or the built-in unlock.
+fn past_card(generator: Generator, count: u32, rtx_40: bool) -> bool {
+    rtx_40 && count > 1 && matches!(generator, Generator::Dlss | Generator::Skodar)
+}
+
+/// The words for [`past_card`]'s case, in the log and the menu.
+const PAST_CARD: &str = "3x/4x on RTX 40 is unsupported by NVIDIA and can hang the card; 2x is the card's own maximum";
+
+/// Frame generation by `generator` turned on at `count` generated to each frame: a warning where
+/// that is past the card's own ([`past_card`]), once a run for each count (issue #351: 4x through
+/// the MFG Unlocker on an RTX 4080 ended in a GPU hang about every half hour).
+fn warn_past_card(generator: Generator, count: u32) {
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    if !past_card(generator, count, crate::vendor::rtx_40_card()) {
+        return;
+    }
+    let bit = 1 << count.min(31);
+    if SAID.fetch_or(bit, Relaxed) & bit == 0 {
+        tracing::warn!(
+            generated_each = count,
+            "{} frame generation at {}x: {PAST_CARD} (LARP_FG_UNLOCK_CAP=2 holds it to 2x)",
+            generator.name(),
+            count + 1
+        );
+    }
 }
 
 /// `most` held to one generated frame (2x) for DLSS frame generation (the layer's or Skodar's) on an
@@ -297,7 +346,7 @@ fn why_most(generator: Generator, most: u32) -> &'static str {
             "DLSS frame generation makes 2x on RTX 20/30 cards (MVFG makes up to 4x)"
         }
         Generator::Dlss | Generator::Skodar => {
-            "DLSS 3x and 4x need an RTX 50 card, or an RTX 40 with the MFG Unlocker or RTX 40: DLSS 3x and 4x on \
+            "DLSS 3x and 4x need an RTX 50 card, or an RTX 40 with the MFG Unlocker or with the row RTX 40: DLSS 3x and 4x on \
              (MVFG makes up to 4x)"
         }
         Generator::Mvfg => "MVFG makes up to 4x",
@@ -541,6 +590,9 @@ pub fn status() -> String {
     };
     if asked > most {
         said.push_str(&format!(" Its most here is {}x: {}.", most + 1, why_most(generator, most)));
+    }
+    if past_card(generator, count, crate::vendor::rtx_40_card()) {
+        said.push_str(&format!(" {PAST_CARD}."));
     }
     said
 }
@@ -923,7 +975,28 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
         slot.sets.clear();
         slot.next = 0;
     }
-    if slot.sets.len() >= COPY_SETS {
+    if copies_free_only() {
+        let held: Vec<bool> = slot.sets.iter().map(|s| Arc::strong_count(s) > 1).collect();
+        match free_set(&held, slot.next, COPY_SETS) {
+            Some(at) => {
+                slot.next = (at + 1) % slot.sets.len();
+                return Some(slot.sets[at].clone());
+            }
+            None if slot.sets.len() >= COPY_SETS_MOST => {
+                // Every set held: the oldest in turn, as without the switch.
+                if COPY_SETS_ALL_HELD.fetch_add(1, Relaxed) == 0 {
+                    tracing::warn!(
+                        "frame generation: all {COPY_SETS_MOST} pairs of input copies still held; one written again in \
+                         turn (LARP_FG_COPIES_FREE_ONLY; said once)"
+                    );
+                }
+                let at = slot.next % slot.sets.len();
+                slot.next = (at + 1) % slot.sets.len();
+                return Some(slot.sets[at].clone());
+            }
+            None => {} // one more is made below
+        }
+    } else if slot.sets.len() >= COPY_SETS {
         let at = slot.next % COPY_SETS;
         slot.next = at + 1;
         return Some(slot.sets[at].clone());
@@ -947,14 +1020,85 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
         "frame generation: copies of the frame's depth and motion vectors made"
     );
     slot.sets.push(made.clone());
-    slot.next = slot.sets.len() % COPY_SETS;
+    slot.next = if copies_free_only() { 0 } else { slot.sets.len() % COPY_SETS };
+    if copies_free_only() && slot.sets.len() > COPY_SETS {
+        tracing::info!(
+            sets = slot.sets.len(),
+            "frame generation: every pair of input copies was still held; one more made (LARP_FG_COPIES_FREE_ONLY)"
+        );
+    }
     Some(made)
+}
+
+/// With [`copies_free_only`], the most pairs of input copies made: past
+/// [`COPY_SETS`] only while every pair is still held. Each pair is some 30
+/// to 45 MB at 1440p.
+const COPY_SETS_MOST: usize = 6;
+
+/// Frames that found every one of [`COPY_SETS_MOST`] pairs still held and
+/// wrote one anyway (`LARP_FG_COPIES_FREE_ONLY`; the first is said).
+static COPY_SETS_ALL_HELD: AtomicU64 = AtomicU64::new(0);
+
+/// `LARP_FG_COPIES_FREE_ONLY=1` (off; after vodka 0.5.2): a pair of input
+/// copies is written again only when nothing of ours holds it any more (a
+/// list not yet done on the card, a present's retirement, Skodar's kept
+/// presents), not by turn alone: where every pair is held one more is made,
+/// up to [`COPY_SETS_MOST`]. Without it, a pair is written again
+/// [`COPY_SETS`] frames after it was given whatever still reads it. Live (`larp_core::live`):
+/// off again, pairs made past [`COPY_SETS`] stay unused until the copies are made anew.
+fn copies_free_only() -> bool {
+    larp_core::live::FG_COPIES_FREE_ONLY.on_or(copies_free_only_env)
+}
+
+fn copies_free_only_env() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_FG_COPIES_FREE_ONLY").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(
+                "LARP_FG_COPIES_FREE_ONLY=1: frame generation's input copies are written again only when no list or present still holds them (up to {COPY_SETS_MOST} pairs)"
+            );
+        }
+        on
+    })
+}
+
+/// The pair to write again of those made (`held`: whether each is still
+/// held), from `next` in turn: the first not held, once `ready` pairs are
+/// made; none if every one is held or fewer than `ready` are made (one
+/// more is made then, up to [`COPY_SETS_MOST`]).
+fn free_set(held: &[bool], next: usize, ready: usize) -> Option<usize> {
+    let n = held.len();
+    if n < ready {
+        return None;
+    }
+    (0..n).map(|i| (next + i) % n).find(|&at| !held[at])
+}
+
+#[cfg(test)]
+#[test]
+fn a_held_pair_of_input_copies_is_not_written_again() {
+    // Fewer than four made: another is made.
+    assert_eq!(free_set(&[false, false], 0, 4), None);
+    // In turn from `next`, past held pairs.
+    assert_eq!(free_set(&[false; 4], 2, 4), Some(2));
+    assert_eq!(free_set(&[false, true, true, false], 1, 4), Some(3));
+    assert_eq!(free_set(&[false, true, true, true], 1, 4), Some(0));
+    // All held: none (one more made, or the oldest at the most).
+    assert_eq!(free_set(&[true; 5], 3, 4), None);
+    assert_eq!(free_set(&[true, true, true, true, true, false], 0, 4), Some(5));
 }
 
 /// The title's upscaler dispatch was answered on `list`, the host side of
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
+    // `LARP_CAMERA_PLACES`: the camera's position, once a frame, for the place service.
+    if crate::place::camera_wanted()
+        && let Some(c) = camera_now()
+    {
+        crate::place::note_camera(&c.matrix);
+    }
     if generated_each() == 0 {
         return;
     }
@@ -998,7 +1142,9 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
     };
-    let key = title_list as usize;
+    // (The list the submission will name: with calls written down, not the
+    // title's, `crate::list::thin`; the title's otherwise.)
+    let key = crate::list::submitted_as(title_list) as usize;
     let mut pending = held(&PENDING);
     // A list recorded again without having been submitted, and lists the
     // title threw away.
@@ -1369,6 +1515,24 @@ fn dlss_frame_generation_on_rtx_20_30_is_2x_at_most() {
     assert_eq!(rtx_20_30(Mvfg, 3, true), 3);
     assert_eq!(rtx_20_30(Fsr, 1, true), 1);
     assert_eq!(rtx_20_30(Dlss, 3, false), 3);
+}
+
+#[cfg(test)]
+#[test]
+fn dlss_3x_and_4x_on_rtx_40_are_past_the_card_and_held_only_when_asked() {
+    use Generator::*;
+    // RTX 40's own DLSS frame generation is 2x: 3x and 4x by DLSS or Skodar are past it (#351).
+    assert!(past_card(Dlss, 3, true) && past_card(Skodar, 2, true));
+    assert!(!past_card(Dlss, 1, true), "2x is the card's own");
+    assert!(!past_card(Mvfg, 3, true) && !past_card(Fsr, 3, true), "other generators");
+    assert!(!past_card(Dlss, 3, false), "RTX 50 and others");
+    // LARP_FG_UNLOCK_CAP=2 holds them to 2x; off (the default) the unlocked most stays.
+    assert_eq!(rtx_40_cap(Dlss, 3, true, true), 1);
+    assert_eq!(rtx_40_cap(Skodar, 3, true, true), 1);
+    assert_eq!(rtx_40_cap(Dlss, 3, true, false), 3);
+    assert_eq!(rtx_40_cap(Mvfg, 3, true, true), 3);
+    assert_eq!(rtx_40_cap(Dlss, 3, false, true), 3);
+    assert_eq!(rtx_40_cap(Dlss, 1, true, true), 1);
 }
 
 #[cfg(test)]
@@ -1971,12 +2135,14 @@ fn switch(
     }
     GENERATED_EACH.store(wanted, Relaxed);
     RUNNING.store(generator.index() as u32 + 1, Relaxed);
+    *held(&LAYER_REARM) = crate::fgresume::Rearm::new();
     tracing::info!(
         generated_each = wanted,
         "{} frame generation: on, {wanted} generated to each frame of the title ({}x)",
         generator.name(),
         wanted + 1
     );
+    warn_past_card(generator, wanted);
     wanted
 }
 
@@ -2081,7 +2247,10 @@ pub(crate) fn present(
     if plain {
         return aside(p, &STEPPED_ASIDE);
     }
-    let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
+    let Some(inputs) = inputs else {
+        layer_saw(p, generator, false, None);
+        return aside(p, &NO_INPUTS);
+    };
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, inputs.planes, inputs.fov, inputs.depth_inverted)) else {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -2126,6 +2295,7 @@ pub(crate) fn present(
         },
     };
     if p.refused == Some(wanted) {
+        layer_saw(p, generator, true, Some(false));
         return aside(p, failed);
     }
     let Some(pictures) = p.pictures_for(size, format, each as usize, over) else {
@@ -2320,7 +2490,9 @@ pub(crate) fn present(
                 );
             }
             p.failures += 1;
-            if p.failures >= FAILURES_TO_GIVE_UP {
+            // With `LARP_FG_RESUME` the context is made again instead
+            // ([`layer_saw`]), and given up after that fails too.
+            if p.failures >= FAILURES_TO_GIVE_UP && !crate::fgresume::on() {
                 give_up(generator, format_args!("{FAILURES_TO_GIVE_UP} generations failed in a row, the last: {why}"));
             }
         }
@@ -2328,11 +2500,13 @@ pub(crate) fn present(
         p.anew = true;
         p.earlier = None;
         p.show(host, Shown::Kept);
+        layer_saw(p, generator, true, Some(false));
         return true;
     }
     p.failures = 0;
     p.anew = false;
     p.earlier = Some(view);
+    layer_saw(p, generator, true, Some(true));
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     // The first generated frame now; the others and the title's own at
@@ -2349,6 +2523,50 @@ pub(crate) fn present(
     WAITING.notify_one();
     say_running(generator, each);
     true
+}
+
+/// The layer's own generators' way back after a pause
+/// ([`crate::fgresume::Rearm`]): DLSS-G through NGX, FSR, MVFG, DittoSR.
+static LAYER_REARM: Mutex<crate::fgresume::Rearm> = Mutex::new(crate::fgresume::Rearm::new());
+
+/// A present of the layer's generator `generator` ([`crate::fgresume::Rearm::see`]'s
+/// `world` and `generated`): with `LARP_FG_RESUME`, says its return after a
+/// pause, and where world frames come back without generated frames, its
+/// context is made again at the next frame (a context refused or failing at
+/// one size or memory state is not kept refused), the card's empty heaps
+/// given back first where the card was near its budget; given up for the run
+/// after [`crate::fgresume::REARM_GIVE_UP`] of those in a row fail.
+fn layer_saw(p: &mut Presenting, generator: Generator, world: bool, generated: Option<bool>) {
+    if !crate::fgresume::on() {
+        return;
+    }
+    let step = held(&LAYER_REARM).see(Instant::now(), world, generated, crate::cardmem::pressed());
+    match step {
+        crate::fgresume::Step::Nothing => {}
+        crate::fgresume::Step::Resumed { after, presents, rearms } => {
+            crate::fgresume::say_resumed(generator.name(), after, presents, rearms);
+        }
+        crate::fgresume::Step::Rearm { tries, .. } if tries > crate::fgresume::REARM_GIVE_UP => {
+            give_up(generator, format_args!("its context was made again {} times without a generated frame", tries - 1));
+        }
+        crate::fgresume::Step::Rearm { tries, memory } => {
+            let given_back = if memory { crate::heaps::trim_for_watch() } else { 0 };
+            tracing::info!(
+                tries,
+                memory,
+                given_back,
+                "{} frame generation: no generated frames in the world; its context is made again",
+                generator.name()
+            );
+            p.refused = None;
+            p.failures = 0;
+            p.anew = true;
+            p.earlier = None;
+            if let Some(old) = p.feature.take() {
+                p.retire(Box::new(old));
+            }
+        }
+    }
 }
 
 /// The count asked for is more than the generator gives on this card and
@@ -2544,6 +2762,7 @@ fn streamline_frame(
              and paces",
             count + 1
         );
+        warn_past_card(Generator::Dlss, count);
     }
     if count == 0 {
         return false;
@@ -2733,11 +2952,22 @@ fn streamline_frame(
         if stuck >= if tries < SL_STUCK_TRIES { SL_STUCK_AFTER } else { SL_STUCK_AFTER * 10 } {
             SL_STUCK.store(0, Relaxed);
             let tries = SL_TRIES.fetch_add(1, Relaxed) + 1;
+            // With `LARP_FG_RESUME`: DLSS-G checks the card's budget when it
+            // is switched on, so where Streamline warned of memory the card's
+            // empty heaps are given back first; and the camera starts anew
+            // (as vodka's re-arm).
+            let resume = crate::fgresume::on();
+            let memory = resume && (set_result == crate::fgresume::OUT_OF_VRAM || state_result == crate::fgresume::OUT_OF_VRAM);
+            let given_back = if memory { crate::heaps::trim_for_watch() } else { 0 };
+            if resume {
+                *earlier = None;
+            }
             crate::streamline::dlssg(false, count);
             SL_GIVEN_LAST.store(false, Relaxed);
             tracing::warn!(
                 presents = stuck,
                 tries,
+                given_back,
                 status = format_args!("{status:#x}"),
                 "DLSS frame generation: showed one frame a present that long; switched off to be \
                  switched on again"
@@ -2963,9 +3193,40 @@ fn present_skodar(
     RUNNING.store(if each > 0 { index as u32 + 1 } else { 0 }, Relaxed);
     if before != each {
         tracing::info!(generated_each = each, streamline_on = on, "Skodar frame generation: {each} generated to each frame of the title");
+        warn_past_card(Generator::Skodar, each);
+    }
+    if crate::fgresume::on() && wanted > 0 && !plain && crate::skodar::ready() {
+        // Streamline's count shown for the present before (0: not read yet).
+        let generated = match (inputs.is_some(), on, crate::skodar::shown_each()) {
+            (false, _, _) => None,
+            (true, false, _) => Some(false),
+            (true, true, 0) => None,
+            (true, true, shown) => Some(shown >= 2),
+        };
+        let step = held(&SKODAR_REARM).see(Instant::now(), inputs.is_some(), generated, crate::skodar::out_of_vram());
+        match step {
+            crate::fgresume::Step::Nothing => {}
+            crate::fgresume::Step::Resumed { after, presents, rearms } => {
+                crate::fgresume::say_resumed(generator.name(), after, presents, rearms);
+            }
+            crate::fgresume::Step::Rearm { tries, memory } => {
+                let given_back = if memory { crate::heaps::trim_for_watch() } else { 0 };
+                tracing::info!(
+                    tries,
+                    memory,
+                    given_back,
+                    "Skodar frame generation: no generated frames in the world; re-armed"
+                );
+                crate::skodar::rearm(window, swap_chain_buffers());
+                *held(&SKODAR_EARLIER) = None;
+            }
+        }
     }
     false
 }
+
+/// Skodar's way back after a pause ([`crate::fgresume::Rearm`]).
+static SKODAR_REARM: Mutex<crate::fgresume::Rearm> = Mutex::new(crate::fgresume::Rearm::new());
 
 /// The swap chain's buffers are about to be made again: nothing of ours
 /// waits to be shown, and no list of ours that names a buffer still runs.

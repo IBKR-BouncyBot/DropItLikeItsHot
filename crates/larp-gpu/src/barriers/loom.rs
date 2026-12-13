@@ -153,7 +153,7 @@ impl PendingBarriers {
         if !self.globals.is_empty() || !self.textures.is_empty() {
             super::record(&list.list7, &self.globals, &self.textures);
             if self.calls > 1 {
-                C[C_COALESCED].fetch_add(u64::from(self.calls - 1), Relaxed);
+                count(C_COALESCED, u64::from(self.calls - 1));
             }
         }
         self.clear_pending();
@@ -167,6 +167,15 @@ const C_SYNC_AFTER: usize = 3;
 const C_DEFERRED: usize = 4;
 const C_TITLE_CALLS: usize = 5;
 static C: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// Adds `n` to the counter `i` of [`C`]: while the log keeps its summaries
+/// (`larp_core::logging::summaries`; the 30 s line is dropped in the world otherwise).
+#[inline]
+fn count(i: usize, n: u64) {
+    if larp_core::logging::summaries() {
+        C[i].fetch_add(n, Relaxed);
+    }
+}
 
 /// The list was opened: nothing chained, buffered or owed.
 pub(crate) fn opened(list: &HostList) {
@@ -235,7 +244,7 @@ fn flush_slow(list: &HostList) {
         });
         if !covered {
             p.globals.push(Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING], access });
-            C[C_DEFERRED].fetch_add(1, Relaxed);
+            count(C_DEFERRED, 1);
         }
     }
     p.record(list);
@@ -250,7 +259,7 @@ fn flush_dispatch_slow(list: &HostList) {
         let pb = &mut *p;
         let (n, deferred) = narrow_sync_after_for_dispatch(&mut pb.globals, &mut pb.textures);
         if n > 0 {
-            C[C_SYNC_AFTER].fetch_add(u64::from(n), Relaxed);
+            count(C_SYNC_AFTER, u64::from(n));
             // A compute list has no graphics stages: no graphics-side wait is owed there
             // (nor may one be recorded).
             // SAFETY: an open list of ours.
@@ -279,7 +288,7 @@ pub(crate) fn title(list: &HostList, kept: &mut [Global], textures: &mut [Textur
     if !on() {
         return false;
     }
-    C[C_TITLE_CALLS].fetch_add(1, Relaxed);
+    count(C_TITLE_CALLS, 1);
     if twins {
         // Copies are recorded around this call: ordered as they come.
         work(list);
@@ -297,8 +306,8 @@ pub(crate) fn title(list: &HostList, kept: &mut [Global], textures: &mut [Textur
             if chain_tex {
                 n += narrow_textures_to_compute(textures, level);
             }
-            C[C_CHAIN_CALLS].fetch_add(u64::from(n > 0), Relaxed);
-            C[C_CHAIN_ENTRIES].fetch_add(u64::from(n), Relaxed);
+            count(C_CHAIN_CALLS, u64::from(n > 0));
+            count(C_CHAIN_ENTRIES, u64::from(n));
         }
         if !textures.is_empty() && !(chain_tex && all_compute_tex) {
             // A texture leaves a layout compute does not use (a target, depth): the chain ends,

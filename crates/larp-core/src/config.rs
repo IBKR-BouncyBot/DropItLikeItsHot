@@ -47,12 +47,39 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `%LOCALAPPDATA%/larp/<name>` (elsewhere the XDG or home cache).
+/// The folder in the user's local application data that holds `cache` and
+/// `data` by default: dilih-stable's own name (1.4), so another larp fork on
+/// the same PC keeps its own (larp's is `larp`). The launcher uses the same.
+pub const USER_DIR: &str = "dilih-stable";
+
+/// `%LOCALAPPDATA%/dilih-stable/<name>` (elsewhere the XDG or home cache).
 fn default_dir(name: &str) -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .context("cannot determine a user directory; set LARP_CACHE_DIR and LARP_DATA_DIR")?;
-    Ok(base.join("larp").join(name))
+    Ok(under(&base, name))
+}
+
+/// `<base>/dilih-stable/<name>`.
+fn under(base: &Path, name: &str) -> PathBuf {
+    base.join(USER_DIR).join(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_folders_are_dilih_stables_own() {
+        let base = Path::new(r"C:\Users\someone\AppData\Local");
+        assert_eq!(under(base, "cache"), base.join("dilih-stable").join("cache"));
+        assert_eq!(under(base, "data"), base.join("dilih-stable").join("data"));
+        // Never larp's generic folder, which other forks on the same PC use.
+        assert!(!under(base, "data").starts_with(base.join("larp")));
+        if std::env::var_os("LOCALAPPDATA").is_some() {
+            assert!(default_dir("cache").unwrap().ends_with(Path::new("dilih-stable").join("cache")));
+        }
+    }
 }

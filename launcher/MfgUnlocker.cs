@@ -4,6 +4,7 @@
 // writes the DLL as bin\mfg\winmm.dll, or over a winmm.dll already beside larp.exe (larp's mod loader,
 // apps/larp/src/mods.rs, takes that one first).
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -56,6 +57,25 @@ namespace Larp
         public static bool On(Store s)
         {
             return s.Get("mfg_unlocker", "off") == "on" && Installed(Settings.LarpExe());
+        }
+
+        // The version installed ("" for one without the version file, installed by hand), or null: none there.
+        public static string InstalledVersion(string larpExe)
+        {
+            if (!Installed(larpExe)) return null;
+            string bin = Path.GetDirectoryName(larpExe);
+            foreach (string f in new string[] { Path.Combine(bin, "MFGUnlocker-version.txt"), Path.Combine(bin, @"mfg\MFGUnlocker-version.txt") })
+                if (File.Exists(f)) return File.ReadAllText(f).Trim();
+            return "";
+        }
+
+        // Remove (the Add-ons tab): the DLL the record names, if it is as installed, and the version file. Null: no record
+        // (installed by hand: nothing is deleted); else the files left because they were changed.
+        public static List<string> Remove(string larpExe)
+        {
+            string bin = Path.GetDirectoryName(larpExe);
+            string version = File.Exists(Path.Combine(bin, @"mfg\winmm.dll")) ? Path.Combine(bin, @"mfg\MFGUnlocker-version.txt") : Path.Combine(bin, "MFGUnlocker-version.txt");
+            return Addons.Remove(Path.Combine(bin, Addons.MfgRecord), bin, null, version, Path.Combine(bin, @"mfg\MFGUnlocker-version.txt"));
         }
 
         // MFGUnlocker-v1.7.3.zip -> v1.7.3
@@ -112,6 +132,8 @@ namespace Larp
                 if (File.Exists(dest)) File.Replace(part, dest, null); else File.Move(part, dest);
                 string version = Version(zip);
                 File.WriteAllText(Path.Combine(dir, "MFGUnlocker-version.txt"), version + "\r\n");
+                // The Add-ons tab's record (Verify, Remove): the DLL written, from bin\.
+                Addons.Write(Path.Combine(bin, Addons.MfgRecord), bin, new string[] { dir == bin ? "winmm.dll" : @"mfg\winmm.dll" });
                 return version;
             }
         }
@@ -121,10 +143,15 @@ namespace Larp
         {
             const string title = "MFG Unlocker";
             string larp = Settings.LarpExe();
-            if (larp == null) { MessageBox.Show(owner, "larp.exe isn't beside the launcher.", title, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-            if (Process.GetProcessesByName("larp").Length > 0) { MessageBox.Show(owner, "larp is running: close it first.", title, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-            if (MessageBox.Show(owner, "Download the latest MFG Unlocker from github.com/dashdogy/MFG-Unlocker and install it as bin\\mfg\\winmm.dll?\n\n"
-                    + "It is someone else's mod (MIT licence), not part of larp.", title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (larp == null) { Ask.Tell(owner, title, "larp.exe isn't beside the launcher."); return; }
+            if (CpuLevel.Running()) { Ask.Tell(owner, title, "larp is running: close it first."); return; }
+            if (!Ask.Show(owner, new Question
+                {
+                    Title = title, Does = "Downloads the latest MFG Unlocker from github.com/dashdogy/MFG-Unlocker, checks it against the release's SHA256SUMS.txt and installs it as bin\\mfg\\winmm.dll.",
+                    Why = "It unlocks DLSS frame generation where NVIDIA doesn't offer it. It is someone else's mod (MIT licence), not part of larp.",
+                    Changes = "One file in bin\\mfg\\ (or a winmm.dll beside larp.exe updated), and the MFG Unlocker row turned on.",
+                    Undo = "Add-ons > MFG Unlocker > Remove.", Go = InstalledVersion(larp) == null ? "Install" : "Update", Stay = "Cancel"
+                }))
                 return;
             button.Enabled = false;
             owner.UseWaitCursor = true;
@@ -139,12 +166,11 @@ namespace Larp
                     button.Enabled = true;
                     if (error != null)
                     {
-                        MessageBox.Show(owner, "Couldn't install MFG Unlocker: " + error, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        Ask.Tell(owner, title, "Couldn't install MFG Unlocker: " + error);
                         return;
                     }
                     installed(version);
-                    MessageBox.Show(owner, "MFG Unlocker " + version + " is installed and turned on. Taken at the next start.",
-                        title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Ask.Tell(owner, title, "MFG Unlocker " + version + " is installed and turned on. Taken at the next start.");
                 };
                 // The launcher may have been closed meanwhile: nothing to tell then (an uncaught throw here would crash it).
                 try { if (!owner.IsDisposed) owner.BeginInvoke(finish); }

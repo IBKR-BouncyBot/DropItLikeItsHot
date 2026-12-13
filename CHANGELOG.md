@@ -1,12 +1,377 @@
 ﻿# larp-dilih changelog
 
-## 1.3.1 (unreleased)
-- The views' table bookkeeping from 1.3 costs less CPU: a view the game writes again is looked up once (a view
-  without a resource was looked up twice), a free entry is found by bits instead of an ordered set, and the pages of
-  the first 16,384 entries stay while the last 4 pages emptied past them are held as spares instead of being given
-  back and made again whenever the views alive cross a page's edge (the memory watch's trim gives the spares back).
-  `LARP_VIEWS_TABLE_SPARE` (default 4) and `LARP_VIEWS_TABLE_KEEP` (default 16384); both `=0` give pages back at once
-  as in 1.3.
+## 1.4 (unreleased)
+
+Everything since 1.3 (1.3.1, 1.3.2, 1.3.3 and the 1.4 work) in one release.
+
+- **Subrender LPT is on by default** (`LARP_SUBRENDER_LPT`; `0` turns it off): the recording threads take the
+  heaviest render phases first. A task is kept within 60 numbers of the lowest queued and the row's command-chunk
+  reserve is raised, so the reordering cannot stall the threads; below `LARP_SUBRENDER_LPT_MIN_DRAWS` draws a frame
+  (6000) the order is left alone. Thanks to cRxw21, whose tests pointed at it.
+
+- **Shader translation changes from sozialamt (PRs #354-#356) are on:** multi-dword scalar and global loads read as one load of up
+  to four dwords (`LARP_SMEM_VEC`), fewer group barriers where a console wave runs as two host waves
+  (`LARP_EXCHANGE_OPT`), and fewer of those meetings where only one half of a console wave writes LDS
+  (`LARP_LDS_ONE_HALF`). `0` turns each off. The first run after updating translates the shaders again.
+- **Whole-program optimisation for the release build, plus a build for CPUs with AVX2** (most PCs from 2013 on),
+  picked automatically; older CPUs use the standard build (Settings > Advanced > CPU build = Standard forces it, or
+  `LARP_CPU_BUILD=standard`). The package has `bin\larp-v3.exe` beside `bin\larp.exe`; the launcher's log names the
+  one each Play used.
+- **larp-dilih is now dilih-stable:** new name for the launcher (`dilih-stable.exe`, was `larp-launcher.exe`), the
+  folders and the download (`dilih-stable-1.4.zip`). The launcher's own settings and save backups move from
+  `%LOCALAPPDATA%\larp-launcher` to `%LOCALAPPDATA%\dilih-stable\launcher` (copied once at the first start, each file
+  checked; the old folder is left as it is). Update to X.Y finds releases under either name.
+- **Install folder tidied:** the download holds `dilih-stable.exe`, `README.txt`, `CHANGELOG.md`, `CREDITS.md`,
+  `LICENSE`, `guides\` (seven user guides: getting started, settings, controls, frame generation, performance,
+  troubleshooting, where files live), `data\7952987A\settings.ini` (the default settings) and `bin\` (larp.exe and its
+  runtime, `bindings.ini`, `BUILD.txt`, `SOURCE-OFFER.txt`, `licenses\`). `HOW-TO-PLAY.txt` moved into the guides;
+  CNF's no-launcher scripts (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `options.ini`, `bin\launch.ps1`,
+  `bin\configure.ps1`) are gone. Unzipped over an older version, the files 1.4 no longer uses go into
+  `update\old-files-<date>\` (nothing is deleted).
+- **Your saves and cache now live in `%LOCALAPPDATA%\dilih-stable`** (`data\` and `cache\`), shared by every version,
+  so a new version finds them with nothing to bring over; larp.exe started on its own uses the same folders. Moved
+  automatically: when that folder has no saves, the install's `data\` (an older version's) is copied in, each file
+  checked, and the install's copy is left as it is; a missing `settings.ini` is made from the install's default
+  (or the built-in one). Nothing there is ever overwritten. An install's own `cache\` is moved at the first start
+  (a rename on the same drive; otherwise copied, checked, then deleted), or kept where it is (Cache folder) when
+  C: has under 25 GB free; a new install on another drive with C: short of space is asked once where the cache
+  goes. Cache folder, Data folder and `LARP_CACHE_DIR` / `LARP_DATA_DIR` still choose other places.
+- **VISE now comes with dilih-stable and is on by default, so the autosave works out of the box; turn it off on the
+  launcher's Add-ons page** (Load with the game: Off, or `LARP_VISE=0`). VISE 0.4.0 (letilav0, MIT) is in `bin\vise\`
+  with `scripts\autosave.luau` (a save 2 minutes after loading, then every 5); the Add-ons card says "Included
+  (version …)" and still updates, verifies and removes it. Update to X.Y keeps your `vise.ini`, scripts and mods;
+  Bring over brings a hand-installed VISE's own scripts, mods and plugins. Without `bin\vise`, or when VISE fails to
+  start, the game goes on without it. New guide: `guides\08-mods-and-autosave.txt`.
+- **A save manager on the Saves tab:** your slots with the name the game gave each save (the mission, or "(Autosave)
+  ..."), date and size, the newest marked (the game's Continue loads it; Play this save says how to load another from
+  the game's Load Game, as the launcher never changes a save's contents); Export to a zip, Import a zip or a folder
+  (checked first: anything not laid out as the game's saves is refused, #350), Duplicate, Delete (moved into the
+  backups) and a note of your own per slot; save sets (named groups of saves in `%LOCALAPPDATA%\dilih-stable\save-sets`,
+  switched with a backup first; the set in use shows on the Play tab). Every change backs up all saves first into
+  `%LOCALAPPDATA%\dilih-stable\backups`, and Restore a backup lists them. Nothing while the game runs. New guide:
+  `guides\09-saves.txt`.
+- **Bring over from an older version** now brings your keys (`bin\bindings.ini`) and, from a folder of a version
+  before 1.4, its compiled pipelines the cache lacks and its saves when you have none yet.
+
+Launcher
+- **A new launcher layout.** Tabs down the left: Play, System, Settings, Add-ons, Saves and Console. Play and Prepare
+  shaders are at the bottom of every tab. The window can be resized; on a wide window the page is centred and the help
+  is a column beside it. It follows Windows' scaling on each display, Windows' text size and High Contrast, and opens
+  at a size that fits the screen.
+- **Play** shows the settings that matter most and a line for each thing Play needs (the game, the shaders, the NVIDIA
+  shader heap, the System checks, the version), with this PC's graphics card beside Save a bug report. After a run that
+  ends in an error it says the error code, what it means and what to try.
+- **System** checks this PC: the graphics driver, the game's files, the replacement shaders, the NVIDIA shader heap,
+  GPU scheduling, which graphics larp runs on, RAM, the page file, free space, overlays and card memory. Each has an OK,
+  Warning or Problem tag; a fix says what it changes and asks first, and asks for administrator rights only where
+  Windows needs them. Apply all recommended does the Windows ones together.
+- **One rule for defaults: the console's.** The Low end / Medium / High end tiers, the Low-end button and the
+  small-card question are gone; a card with 8 GB or less gets its lighter settings as a suggestion on System. The
+  ray-tracing structures stay Low. A dot marks a setting you changed; Reset tab puts a page back. A setting that
+  does nothing with the others as they are is greyed out, and its help says why first. The help is short: what it
+  does, the recommended value, a few facts, and More for the rest.
+- **Frame pacing is on the Settings tab** (Smooth, the default, or Cap). The frame rate cap is greyed out with Smooth,
+  which runs uncapped. RT denoiser clarity is Crisp by default.
+- **Updating from 1.3 keeps your settings:** upscaler quality, texture detail and Further switches (Developer mode
+  too) carry over as they were. A 30 fps cap becomes 60, once, on the first start of 1.4; the Play tab says so. A new
+  install starts with Developer mode off.
+- **Controls > Change keys...** changes the keys a situation at a time (on foot, driving, cycling, flying, the
+  parachute, menus) and writes them to `bin\bindings.ini` at once, the same file F10's Controls page writes.
+- **Launcher while playing** (Settings > Advanced): the launcher goes to the taskbar once the game's window shows and
+  comes back when the game ends (Minimised, the default, as before), or stays as it is (Left open). A maximised
+  launcher stays maximised when the game ends.
+- **Further switches** shows a line in yellow when it has no `=` or names a switch larp doesn't know (the list comes
+  from larp's own code); the line is still given to the game.
+- **Themes.** Settings > Advanced has **Theme** (Dark, Light, High contrast, OLED black) and **Accent colour** (orange,
+  blue, green, purple, red, pink) for the launcher and larp's in-game panels (the F10 menu, the performance panel, the
+  shader progress). A change shows at once, on every tab and pop-up, and the game's F10 menu has the same as Menu
+  theme and Menu accent. Dark and orange are the defaults and look exactly as before. High contrast follows Windows'
+  High Contrast colours in the launcher when that is on, and is black, white and yellow in the game. Light's in-game
+  panels are a light grey, a little more solid, so they stay readable over bright scenes. Text keeps a contrast of at
+  least 4.5:1 in every theme.
+- **Add-ons:** the MFG Unlocker and VISE each have a card with the version installed, Install or Update, Verify and
+  Remove. VISE's on/off switch is on its card.
+- **Saves:** your save slots with their date and size, Back up all (into the launcher's backups folder), Restore a
+  backup (it asks first and keeps the saves there now as a backup of their own; nothing is deleted), and Bring saves
+  from another build.
+- **Console:** larp's newest log in the launcher, with All / Warnings / Errors, a search box and Follow.
+- **Update to X.Y** appears above Play when a newer release is out. It checks the download against the release's
+  SHA256SUMS (and refuses it without one), keeps your settings, saves, shaders, keys and add-ons, and restarts the
+  launcher. The files it replaces are kept in `update\before-<version>\`.
+- **The first start** looks for the game before asking anything, refuses larp's own programs as the game, and asks
+  at most one question. Bring over from an older version brings the compiled pipelines; the translated shaders and
+  pipeline lists stay in the old folder. After an update the old version's translated shaders are deleted before the
+  first Play, not two minutes into it.
+- The launcher's pop-ups are in its own dark style and say what the action does, why, what changes, whether it needs
+  administrator rights or a restart, and how to undo it.
+- Small fixes: the graphics card is looked up once a session (changing a setting no longer lags); the bug report has
+  `precompile.log`; the mouse wheel changes a value only when the control has the focus; a settings file that could
+  not be written is reported.
+
+Settings and defaults
+- **RT denoiser clarity is now crisp by default** (F10 > Ray tracing, now shown to everyone; `LARP_RT_CLARITY`): a
+  shorter reflection and global illumination history, so light no longer trails behind people and objects for
+  seconds indoors, a light two-pass reflection filter, 1.5x reflection range and 1.5x GI cache updates. `off` is the
+  game's own. Its values are now written again every frame wherever the game changed them; before, a value the
+  game set at world load (0.0) ended `crisp` without a word, so it did nothing in the world (#330).
+- **Global illumination Ultra no longer draws an 8 x 8 grid on cars and glass.** Its fixes are on by default and act
+  only at Ultra: its reflections take the full-resolution path, the divisions by zero in its reflection settings are
+  made finite, and its reflection tiles are no longer freed twice at a frame reset or exit (`LARP_RT_Q3_NAN_GUARD=0`
+  turns them off for testing).
+- **The 1.2.4 quality defaults are back.** Ray Reconstruction is off by default again (Launcher > Upscaling; a value
+  already saved is kept), and the world LOD scale is no longer held (`LARP_LOD_HOLD=1` holds it at the settings
+  file's `lod_scale`). DLSS's model is chosen by card: the CNN model (preset E) on RTX 20 and 30, the transformer on
+  RTX 40 and 50 (`LARP_DLSS_PRESET` overrides). The ray-tracing structures and the sun and lamp shadows stay Low in a
+  player's run; the launcher's Ray tracing row offers Auto, Low and Custom (Ultra, High and Medium in Developer mode),
+  and an F10 row with only one choice on your card is not shown.
+- **A default `settings.ini` comes in the package** (`data\7952987A\settings.ini`, what a new user folder starts from): larp's
+  defaults, with ray-tracing structures at Low and lamp shadow maps at the console's own value.
+- **Frame pacing: Smooth has no frame-rate cap, Cap has one.** Smooth (the default) lets the game run as fast as it
+  can and only holds a frame that comes out clearly quicker than the last few, by a tenth of a frame at most, so it no
+  longer dips under a 30 cap and settles within a second after a heavy scene;
+  the frame-rate cap applies only with Frame pacing at Cap (a new launcher row; F10 and the launcher grey the cap out
+  with Smooth).
+- **A smaller log by default (Log: Minimal).** Until the game world runs the log is as full as before (startup, the
+  settings and switches, loading); from then on it keeps the fps and present-time lines, the heartbeat, the memory
+  watch and every warning and error, about 30 lines a minute instead of about 400, and the counters behind the dropped
+  summary lines stop counting. No colour codes in the file. Log: Full (`LARP_LOG=full`, or `info` as before) logs
+  everything all along, for testers and bug reports; a saved Log of Full from an older launcher becomes Minimal.
+- **The card's clock runs only when something shows it** (the performance panel's GPU % row once F1 has opened it,
+  debug logging, `LARP_CARD_TIMES`): one fence signal, a lock and four threads' wake-ups less per submission until
+  then. `LARP_CARD_CLOCK=always` runs it from the start, as before.
+- More resolutions to pick from (off by default): with `EXTRA_RESOLUTIONS=1` in Further switches, or
+  `LARP_EXTRA_RESOLUTIONS=1` set before the launcher starts, the Resolution list (Play and Settings > Graphics) and F10
+  also offer 1280x800, 2880x1800, 3200x1800, 3200x2000, 3840x1200 (32:10) and, for three monitors side by side,
+  5760x1080 and 7680x1440. Reopen the launcher after changing it. 5120x2880 stays in the list either way. Thanks to
+  IBKR-BouncyBot (PR #349).
+- **F10: "default" gives larp's default at once** (#330). Choosing default for a row the game had changed (seen
+  with the sync interval at 2) kept the game's value until the next start; now it applies larp's own default (sync
+  interval 1, soft shadows and ray-tracing structures Low, no frame-rate cap with Smooth pacing) straight away.
+- **F10: Reset this page and Reset all pages** at the end of each settings page (#330). Press A twice within 3
+  seconds; settings fixed by a `LARP_` switch and the Controls page's keys are left alone.
+
+Controls
+- **The launcher's Controls page starts with Play with: Keyboard & Mouse or Controller**, then shows only that mode's
+  options. Keyboard & Mouse: the mouse and keyboard rows and the key bindings' buttons (a controller still works when
+  you pick it up). Controller: rumble, hold for first person and the DualSense rows; the mouse and keyboard stay out
+  of the game. A new install starts on Controller when a controller is connected. Button prompts are in both.
+- **Keyboard and mouse replaced: the game now reads the keys itself, as on a PC (native mouse and keyboard, on by
+  default).** The keys are in `bin\bindings.ini` (made at the first Play): a controller button's row gives its keys
+  everything that button does, an action's row only that action (driving, flying, the bicycle, the parachute, menus).
+  New default keys: Space jumps, Shift runs, Ctrl crouches, F melee, E interacts and gets in and out, R reloads, Q
+  cover, Tab weapon wheel, M map; W/S drive and the mouse buttons shoot in a vehicle; planes pitch and roll on the
+  number pad; the wheel and 1-9 pick weapons. The mouse turns the camera 1:1, points and clicks in the menus and drags
+  the map; F2 frees the pointer; Keep the mouse in the window (on) keeps the pointer from leaving it. Change keys on
+  the launcher's Controls page (Change keys..., Open bindings.ini, Reset controls, Classic keys for the game's Classic
+  scheme) or in F10 > Controls (also the mouse sensitivity, its sensitivity when aimed in and the turn speed cap).
+  Button prompts follow the input used last as each menu loads. The 1.3 keymap (`controls.ini`'s situations), its
+  F10 Controls page and its launcher rows (Keys reach, Mouse look) are gone; an old `controls.ini`
+  is ignored with a line in the log. Controls > Mouse and keyboard = Off gives a plain keyboard stand-in pad instead.
+- **Mouse look is 1:1 (raw input, no acceleration, no smoothing, no dead zone).** Always, not a choice: bindings.ini's
+  `Acceleration` line is no longer applied (`LARP_MOUSE_ACCEL=1`, a developer switch, brings it back). Look
+  sensitivity and Aiming sensitivity are back on the Controls page (1.0 by default, `LARP_MOUSE_LOOK_SCALE`,
+  `LARP_MOUSE_AIM_SCALE`): times F10 > Controls' own sensitivities; greyed with Mouse and keyboard off.
+- After F10 closes, the game gets its input back as soon as the menu's own keys are let go (a key Windows reports
+  held for good or a drifting stick no longer keeps it).
+- F10 > Controls: rebinding no longer misses a quick key press. It starts listening as soon as Enter is let go (other
+  keys may still be held), and a key tapped between two reads of the keyboard is still caught. Keys still reach the
+  game window as before. `LARP_BIND_CAPTURE=old` gives the earlier behaviour.
+- Weapon wheel pointer for the mouse (off by default, `LARP_WHEEL_POINTER=1`): when the keys play through the
+  stand-in controller (native mouse and keyboard turned off with `LARP_NATIVE_INPUT=0`), the wheel's selection stays
+  where the mouse put it instead of jumping back to the middle when the mouse stops. Native mouse and keyboard, the
+  default, already works this way. A number instead of 1 sets how far the mouse moves to reach the rim (60 by default).
+  Thanks to suren1013 (PR #342) for both ideas.
+- Keys held while a menu, the pause screen or the map closes (off by default, `LARP_KEY_QUARANTINE=1`): a key still
+  held as the menu closes does nothing in the game until you let it go, so the Esc, Enter or Space that closed it
+  doesn't pause again, confirm or jump. Only a menu open for at least 0.15 s counts, and the move keys (and Sprint)
+  keep working. Mouse buttons already worked this way.
+- The mouse as the right stick on menus (off by default, `LARP_MENU_STICK_MOUSE=1`): hold the `StickMouse` key, or
+  Alt when bindings.ini gives Alt nothing else to do, and moving the mouse turns the right stick on a menu screen
+  (for example a photo mode's camera angle). The pointer stays where it was, hidden, until you let go. Not on the map
+  or F10. Thanks to suren1013 (PR #342) for both ideas.
+
+Game
+- **Game language** (Settings > Game & Folders and F10's Display page, `game_language`, `LARP_GAME_LANGUAGE`): the
+  game's text and subtitles in English, French, German, Italian, Spanish (Spain or Mexico), Portuguese (Brazil or
+  Portugal), Russian, Polish, Korean or Chinese (Simplified or Traditional), whatever Windows is set to. Windows'
+  language by default, as before. Taken at the next start.
+- **Crowd and traffic density** in F10 > World (25%, 50%, 75%, 100%; `LARP_CROWD_DENSITY`, `LARP_TRAFFIC_DENSITY`).
+  At 100%, the default, nothing changes.
+- **Cutscenes: people, their shadows and hair no longer go missing for a moment, and shots far from the player get
+  their surroundings made ahead.** A list of some 4,300 pipelines (the opening into the first mission, people,
+  skinned meshes and hair) is made while the menu is held and kept for the session (`LARP_CUTSCENE_PIPELINES`), and
+  the game's camera counts as a second place beside the player while a cinematic runs away from them
+  (`LARP_CAMERA_PLACES`), with `cinematic: began` / `ended` lines in the log. `=0` turns each off.
+
+Frame generation and upscaling
+- Frame generation offers what the card can do and nothing less: RTX cards keep the generator chosen, the notes say
+  what the card gives, and a generator the card cannot run falls back to Automatic's. The generators' names in the
+  launcher and F10 changed; `settings.ini` keeps its old values.
+- DLSS's kept features are taken again only at their exact render size, so an in-game upscaler mode change no longer
+  carries the other mode's preset and history.
+- With the Streamline frame generation backend, its out-of-memory warning no longer makes it set its options again
+  every frame, and a refused count of generated frames steps down until one is taken (`LARP_FG_RESUME=0` turns both
+  off).
+- **3x and 4x frame generation on RTX 40 cards now comes with a warning** (#351). Those modes come from the MFG
+  Unlocker (or F10's own unlock); NVIDIA doesn't support them on RTX 40 and they can hang the card, whose own maximum
+  is 2x. The log, F10 and the launcher's Frame generation row say so. `LARP_FG_UNLOCK_CAP=2` holds RTX 40 to 2x
+  (off by default). When the card is removed right after frame generation's waits timed out, the crash line says the
+  card stopped responding first.
+
+Smaller cards and memory
+- On cards of 12 GB or less the video memory residency priorities are off by default; they cost memory there
+  (`LARP_RESIDENCY_PRIORITY=1` turns them on).
+- NVIDIA's shader heap is set to 2 GiB from 11 GiB of card memory, so cards sold as 12 GB get it (too small a heap
+  is a known cause of device removals and hangs while new areas load).
+- AMD cards that ran out of memory at the start (RX 9070 XT) start: larp keeps room below 4 GiB for the game before
+  the card's driver loads.
+- The views' table: a view written again is looked up once, a free entry is found by bits, and the
+  pages of the first 16,384 entries stay while the last 4 pages emptied past them are kept as spares
+  (`LARP_VIEWS_TABLE_SPARE`, default 4, and `LARP_VIEWS_TABLE_KEEP`, default 16384; both `=0` as in 1.3).
+- Pipeline workers are held to the PC's installed memory (4 on 16 GB, 6 on 24, 12 on 32, 16 on 64, 24 above).
+
+Frame preparation (on by default)
+- Upload buffers are kept and reused (`LARP_UPLOAD_POOL`), screen-tile programs run only the parts the screen needs
+  (`LARP_INDIRECT_SPLIT`), buffer-ahead notes are taken under a read lock (`LARP_COPYAHEAD_RW`), and streamed
+  textures are made where their read lands (`LARP_TEX_AHEAD`). `=0` turns each off.
+- The present's own list is sent the short way (`LARP_PRESENT_FAST`).
+
+Fixes
+- **Frame generation comes back after the map, menus and loading screens (DLSS, Skodar and FSR frame generation)**
+  (#320, #337). DLSS frame generation checks the card's video memory when it is switched back on after the map or a
+  menu, and on a full card it stayed off; Skodar never checked whether it came back, and FSR's could stay off after a
+  failed start. Now, when the game's world returns without generated frames, the generator is switched off and on
+  again (or its context made again), giving back unused video memory first where the card is short, and again at
+  longer waits while it stays off. The log says `<generator> frame generation: resumed after N s` when it comes back.
+  `LARP_FG_RESUME=0` turns this off.
+- **Crash reports now capture the graphics card's crash data on the next crash** (the one-time capture used to be
+  spent on a start that didn't crash). After a crash without it, DRED stays on until a crash is captured, for at most
+  5 starts (`LARP_D3D12_DRED`).
+- **Audio: `LARP_AUDIO_REVERB=0` no longer silences some dialogue** (#346). It muted every reverb effect of the
+  game, but the game sends some voices (phone, radio, distant ones) only through a short one. Now only the long reverb
+  tails go silent; the short filters and those that carry mostly direct sound keep playing. The log's audio minute line
+  counts both.
+- **Audio on 5.1 and 7.1 speakers** (#352): the log has an `audio: spatial setup` line at the start (the device's
+  channels and speaker mask, what Windows' spatial sound offers and the stereo fallback's state). The game mixes
+  stereo on surround speakers while Windows' Spatial sound is off; until that's fixed, the README says to turn on
+  Dolby Atmos for Home Theater or DTS:X for Home Theater.
+- **Saves: a folder put into the saves folder by hand is no longer deleted at the start** (#350). larp took any
+  folder there without `~` in its name for its own old save layout, copied only the files at its top and removed the
+  rest, so a save slot or version copied in the wrong place lost its contents. Now only a folder with exactly the old
+  layout is converted, the copy is checked first, and the old folder is kept, renamed `<name>.migrated-<date>-<time>`.
+  Any other folder is left as it is, with a line in the log. `LARP_SAVE_MIGRATE=0` turns the conversion off.
+- **Saves are easier to look into.** The log names the save slots found at the start and the folders not read as a
+  save, with why (names only). The bug report has a `saves-tree.txt`: the file and folder names under the saves
+  folder, no contents. The launcher's Data folder picker refuses the game's own data folder (`7952987A`), a saves
+  folder or a folder inside one, and says why: with a saves folder there the game looked one level too deep and
+  started a new game (#350).
+- **Hard square shadow blocks on sunlit faces.** Fused multiply-adds in translated shaders are now a multiply and an
+  add, not DXIL `FMad`: on NVIDIA a tiled shadow program rebuilt a surface's normal wrong under `FMad`, and sunlit
+  faces and skin shadowed themselves in 16 x 16 squares and an X-shaped cross (`LARP_FMA_SPLIT`, on by default; `=0`
+  gives the old form; from the bandaid larp fork). Part of the shader cache key: changing it recompiles every shader.
+- **The graphics driver's background shader compiling, on PCs without Windows Developer Mode.** larp switches it off
+  at the start, but Windows only allows that with Developer Mode on; without it the driver kept re-compiling shaders
+  in the background for minutes. Now the log warns about it, the launcher's
+  System page has a Windows Developer Mode check with a **Turn on (admin)** fix (Windows Settings > System > For developers turns it off
+  again), and until then those threads run at idle priority (`LARP_D3D_BG_IDLE`, `=0` turns it off). (found by
+  cRxw21)
+- AMD cards (RDNA 2, 3 and 4) under Windows: a fix for the device loss (0x887A0006) a few minutes into the world
+  (#345, RX 9070 XT). Pixel shaders read a descriptor's place in the heap from one lane, as the console does, so the
+  driver's compiler cannot make an address outside the heap of it (`LARP_HEAP_FIRST_LANE`, on by default on AMD cards
+  under Windows; `=0` turns it off). Found and fixed by simo292a.
+- DRED (device-removed data) turns itself on for the start after a removal again; the precompile before Play took
+  the mark first.
+- The launcher's logs (`precompile.log` and each `larp-*.log`) show `<user>` in place of your Windows user name, as
+  the bug report does.
+- The shader cache's folder follows the card's real IDs, so a frame generation unlocker no longer makes every shader
+  compile again.
+- Ray tracing: its counts buffer is in card memory.
+- **Audio clicks and pops (from larpcity/larp).** A loud voice moving on to its next stretch of sound no longer clicks
+  at the join (the overlap carried across was cut at full scale). The end of a phone or radio voice no longer gets a
+  short burst of made-up sound, and its last part is no longer lost. Damaged sound data is read more safely.
+- **Ray-traced lamp shadows (Medium and up) without black squares and mosaic in interiors**, without the flickering
+  static at night and with soft edges no longer too light (`LARP_LAMP_SHADOW_FIX`). From zeldapkmn/larp-RT.
+- **Ray-traced sun shadows through trees and other see-through surfaces follow their texture**, so leaves keep their
+  shadow detail; road markings and tire marks no longer shadow the road under them, while fences and gratings still
+  cast shadows (`LARP_SUN_LEAF_ALPHA`). From zeldapkmn/larp-RT.
+- **Global illumination Ultra's reflections without the dark hatched pattern, the multicoloured vertical lines and
+  the ghosting** (`LARP_GI_ULTRA_REFLECT_FIX`). From zeldapkmn/larp-RT.
+  These three are on by default; `=0` turns each off.
+- Fixes with no switch: a read lock's close no longer leaves a write lock open at the same address (a write's last
+  upload was missed); an async call's completion routine is taken before its status is published; a queued
+  DirectStorage read holds its file until it has run; the raw view shifts' table owns its buffer; a released
+  buffer's copy is let go after the buffer table's lock; a pipeline stream's shader bytecode is read unaligned.
+
+For testing (off by default; docs/SWITCHES.md has each)
+- **The mouse turns a minigame's right stick without Alt** (`LARP_NATIVE_MINIGAME_POINTING=1`, #314): while the game
+  has turned the camera off and given the right stick to a minigame (a safe's dial), the mouse points the stick.
+- **Warm manifest** (`LARP_WARM_MANIFEST=1`, or `=verify` to check it): a start passes over the pipelines it would
+  make only for their blob when a file beside the blobs names a blob already on disk, without translating or
+  describing them.
+- **Pipeline progress panel can be hidden** (Settings > Advanced > Pipeline progress, `LARP_HIDE_PIPELINE_BANNER=1`):
+  the panel across the top while pipelines are made is left out; the pipelines and the menu's wait are as before.
+- Small cards: `LARP_VRAM_BUDGET_MB`, `LARP_HEAPS_FREE_RANGES`, `LARP_HEAPS_BUDGET`, `LARP_SMALL_CARD_TRIM`,
+  `LARP_KEPT_AGAIN`, `LARP_SPIKE_GIVE_BACK`, `LARP_RT_REHYDRATE_SLIM`, `LARP_SMALL_CARD_PROMPT` (the launcher's
+  small-card question), `LARP_DLSS_VRAM_RESERVE_MB`.
+- Stability tests: `LARP_FG_COPIES_FREE_ONLY`, `LARP_RT_UPDATE_CHECK`, `LARP_RT_UPDATE_NO_SIZE`, `LARP_VIEW_SLACK`,
+  `LARP_MERGE_RETRY`, `LARP_HEAP_PASS_STAMP_AFTER`, `LARP_REPLACE_FALLBACK`, `LARP_CONSOLE_INSN_EXPIRE`.
+- CPU: `LARP_MIPS_SEND_FAST`, `LARP_MIP_TRIM_FRAME`, `LARP_TEX_EARLY=guarded`, `LARP_FENCE_WAITONADDRESS`,
+  `LARP_LOCK_TRIMS`, `LARP_MENU_HOLD_CAP`, `LARP_PIPELINE_WAIT_BOOST`, `LARP_DRIVERCACHE_INDEX`,
+  `LARP_CARD_DIRTY_LOCKFREE`, `LARP_DESC_SWEEP_OUTSIDE`, `LARP_MIP_RETIRE_ONCE`, `LARP_REFLEX_FG_NOSLEEP`,
+  `LARP_MENU_PREMAKE`, `LARP_DRIVER_CACHE_AT_MENU`, `LARP_GEOMETRY_CHUNK_MB=1` (default 4), `LARP_PREP_AT_CLOSE`
+  (each list's constants, upload blocks and rectangle vertices copied on its own thread as it closes).
+- PCs without GPU upload heaps (Windows 11 22H2 and 23H2): `LARP_CVV_FALLBACK`, `LARP_STAGE_WINDOWS`;
+  `LARP_CARD_MAP=off` simulates such a PC.
+- More `rt_clarity` presets: `max` (for fast cards: one reflection
+  filter pass, 3x reflection range, the shortest global illumination history, nine times the GI cache updates,
+  softer lamp shadow blends), `raw` (the reflection denoiser off into Ray Reconstruction; only while Ray
+  Reconstruction runs, crisp otherwise; `rr_passthrough` still works and no longer needs Developer mode) and `auto`
+  (raw while Ray Reconstruction runs, else crisp).
+- `rt_clarity = gi` (F10 or `LARP_RT_CLARITY=gi`): only the global illumination part of `crisp` (shorter GI history,
+  1.5x GI cache updates), the reflections left as the game has them, to tell GI history apart from the reflection
+  changes.
+- `LARP_GI_BATCH=16` or `24` (or `<iterations>x<batch>`): more global illumination cache samples per update at the
+  same history length (the game's rate is 1x8).
+- `LARP_RR_RT_BLEND=<cap>`: caps the reflection history at global illumination Ultra for Ray Reconstruction (`0.75`
+  about four frames, `0` one frame with the reflection blur skipped).
+- The log lists what each global illumination tier sets (`rt tiers:` lines: the four rows at the start, and the
+  probe spacing, history and cache update rate in effect at each tier change).
+- Benches: `LARP_LIVE_TIME_RESET=1` sets the game's clock back to the session's start time at every live arm flip
+  (`LARP_LIVE_FILE`), so the lighting does not drift between arms.
+- Audio (from larpcity/larp): `LARP_AUDIO_LOCK` (the game's sound buffers kept in memory, against crackle that grows
+  over a long session), `LARP_DSP_AVX2` (the reverb's sums with AVX2 instructions, on processors that have them).
+- Measuring: `LARP_WAIT_PROFILE=1` (the game's waits by place, every 5 s), `LARP_PREP_TIMES=1` (each submission's
+  preparing by stage and step, every 30 s).
+- `LARP_JOIN_WAKE=1` and `=all` are refused with a warning: they crashed the game during world load. `report` still
+  counts. (found by cRxw21)
+- Shader translation (sozialamt, PR #353): `LARP_F16_HOST_ROUND` (16-bit float narrowing by the card's own
+  conversion; exact only where its proof test passes on the card, and it needs native 16-bit shader operations).
+- **From Nipeno's launcher 1.3.4 (thanks, Nipeno):** after an update or a Bring over, the first Prepare that Play
+  starts makes the pipelines you used and every compute pipeline first (`--used-only`), and the next Play's makes the
+  rest; Bring over brings the older folder's whole cache (translated shaders, compiled pipelines, the pipeline lists,
+  `dstorage\`, `images\`) where your cache lacks it, nothing of yours replaced; the window opens where and as big as
+  you left it (while that is still on a connected display); `--print-env` no longer writes settings.ini; F10 texts:
+  the frame generation description names the RTX 40 row as a row, and stale "since 1.x" notes are gone.
+- **The launcher no longer goes online by itself:** the update check at every start is off by default (a new row,
+  Settings > Game & Folders > Check for updates at start, turns it on); Check for updates asks when pressed.
+- **Console defaults, five buttons:** the first start (for a player with no settings from before) and Settings >
+  Graphics > Console defaults... offer **Series S**, **Series X**, **dilih** (the settings dilih-stable is tested and
+  tuned with on our PCs, with Low ray-tracing structures), **PlayStation 5** and **PS5 Pro** (from a datamine of the
+  console versions' settings: PS5 as Series X; PS5 Pro with global illumination High, ray-tracing structures Ultra and
+  distant-light shadows on, while sun and lamp shadows and soft shadows stay Low). **dilih** is the default, picked
+  first; the window also names the console that matches the card (Series S on a laptop GPU or a card under 9.5 GB). Each sets the console, texture detail, ray tracing and the
+  picture keys that go with them; everything else stays. The launcher's Ray tracing row offers Ultra, High and Medium
+  to players again and tags High and Low with their console. (ported from Nipeno's launcher 1.3.4 PR)
+- **Ray-tracing structures at the console's own detail:** `bvh_quality` is no longer held at Low for players; left
+  at default it runs the console's own (High on Series X, Low on Series S), and F10 and settings.ini take its whole
+  list. Sun and lamp shadows stay
+  held at Low and soft shadows keep larp's Low default. F10 tags the structures' values by console ("low (Series S)",
+  "high (Series X)") and marks known issues as "known issue" without an issue number (the description still names
+  it). (ported from Nipeno's launcher 1.3.4 PR)
+- The first start after updating translates the game's shaders afresh once: one file of the
+  shader translator (`emit/lanes.rs`) was not part of what the shader cache checks, so a change there could have kept
+  older translations, also in a cache brought over from an older version. A test now fails when a translator file is
+  missing from the key. (ported from Nipeno's launcher 1.3.4 PR)
 
 ## 1.3 (unreleased)
 - **Card memory near its budget (cards with 8-12 GB):** larp gives its empty geometry and ray-tracing memory blocks back when the card is near its budget (90%) and no longer makes new ones ahead there; new pieces go into the fullest blocks so that blocks empty out and can go. A block a draw needs is still made, and the log says so at most once a minute. `LARP_HEAPS_GIVE_BACK=0` turns it off.

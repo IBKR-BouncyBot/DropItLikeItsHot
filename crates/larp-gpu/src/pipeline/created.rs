@@ -28,8 +28,10 @@
 //! Three files beside the pipelines' blobs. [`FILE`]: [`TAG`], then each record
 //! behind its length. [`SHADERS_FILE`]: the containers the records name.
 //! [`KEY_FILES`]: the keys of the pipelines a draw asked a quad mask
-//! variant of, which the title says only at the draw ([`note_quad`]), and
-//! of those a draw or dispatch was recorded with ([`note_used`]). A
+//! variant of, which the title says only at the draw ([`note_quad`]), of
+//! those a draw or dispatch was recorded with ([`note_used`]), and of those
+//! first asked for while a cinematic ran ([`note_cinematic`], the capture
+//! aid for the shipped cutscene list, `super::cutscene`). A
 //! run appends what the files lack; creations are told apart by the key a
 //! title pipeline has across runs (`make::key_of`: the title's bytes can
 //! differ in their padding). The creating thread only puts its record
@@ -60,10 +62,13 @@ const SHADERS_FILE: &str = "created-shaders.bin";
 const SHADERS_TAG: &[u8; 8] = b"VICPSHD1";
 const CATALOG_BUFFER_CAPACITY: usize = 64 * 1024;
 /// Key lists, a line each: the pipelines a draw asked a quad mask variant
-/// of ([`QUAD`]), and those a draw or dispatch used ([`USED`]).
-const KEY_FILES: [&str; 2] = ["quad-pipelines.txt", "used-pipelines.txt"];
+/// of ([`QUAD`]), those a draw or dispatch used ([`USED`]), and those first
+/// asked for while a cinematic ran ([`CINEMATIC`]).
+const KEY_FILES: [&str; KEY_LISTS] = ["quad-pipelines.txt", "used-pipelines.txt", "cinematic-pipelines.txt"];
+const KEY_LISTS: usize = 3;
 pub(crate) const QUAD: usize = 0;
 pub(crate) const USED: usize = 1;
+pub(crate) const CINEMATIC: usize = 2;
 
 /// The stages a record names, by their number in it.
 const STAGES: [&str; 8] = ["vertex", "pixel", "domain", "hull", "geometry", "compute", "amplification", "mesh"];
@@ -156,8 +161,8 @@ struct Noted {
     fresh: Vec<(String, Vec<u8>)>,
     shaders: HashSet<String>,
     fresh_shaders: Vec<Arc<Shader>>,
-    listed: [HashSet<String>; 2],
-    fresh_listed: [Vec<String>; 2],
+    listed: [HashSet<String>; KEY_LISTS],
+    fresh_listed: [Vec<String>; KEY_LISTS],
 }
 
 impl Noted {
@@ -198,6 +203,14 @@ pub(crate) fn note_used(key: &str) {
     note_key(USED, key);
 }
 
+/// A draw or dispatch asked for the pipeline with `key` for the first time
+/// in the run while a cinematic ran (`crate::place::cinematic`): the
+/// capture aid for the shipped cutscene list (`super::cutscene`,
+/// `scripts/cutscene-pipelines.py`).
+pub(crate) fn note_cinematic(key: &str) {
+    note_key(CINEMATIC, key);
+}
+
 fn note_key(list: usize, key: &str) {
     if super::blobs::dir().is_none() {
         return;
@@ -226,7 +239,7 @@ struct Disk {
     whole: u64,
     shaders: HashSet<String>,
     shaders_whole: u64,
-    listed: [HashSet<String>; 2],
+    listed: [HashSet<String>; KEY_LISTS],
 }
 
 static DISK: Mutex<Option<Disk>> = Mutex::new(None);
@@ -245,7 +258,7 @@ impl Disk {
             whole,
             shaders,
             shaders_whole,
-            listed: [read_keys(dir, QUAD), read_keys(dir, USED)],
+            listed: std::array::from_fn(|list| read_keys(dir, list)),
         })
     }
 }
@@ -331,7 +344,7 @@ fn save_to(
     if fresh.is_empty() && fresh_shaders.is_empty() && fresh_listed.iter().all(Vec::is_empty) {
         return None;
     }
-    let put_back = |new_shaders, new, new_listed: [Vec<String>; 2]| {
+    let put_back = |new_shaders, new, new_listed: [Vec<String>; KEY_LISTS]| {
         if let Some(noted) = noted.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             noted.fresh_shaders.extend::<Vec<_>>(new_shaders);
             noted.fresh.extend::<Vec<_>>(new);
@@ -352,7 +365,7 @@ fn save_to(
     };
     let new_shaders: Vec<_> = fresh_shaders.into_iter().filter(|s| !disk.shaders.contains(&s.hash)).collect();
     let new: Vec<_> = fresh.into_iter().filter(|(key, _)| !disk.keys.contains(key)).collect();
-    let new_listed: [Vec<String>; 2] =
+    let new_listed: [Vec<String>; KEY_LISTS] =
         std::array::from_fn(|i| fresh_listed[i].iter().filter(|key| !disk.listed[i].contains(*key)).cloned().collect());
     if !new_shaders.is_empty() {
         match append_shaders(&dir.join(SHADERS_FILE), disk.shaders_whole, &new_shaders) {
@@ -387,7 +400,7 @@ fn save_to(
         match written {
             Ok(()) => disk.listed[list].extend(new_keys),
             Err(e) => {
-                let mut back: [Vec<String>; 2] = Default::default();
+                let mut back: [Vec<String>; KEY_LISTS] = Default::default();
                 back[list] = new_keys;
                 put_back(Vec::new(), Vec::new(), back);
                 return Some(Err(e));

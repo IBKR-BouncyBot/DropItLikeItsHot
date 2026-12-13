@@ -334,11 +334,21 @@ fn make_ready() -> Option<Ready> {
         return None;
     };
     tracing::info!(mb = size >> 20, "host ray tracing: on, the triangles' positions are copied into a pool");
-    let dwords = COUNTS_DWORDS;
-    let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, u64::from(dwords) * 4)?;
+    let bytes = u64::from(COUNTS_DWORDS) * 4;
+    let place = counts_place(cfg!(feature = "diagnostics"), std::env::var("LARP_RT_COUNTS").ok().as_deref());
+    tracing::info!(?place, "host ray tracing: the counts buffer's memory (LARP_RT_COUNTS=host keeps it in system memory)");
+    let (counts, data) = match place {
+        CountsPlace::Card => (host.uav_buffer(crate::hostmem::Pool::RayTracing, bytes)?, std::ptr::null_mut::<u8>()),
+        CountsPlace::Host => {
+            let (counts, data) = host.shared_buffer(crate::hostmem::Pool::RayTracing, bytes)?;
+            // SAFETY: the mapping of a buffer of that many bytes.
+            unsafe { std::ptr::write_bytes(data, 0, bytes as usize) };
+            (counts, data)
+        }
+    };
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = data;
     crate::host::name(&counts, || "host ray tracing counts".into());
-    // SAFETY: the mapping of a buffer of that many bytes.
-    unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
     let empty = make_empty(host, &device)?;
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
@@ -402,6 +412,26 @@ const _: () = assert!(COUNT_DWORDS <= POSITION_COUNTS_AT);
 
 /// Dwords of the counts buffer.
 const COUNTS_DWORDS: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
+
+/// Where the counts buffer lives. Only a diagnostics build reads it on the CPU (the report's
+/// `counts_data`); elsewhere the shaders alone add to it, and in system memory every one of
+/// their atomics crossed the bus (larpcity/larp #2335 by SteamEngineAmur). `LARP_RT_COUNTS=host` puts it back in
+/// system memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CountsPlace {
+    /// Card memory (DEFAULT heap), which the CPU never reads.
+    Card,
+    /// System memory the CPU maps (`Host::shared_buffer`), as before 1.4.
+    Host,
+}
+
+fn counts_place(diagnostics: bool, switch: Option<&str>) -> CountsPlace {
+    if diagnostics || switch.is_some_and(|v| v.trim().eq_ignore_ascii_case("host")) {
+        CountsPlace::Host
+    } else {
+        CountsPlace::Card
+    }
+}
 
 // ---- the pool ----
 
@@ -959,6 +989,11 @@ struct Structure {
     refits: u32,
     /// A bottom level's [`crate::rtbuilds::inputs`] at its newest build or update; 0 for others.
     inputs: u64,
+    /// With `LARP_RT_UPDATE_CHECK=1`: the build flags (without `PERFORM_UPDATE`) and the
+    /// [`update_signature`] it was built with, which a title update in place must match (larp
+    /// #5464); a copy keeps its source's. `None`: not known, only the level and `ALLOW_UPDATE`
+    /// are checked, as without the switch.
+    built_as: Option<(u32, u64)>,
 }
 
 impl Structure {
@@ -2351,6 +2386,7 @@ fn reuse(dest: u64, hit: cache::Hit) {
             flags: 0,
             refits: 0,
             inputs: 0,
+            built_as: None,
         },
     );
     #[cfg(feature = "diagnostics")]
@@ -2414,7 +2450,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
-        let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
+        let (from_gpu, top, holds, built_as) = (from.gpu, from.top, from.holds.clone(), from.built_as);
         // A prebuilt source's range stays its own until the copy has run: its record may move
         // to another range before then (`LARP_RT_REHYDRATE_SLIM`'s compaction) or end.
         if let Some(lease) = &from.lease {
@@ -2510,6 +2546,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 flags: 0,
                 refits: 0,
                 inputs: 0,
+                built_as,
             },
         );
         C[C_COPIES].fetch_add(1, Ordering::Relaxed);
@@ -3419,11 +3456,36 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let mapped = map_read()
                 .as_ref()
                 .and_then(|m| m.get(&job.dest))
-                .map(|s| (s.top, s.updatable, s.size, s.resource.clone(), s.gpu, s.lease.clone(), (s.shape, s.flags, s.refits, s.inputs)));
+                .map(|s| {
+                    let standing = (s.shape, s.flags, s.refits, s.inputs);
+                    (s.top, s.updatable, s.size, s.resource.clone(), s.gpu, s.lease.clone(), standing, s.built_as)
+                });
             let mut flags = job.flags | if job.compact { ALLOW_COMPACTION } else { 0 };
             let update = flags & 0x20 != 0;
+            // `LARP_RT_UPDATE_CHECK=1`: what this build is, for its update's check and the
+            // structure's next ones.
+            let built_as = update_check().then(|| (flags & !0x20, update_signature(job.top, job.count, &job.geometries)));
             if update && !mapped.as_ref().is_some_and(|s| s.0 == job.top && s.1) {
                 C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
+                flags &= !0x20;
+            } else if update
+                && let (Some((now_flags, now_sig)), Some(Some(was))) = (built_as, mapped.as_ref().map(|s| s.7))
+                && !update_matches(was, now_flags, now_sig)
+            {
+                // An update of a structure built otherwise is undefined in D3D12 (it can remove
+                // the device): a full build in its place.
+                C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
+                if UPDATE_MISMATCHES.fetch_add(1, Ordering::Relaxed) == 0 {
+                    tracing::info!(
+                        dest = format_args!("{:#x}", job.dest),
+                        top = job.top,
+                        built_flags = format_args!("{:#x}", was.0),
+                        flags = format_args!("{now_flags:#x}"),
+                        same_geometry = was.1 == now_sig,
+                        "ray tracing: a title update in place of a structure built with other flags or geometry \
+                         made a full build (LARP_RT_UPDATE_CHECK; said once, counted with the updates without one)"
+                    );
+                }
                 flags &= !0x20;
             }
             // LARP_RT_REFIT: a full build over a bottom level of the same shape the title placed
@@ -3565,8 +3627,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 }
                 range
             };
-            // Its compacted size's qword.
-            let slot = post.as_ref().filter(|_| compactable).map(|p| {
+            // Its compacted size's qword (`LARP_RT_UPDATE_NO_SIZE=1`: none for an update the
+            // title asked no size of).
+            let asks_size = compactable && !(updating && update_no_size() && job.posts.is_empty());
+            let slot = post.as_ref().filter(|_| asks_size).map(|p| {
                 slots += 1;
                 (p.clone(), slots - 1)
             });
@@ -3617,6 +3681,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     flags: flags & !0x20,
                     refits,
                     inputs: job.inputs,
+                    built_as,
                 },
             );
             descs.push((
@@ -3819,8 +3884,134 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     passes
 }
 
+/// `LARP_RT_UPDATE_CHECK=1` (off; larp #5464, as vodka 0.5.3 has it): a title update in place
+/// (`PERFORM_UPDATE`) is recorded only over a structure built with the same build flags
+/// (`ALLOW_COMPACTION` aside, which a compacted copy drops) and the same geometry: its count, each
+/// geometry's type, flags, formats, vertex and index counts and whether it has a transform (a
+/// top level: its instance count). Any other update is a full build. Without it only the level
+/// and `ALLOW_UPDATE` are checked. Read once; live (`larp_core::live`): a structure built while
+/// it was off has no build noted and is updated unchecked until its next build notes one.
+fn update_check() -> bool {
+    larp_core::live::RT_UPDATE_CHECK.on_or(update_check_env)
+}
+
+fn update_check_env() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_RT_UPDATE_CHECK").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(
+                "LARP_RT_UPDATE_CHECK=1: title updates in place are checked against the build flags and geometry the \
+                 structure was built with; a mismatch is a full build"
+            );
+        }
+        on
+    })
+}
+
+/// Title updates made full builds by [`update_check`] (the first is said).
+static UPDATE_MISMATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a structure built as `was` ([`Structure::built_as`]) takes an update in place with
+/// build `flags` (without `PERFORM_UPDATE`) and geometry `signature`.
+fn update_matches(was: (u32, u64), flags: u32, signature: u64) -> bool {
+    let mask = !(0x20 | ALLOW_COMPACTION);
+    was.0 & mask == flags & mask && was.1 == signature
+}
+
+/// What an update in place must keep of a structure's inputs (D3D12: the same geometry count,
+/// types, flags, formats, vertex and index counts, and transforms present or not; a top level's
+/// instance count), hashed; addresses may change. Never 0.
+fn update_signature(top: bool, count: u32, geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (top, count).hash(&mut h);
+    if !top {
+        geometries.len().hash(&mut h);
+        for d in geometries {
+            (d.Type.0, d.Flags.0).hash(&mut h);
+            if d.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES {
+                // SAFETY: a triangles description.
+                let t = unsafe { d.Anonymous.Triangles };
+                (t.VertexFormat.0, t.VertexCount, t.IndexFormat.0, t.IndexCount, t.Transform3x4 != 0).hash(&mut h);
+            } else if d.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS {
+                // SAFETY: an AABBs description.
+                let a = unsafe { d.Anonymous.AABBs };
+                a.AABBCount.hash(&mut h);
+            }
+        }
+    }
+    h.finish() | 1
+}
+
+#[cfg(test)]
+#[test]
+fn an_update_must_match_the_build_it_updates() {
+    let tri = |vertices, indices, index_format, transform, flags| D3D12_RAYTRACING_GEOMETRY_DESC {
+        Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        Flags: flags,
+        Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+            Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                Transform3x4: transform,
+                IndexFormat: index_format,
+                VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                IndexCount: indices,
+                VertexCount: vertices,
+                IndexBuffer: 0,
+                VertexBuffer: Default::default(),
+            },
+        },
+    };
+    let opaque = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+    let base = update_signature(false, 1, &[tri(100, 300, DXGI_FORMAT_R16_UINT, 0, opaque)]);
+    // Addresses may change.
+    let mut moved = tri(100, 300, DXGI_FORMAT_R16_UINT, 0, opaque);
+    moved.Anonymous.Triangles.IndexBuffer = 0x1_0000;
+    assert_eq!(update_signature(false, 1, &[moved]), base);
+    // ALLOW_UPDATE | ALLOW_COMPACTION | PREFER_FAST_TRACE built; ALLOW_COMPACTION may differ.
+    assert!(update_matches((0x7, base), 0x5, base));
+    assert!(update_matches((0x5, base), 0x7, base));
+    assert!(!update_matches((0x5, base), 0x9, base), "PREFER_FAST_BUILD in place of FAST_TRACE");
+    for other in [
+        tri(101, 300, DXGI_FORMAT_R16_UINT, 0, opaque),
+        tri(100, 303, DXGI_FORMAT_R16_UINT, 0, opaque),
+        tri(100, 300, DXGI_FORMAT_R32_UINT, 0, opaque),
+        tri(100, 300, DXGI_FORMAT_R16_UINT, 0x1000, opaque),
+        tri(100, 300, DXGI_FORMAT_R16_UINT, 0, D3D12_RAYTRACING_GEOMETRY_FLAG_NONE),
+    ] {
+        assert!(!update_matches((0x5, base), 0x5, update_signature(false, 1, &[other])));
+    }
+    // A top level: its instance count.
+    let tlas = update_signature(true, 10, &[]);
+    assert!(update_matches((0x1, tlas), 0x1, tlas));
+    assert!(!update_matches((0x1, tlas), 0x1, update_signature(true, 11, &[])));
+}
+
 /// D3D12's (and the title's build descriptions') `ALLOW_COMPACTION` build flag.
 const ALLOW_COMPACTION: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION.0 as u32;
+
+/// `LARP_RT_UPDATE_NO_SIZE=1` (off; a lead from vodka 0.2.2, which tied these queries to NVIDIA
+/// Xid 109 hangs): an update in place of a bottom or top level built with `ALLOW_COMPACTION`
+/// asks the card for no compacted size of its own (D3D12 post-build information) unless the
+/// title asked for one; a compaction copy is then sized from the full build's size, as the title
+/// sizes its destination. Without it every such update writes its compacted size. Read once;
+/// live (`larp_core::live`): each update keeps the size slot it was recorded with.
+fn update_no_size() -> bool {
+    larp_core::live::RT_UPDATE_NO_SIZE.on_or(update_no_size_env)
+}
+
+fn update_no_size_env() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_RT_UPDATE_NO_SIZE").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(
+                "LARP_RT_UPDATE_NO_SIZE=1: ray-tracing updates in place ask for no compacted size the title did not ask for"
+            );
+        }
+        on
+    })
+}
 
 /// A [`PostBuild`] of `qwords` qwords, zeroed; `None` (counted: no buffer) when it cannot be
 /// made, and then the call's structures have no compacted size.
@@ -5666,5 +5857,18 @@ mod tests {
         assert!(before_builds_barrier(true, false, false, false, false));
         assert!(before_builds_barrier(true, false, true, true, false));
         assert!(before_builds_barrier(true, false, true, false, true));
+    }
+
+    /// The counts buffer is in card memory unless a diagnostics build reads it or
+    /// `LARP_RT_COUNTS=host` asks for system memory (larpcity/larp #2335).
+    #[test]
+    fn counts_in_card_memory_unless_read_or_asked() {
+        use super::{CountsPlace, counts_place};
+        assert_eq!(counts_place(false, None), CountsPlace::Card);
+        assert_eq!(counts_place(false, Some("")), CountsPlace::Card);
+        assert_eq!(counts_place(false, Some("card")), CountsPlace::Card);
+        assert_eq!(counts_place(false, Some(" HOST ")), CountsPlace::Host);
+        assert_eq!(counts_place(true, None), CountsPlace::Host);
+        assert_eq!(counts_place(true, Some("card")), CountsPlace::Host);
     }
 }

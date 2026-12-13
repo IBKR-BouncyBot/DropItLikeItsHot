@@ -45,6 +45,9 @@ pub type SpatialInitFn =
     unsafe extern "system" fn(*mut c_void, *mut c_void, u32, u32, *const c_void) -> u32;
 
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+/// The `audio: spatial setup` lines said, at most [`SETUP_LINES`] (a setup again at each device change).
+static SETUP_SAID: AtomicUsize = AtomicUsize::new(0);
+const SETUP_LINES: usize = 8;
 static FORCE_STEREO_ADDR: AtomicUsize = AtomicUsize::new(0);
 
 /// Installs the detour for [`larp_game::hooks::SpatialAudioInit`] before any
@@ -192,6 +195,17 @@ unsafe extern "system" fn hook_spatial_init(
     // SAFETY: forwarding the title's exact arguments to the original function.
     let ret = unsafe { orig(this, device, headphones, device_changed, config) };
     if ret & 0xFF != 0 {
+        // One line on what the device offers (issue #352); read-only, and never in the title's way.
+        #[cfg(windows)]
+        if SETUP_SAID.fetch_add(1, Ordering::Relaxed) < SETUP_LINES {
+            let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // SAFETY: the title's live device for this call.
+                unsafe { win_probe::say_setup(device, headphones, device_changed) }
+            }));
+            if said.is_err() {
+                tracing::warn!("audio: spatial setup: its line failed");
+            }
+        }
         return ret;
     }
 
@@ -268,7 +282,7 @@ mod win_probe {
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Media::Audio::{
         DEVICE_STATE_ACTIVE, IAudioClient, IMMDevice, IMMDeviceEnumerator, ISpatialAudioClient,
-        MMDeviceEnumerator, eRender,
+        MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eRender,
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
@@ -407,6 +421,91 @@ mod win_probe {
             mix_format,
             spatial,
         }
+    }
+
+    /// `WAVE_FORMAT_EXTENSIBLE`: a format whose channel mask follows.
+    const EXTENSIBLE: u16 = 0xFFFE;
+
+    /// A format's channels, rate, bits, tag and (extensible) channel mask.
+    ///
+    /// # Safety
+    /// `fmt` is null or a format of `cbSize` extra bytes.
+    unsafe fn format(fmt: *const WAVEFORMATEX) -> Option<(u16, u32, u16, u16, Option<u32>)> {
+        if fmt.is_null() {
+            return None;
+        }
+        // SAFETY: the caller's; packed, so read unaligned.
+        let f = unsafe { fmt.read_unaligned() };
+        let mask = (f.wFormatTag == EXTENSIBLE && f.cbSize >= 22)
+            // SAFETY: an extensible format holds the larger structure.
+            .then(|| unsafe { fmt.cast::<WAVEFORMATEXTENSIBLE>().read_unaligned() }.dwChannelMask);
+        Some((f.nChannels, f.nSamplesPerSec, f.wBitsPerSample, f.wFormatTag, mask))
+    }
+
+    /// The success path's `audio: spatial setup` line (issue #352: a 5.1 receiver played stereo unless
+    /// Windows' Spatial sound was Dolby Atmos, and the log said nothing of the setup): the device's
+    /// mix format and channel mask, the spatial client's static object mask, its most dynamic
+    /// objects and its first object format, the title's headphones flag and the force-stereo byte.
+    /// The format the title asks its stream for is not seen here (it opens the stream itself).
+    /// Read-only queries.
+    ///
+    /// # Safety
+    /// `device` is null or the title's live `IMMDevice*`, borrowed for the call.
+    pub(super) unsafe fn say_setup(device: *mut c_void, headphones: u32, device_changed: u32) {
+        if device.is_null() {
+            tracing::info!("audio: spatial setup: done with no device given");
+            return;
+        }
+        // SAFETY: the caller's device; `ManuallyDrop`: never released here.
+        let device: ManuallyDrop<IMMDevice> = ManuallyDrop::new(unsafe { IMMDevice::from_raw(device) });
+        // SAFETY: plain queries of the device; the mix format is freed after it is read.
+        let mix = unsafe {
+            device.Activate::<IAudioClient>(CLSCTX_ALL, None).ok().and_then(|c| c.GetMixFormat().ok()).and_then(|fmt| {
+                let read = format(fmt);
+                CoTaskMemFree(Some(fmt as *const c_void));
+                read
+            })
+        };
+        // SAFETY: plain queries of the spatial client; the enumerator owns its formats.
+        let (static_mask, dynamic, object) = unsafe {
+            match device.Activate::<ISpatialAudioClient>(CLSCTX_ALL, None) {
+                Ok(c) => (
+                    c.GetNativeStaticObjectTypeMask().ok().map(|m| m.0),
+                    c.GetMaxDynamicObjectCount().ok(),
+                    // (read while the enumerator, which owns it, lives)
+                    c.GetSupportedAudioObjectFormatEnumerator().ok().and_then(|e| e.GetFormat(0).ok().and_then(|f| format(f))),
+                ),
+                Err(_) => (None, None, None),
+            }
+        };
+        let force_stereo = FORCE_STEREO_ADDR.load(Ordering::Acquire) as *const u8;
+        // SAFETY: the title's force-stereo byte (its image, mapped), read only.
+        let force_stereo = (!force_stereo.is_null()).then(|| unsafe { force_stereo.read_volatile() });
+        let fmt = |f: Option<(u16, u32, u16, u16, Option<u32>)>| match f {
+            Some((ch, hz, bits, tag, mask)) => format!(
+                "{ch} ch {hz} Hz {bits} bit tag {tag:#06x}{}",
+                mask.map_or(String::new(), |m| format!(", channel mask {m:#x}"))
+            ),
+            None => "not read".to_owned(),
+        };
+        let or = |v: Option<String>| v.unwrap_or_else(|| "not read".to_owned());
+        let stereo_risk = dynamic == Some(0) && mix.is_some_and(|m| m.0 >= 6);
+        tracing::info!(
+            "audio: spatial setup: device mix format {}; spatial static object mask {}, max dynamic objects {}, object \
+             format {}; headphones {headphones}, device changed {device_changed}, force stereo {}; the format the title \
+             asks its stream for is not seen here (it opens its stream itself){}",
+            fmt(mix),
+            or(static_mask.map(|m| format!("{m:#x}"))),
+            or(dynamic.map(|d| d.to_string())),
+            fmt(object),
+            or(force_stereo.map(|b| b.to_string())),
+            if stereo_risk {
+                "; with no dynamic objects on a speaker setup of 6 or more channels the game may mix stereo: Windows' \
+                 Spatial sound set to Dolby Atmos for Home Theater or DTS:X for Home Theater gives it surround (#352)"
+            } else {
+                ""
+            }
+        );
     }
 
     /// Diagnoses the failed default endpoint and attempts recovery via

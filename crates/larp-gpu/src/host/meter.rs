@@ -63,6 +63,8 @@ impl Meter {
 
     /// Counts a presented frame.
     pub(super) fn frame(&mut self, hwnd: HWND) {
+        // `LARP_LIVE_FILE`: switches the file changed come in force here, between frames.
+        larp_core::live::frame();
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
@@ -80,6 +82,7 @@ impl Meter {
             self.copy_stats_frames += 1;
         }
         self.plots.frame();
+        crate::list::thin_frame(now); // `LARP_DEFER_LISTS=auto`: who translates, tried by the frames
         crate::overlay::perf::frame();
         crate::cardzones::frame();
         crate::copyslab::frame(); // `LARP_COPY_SLABS`: per-frame counts, the worker's nudge
@@ -92,6 +95,7 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
+        crate::frame::DRAWS_PER_FRAME.store(draws.min(f64::from(u32::MAX)) as u32, Ordering::Relaxed);
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
         let [cpu, gpu] = [0, 1].map(|i| {
@@ -132,16 +136,21 @@ impl Meter {
         {
             let m = |i: usize| crate::shadow::MAPPED[i].load(Ordering::Relaxed);
             let c = |i: usize| SCRATCH_ON_CARD[i].load(Ordering::Relaxed);
+            let st = |i: usize| crate::shadow::STAGED[i].load(Ordering::Relaxed);
             tracing::debug!(
                 "buffers in the card's memory that the CPU maps (GPU upload heaps), since the start: windows outside buffers \
                  {} MB alive ({} made, {} left in the PC's memory for room), {} declarations of \
-                 shader writes to them (the CPU reads those over the bus); list scratch {} chunks {} MB",
+                 shader writes to them (the CPU reads those over the bus); list scratch {} chunks {} MB; windows staged \
+                 (LARP_STAGE_WINDOWS) {} MB alive ({} made, {} left read over the bus for room)",
                 m(0) >> 20,
                 m(1),
                 m(2),
                 m(3),
                 c(0),
-                c(1) >> 20
+                c(1) >> 20,
+                st(0) >> 20,
+                st(1),
+                st(2),
             );
             let r = crate::shadow::MAPPED_READ.each_ref().map(|r| r.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
             tracing::debug!(
@@ -212,6 +221,8 @@ impl Meter {
         }
         late_line(frames);
         crate::submitzones::times_line(frames);
+        // `LARP_PREP_TIMES`: its 30 s line, over the frames of those 30 s.
+        crate::preptimes::second(frames);
         #[cfg(feature = "diagnostics")]
         crate::queues::line(frames);
         #[cfg(feature = "diagnostics")]
@@ -238,9 +249,11 @@ impl Meter {
         crate::texplaces::second();
         crate::keptagain::second();
         crate::drivercache::second();
+        crate::cpuports::second();
         crate::barriers::loom_second(frames);
         crate::memwatch::start();
         super::objects_line();
+        super::uploadpool::second();
         crate::heapfeed::line(frames);
         crate::shadow::object_direct_line(frames);
         copy_line(frames);
@@ -428,6 +441,7 @@ impl Meter {
             crate::copyslab::report(); // `LARP_COPY_SLABS`, `LARP_ONE_MAKER`
             crate::heaps::ahead_report(); // `LARP_HEAP_AHEAD`
             crate::posfetch::report(frames5);
+            crate::waitprof::report(frames5); // `LARP_WAIT_PROFILE`
             crate::rtbuilds::report(frames5);
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();

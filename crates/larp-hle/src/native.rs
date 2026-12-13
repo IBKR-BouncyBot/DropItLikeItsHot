@@ -1,13 +1,13 @@
-//! Native keyboard and mouse (`crate::native_input`, `LARP_NATIVE_INPUT=1`):
-//! shared state between `native_input` and `gameinput` / `mouselook` so keys
-//! and mouse clicks reach the game natively instead of through the stand-in
-//! gamepad.
+//! From native-truekeys (Night6767's fork of FiveNine/truekeys, MIT; github.com/Night6767/native-truekeys),
+//! adapted to larp frontier's tree.
 //!
-//! From Night6767/native-truekeys (`Night6767/src/native.rs`, MIT, (c) the
-//! truekeys contributors: Night6767 and FiveNine), adapted: `mousehook` is our
-//! `mouselook`, the map's native click is not made (our map mouse presses A),
-//! and the bindings file defaults to one made from controls.ini
-//! ([`bindings_path`]).
+//! Native keyboard and mouse (`apps/larp` `native_input`, `LARP_NATIVE_INPUT=1`):
+//! shared state between `apps/larp`'s `native_input` module and `larp-hle`'s
+//! `gameinput` / `mouselook` hooks so keys and mouse clicks reach the game
+//! natively instead of through the stand-in gamepad.
+
+// Ported whole: some of its parts (research reports, a pad fallback) are not called here.
+#![allow(dead_code)]
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -38,15 +38,58 @@ pub fn enabled() -> bool {
     *ON
 }
 
-/// The mouse camera goes through the game's look actions (`LARP_NATIVE_CAMERA=1`);
-/// `mousehook` then only observes and disables the game's look acceleration.
+/// The mouse camera goes through the game's look actions (`LARP_NATIVE_CAMERA=1`); `mouselook` then
+/// only observes and disables the game's look acceleration. Off by default again (8 Dec): the
+/// frame generation flicker it was made for came from smooth frame pacing, not the 1:1 look, and
+/// the 1:1 look feels better.
 pub fn native_camera() -> bool {
     static ON: LazyLock<bool> =
         LazyLock::new(|| std::env::var_os("LARP_NATIVE_CAMERA").is_some_and(|v| v == "1"));
     *ON
 }
 
-/// Called from `gameinput::mouse` on every relative `WM_INPUT` mouse packet.
+/// The mouse's look speed set in F10 (Bindings, f32 bits; 0: the start's, bindings.ini's).
+static LOOK_SPEED: AtomicU32 = AtomicU32::new(0);
+
+/// The look speed F10 set this run, if it did.
+pub fn look_speed() -> Option<f32> {
+    let v = f32::from_bits(LOOK_SPEED.load(Relaxed));
+    (v > 0.0).then_some(v)
+}
+
+/// F10 sets the look speed (a multiplier, 1.000 the default): at once, for both cameras.
+pub fn set_look_speed(v: f32) {
+    LOOK_SPEED.store(v.to_bits(), Relaxed);
+    crate::mouselook::set_sensitivity_multiplier(v);
+}
+
+/// Whether the mouse fed the camera anything at its last feed (native camera), for the turn cap's
+/// check that the look block holds a turn, not a heading (`crate::mouselook`).
+static FED_DX: AtomicI32 = AtomicI32::new(0);
+static FED_DY: AtomicI32 = AtomicI32::new(0);
+
+/// The mouse counts the native camera fed at its last feed.
+pub fn note_fed(dx: i32, dy: i32) {
+    FED_DX.store(dx, Relaxed);
+    FED_DY.store(dy, Relaxed);
+}
+
+pub(crate) fn fed() -> bool {
+    FED_DX.load(Relaxed) != 0 || FED_DY.load(Relaxed) != 0
+}
+
+/// The share `part` (0 to 1) of the last feed that the turn cap held back, given to the next
+/// feeds: a fast flick turns the whole way, spread over frames, instead of being cut short.
+#[allow(dead_code)] // the turn cap no longer carries (absolute since 9 Dec)
+pub(crate) fn carry(part: f32) {
+    let part = part.clamp(0.0, 1.0);
+    let dx = (FED_DX.load(Relaxed) as f32 * part).round() as i32;
+    let dy = (FED_DY.load(Relaxed) as f32 * part).round() as i32;
+    DX.fetch_add(dx, Relaxed);
+    DY.fetch_add(dy, Relaxed);
+}
+
+/// Called from `mouselook` on every relative `WM_INPUT` mouse packet.
 pub(crate) fn on_raw_motion(dx: i32, dy: i32, captured: bool) {
     TL_DX.fetch_add(dx, Relaxed);
     TL_DY.fetch_add(dy, Relaxed);
@@ -56,7 +99,7 @@ pub(crate) fn on_raw_motion(dx: i32, dy: i32, captured: bool) {
     }
 }
 
-/// Called from `gameinput::mouse` on `WM_MOUSEWHEEL` (both captured and in menus).
+/// Called from `gameinput::mnk` on `WM_MOUSEWHEEL` (both captured and in menus).
 pub(crate) fn on_wheel(delta: i32) {
     TL_WHEEL.fetch_add(delta, Relaxed);
     MENU_SCROLL.fetch_add(delta, Relaxed);
@@ -77,10 +120,20 @@ pub fn wheel(held: bool) -> Option<(f32, f32)> {
             DX.store(0, Relaxed);
             DY.store(0, Relaxed);
         }
-        let x = at.0 + DX.swap(0, Relaxed) as f32 / 120.0;
-        let y = at.1 - DY.swap(0, Relaxed) as f32 / 120.0;
-        let length = x.hypot(y).max(1.0);
-        *at = (x / length, y / length);
+        // An artificial stick that stays on its rim: the mouse turns it round (hot-wiring's
+        // circles, the wheel's slots) and a move back toward the middle does not pull it back
+        // through it, as the plain sum (clamped to the circle) did. It starts in the middle and
+        // leaves it with the first clear move.
+        let (dx, dy) = (DX.swap(0, Relaxed) as f32 / 120.0, -(DY.swap(0, Relaxed) as f32) / 120.0);
+        let (x, y) = (at.0 + dx, at.1 + dy);
+        let length = x.hypot(y);
+        if at.0.hypot(at.1) < 0.999 && length < 0.05 {
+            *at = (x, y);
+            return *at;
+        }
+        if length > 0.0 {
+            *at = (x / length, y / length);
+        }
         *at
     })
 }
@@ -88,38 +141,7 @@ pub fn wheel(held: bool) -> Option<(f32, f32)> {
 /// Whether the game holds the mouse (play, not a menu): native mouse buttons
 /// are fed only then; in menus the clicks stay the menu's.
 pub fn mouse_captured() -> bool {
-    crate::modules::gameinput::mouse_captured()
-}
-
-/// The native bindings file: `LARP_NATIVE_BINDINGS`, else the one larp makes from
-/// controls.ini (the owner's keymap with the user's lines over it) the first time it is
-/// asked for, in the temporary folder; `None` if it could not be written.
-pub fn bindings_path() -> Option<std::ffi::OsString> {
-    static MADE: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
-    if let Some(given) = std::env::var_os("LARP_NATIVE_BINDINGS") {
-        return Some(given);
-    }
-    MADE.get_or_init(|| {
-        let text = crate::modules::gameinput::native_bindings_text()?;
-        let path = std::env::temp_dir().join("larp-native-bindings.ini");
-        match std::fs::write(&path, text) {
-            Ok(()) => {
-                tracing::info!(path = %path.display(), "native input: bindings made from controls.ini");
-                Some(path.into_os_string())
-            }
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "native input: the bindings made from controls.ini were not written");
-                None
-            }
-        }
-    })
-    .clone()
-}
-
-/// The world map's short click as a native accept: not made here (our map mouse,
-/// `gameinput::menumouse`, presses A for it), so never.
-pub fn take_native_click() -> bool {
-    false
+    crate::mouselook::captured()
 }
 
 /// Scroll wheel notches since the last call (up positive, 120 units per notch).
@@ -166,6 +188,11 @@ pub fn look_zoom() -> f32 {
     crate::mouselook::look_zoom()
 }
 
+// --- larp-dilih: the pads under native keyboard and mouse (controller support kept) ---
+// Not in larp-frontier: frontier's native input gives the keys the pad entries' second sources, and with it
+// on a pad's sticks (issue 240), R2 (1.3 RC4) and buttons whose entries took keys no longer reached the game.
+// larp-dilih's fix from 1.3 carried over: `native_input` feeds these sources the pads' values too.
+
 /// The host pads' sticks as the title gets them (left x, y, right x, y; + right, + up), from
 /// `gameinput`'s poll. Native input's sources took the sticks' place in the game's mappings
 /// (`native_input::patch_seconds`: movement, camera, menus, aircraft axes), so the pad's
@@ -184,9 +211,35 @@ pub(crate) fn set_pad_sticks(sticks: [f32; 4]) {
     }
 }
 
+/// The mouse as the menus' right stick (`gameinput::mnk`, `LARP_MENU_STICK_MOUSE`; x, y, + right,
+/// + up), at rest while it is not.
+static MENU_STICK: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+
+pub(crate) fn set_menu_stick(stick: [f32; 2]) {
+    for (slot, v) in MENU_STICK.iter().zip(stick) {
+        slot.store(v.to_bits(), Relaxed);
+    }
+}
+
 /// The host pads' left or right stick for native input's sources, in this game's signs
-/// (+ right, + down), past a radial dead zone; at rest with `LARP_NATIVE_PAD_STICKS=0`.
+/// (+ right, + down), past a radial dead zone; at rest with `LARP_NATIVE_PAD_STICKS=0`. The right
+/// one has the menus' mouse stick added (`LARP_MENU_STICK_MOUSE`, after the dead zone: the mouse
+/// has no drift).
 pub fn pad_stick(right: bool) -> [f32; 2] {
+    let menu = if right {
+        let [x, y] = [0, 1].map(|i| f32::from_bits(MENU_STICK[i].load(Relaxed)));
+        [x, -y]
+    } else {
+        [0.0; 2]
+    };
+    let stick = pads_stick(right);
+    if menu == [0.0; 2] {
+        return stick;
+    }
+    [(stick[0] + menu[0]).clamp(-1.0, 1.0), (stick[1] + menu[1]).clamp(-1.0, 1.0)]
+}
+
+fn pads_stick(right: bool) -> [f32; 2] {
     static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("LARP_NATIVE_PAD_STICKS").is_none_or(|v| v != "0"));
     if !*ON {
         return [0.0; 2];
@@ -276,6 +329,12 @@ mod pad_stick_tests {
         assert!(x == 0.0 && (y + 0.5).abs() < 1e-6, "half way past the dead zone, sign kept: {y}");
         super::set_pad_sticks([0.0, 1.0, 0.0, 0.0]);
         assert_eq!(super::pad_stick(false), [0.0, -1.0], "pushed up is - in the game's signs");
+        assert_eq!(super::pad_stick(true), [0.0, 0.0]);
+        // The menus' mouse stick (+ up) joins the right stick in the game's signs (+ down).
+        super::set_menu_stick([0.5, 0.5]);
+        assert_eq!(super::pad_stick(true), [0.5, -0.5]);
+        assert_eq!(super::pad_stick(false), [0.0, -1.0], "the left stick is the pad's alone");
+        super::set_menu_stick([0.0; 2]);
         assert_eq!(super::pad_stick(true), [0.0, 0.0]);
         assert_eq!(super::take_pad_fed_peak(), 1.0);
     }

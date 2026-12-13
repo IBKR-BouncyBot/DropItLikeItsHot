@@ -566,7 +566,7 @@ impl Hosted {
     /// and the completion of its level set.
     pub(crate) fn drained(&self) {
         self.ready.store(true, Relaxed);
-        if crate::texearly::on() {
+        if crate::texearly::used() {
             crate::texearly::drained(&self.early);
         }
     }
@@ -587,7 +587,7 @@ impl Hosted {
             .get_or_init(|| {
                 // `LARP_TEX_EARLY=1`: one made early is taken, one being
                 // made early waited for; from here on none is made early.
-                if crate::texearly::on()
+                if crate::texearly::used()
                     && let Some(made) = crate::texearly::take(&self.early)
                 {
                     return Some(made);
@@ -722,7 +722,7 @@ impl Drop for Hosted {
     fn drop(&mut self) {
         // `LARP_TEX_EARLY=1`: one made early that `made` never took is
         // retired as made.
-        let early = if crate::texearly::on() {
+        let early = if crate::texearly::used() {
             crate::texearly::drained(&self.early);
             self.early.early.close()
         } else {
@@ -897,7 +897,7 @@ enum Bytes {
     Reading,
     /// In upload memory (the buffer and the offset in it; none: they could
     /// not be detiled, no copy), with the bytes counted against [`BOUND`].
-    Read(Option<(ID3D12Resource, u64)>, u64),
+    Read(Option<(Arc<crate::host::uploadpool::PooledUpload>, u64)>, u64),
     /// Their memory was released first: no copy, only the move to the
     /// shader-read state.
     Dropped,
@@ -1069,8 +1069,8 @@ fn send_late(late: &Arc<Late>) {
 }
 
 struct Arena {
-    buffer: ID3D12Resource,
-    data: *mut u8,
+    /// (Back to the pool, `LARP_UPLOAD_POOL=1`, when its last upload is retired.)
+    upload: Arc<crate::host::uploadpool::PooledUpload>,
     used: u64,
 }
 
@@ -1105,28 +1105,25 @@ enum Want {
 
 /// Upload memory made for a [`Want`], with no lock held ([`make_upload`]).
 enum Made {
-    Own(ID3D12Resource, *mut u8),
+    Own(Arc<crate::host::uploadpool::PooledUpload>),
     Arena(Arena),
 }
 
 /// A cut of upload memory: the buffer, the offset in it, where the CPU
 /// writes the bytes.
-type Cut = (ID3D12Resource, u64, *mut u8);
+type Cut = (Arc<crate::host::uploadpool::PooledUpload>, u64, *mut u8);
 
 /// The upload memory `want` asks for. Called with no lock held: a creation
 /// is a driver call.
 fn make_upload(want: Want) -> Option<Made> {
     let host = crate::host::host()?;
     Some(match want {
-        Want::Own(len) => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, len)?;
-            Made::Own(buffer, data)
-        }
-        Want::Arena => {
-            let (buffer, data) = host.upload_buffer(crate::hostmem::Pool::Upload, ARENA)?;
-            crate::host::name(&buffer, || "texture events' upload memory".into());
-            Made::Arena(Arena { buffer, data, used: 0 })
-        }
+        // (`LARP_UPLOAD_POOL=1`: from the pool; off: made at its size, as before. Atlas v1.9 C60)
+        Want::Own(len) => Made::Own(crate::host::uploadpool::PooledUpload::take(host, len, "")?),
+        Want::Arena => Made::Arena(Arena {
+            upload: crate::host::uploadpool::PooledUpload::take(host, ARENA, "texture events' upload memory")?,
+            used: 0,
+        }),
     })
 }
 
@@ -1140,7 +1137,10 @@ impl Queue {
     fn cut(&mut self, len: u64, made: Option<Made>) -> Result<(Cut, Option<Made>), Want> {
         if len > OWN_UPLOAD {
             return match made {
-                Some(Made::Own(buffer, data)) => Ok(((buffer, 0, data), None)),
+                Some(Made::Own(upload)) => {
+                    let data = upload.data();
+                    Ok(((upload, 0, data), None))
+                }
                 _ => Err(Want::Own(len)),
             };
         }
@@ -1157,7 +1157,7 @@ impl Queue {
         let at = a.used;
         a.used += len;
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
-        Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
+        Ok(((a.upload.clone(), at, unsafe { a.upload.data().add(at as usize) }), spare))
     }
 }
 
@@ -2906,9 +2906,47 @@ pub(crate) fn slots_showing(address: u64) -> Vec<u64> {
     with_registry(|r| r.by_address.get(&address).map(|v| v.iter().map(|(h, _)| *h).collect()).unwrap_or_default())
 }
 
+/// Every title slot (once, first seen first) whose host slot shows a texture of an entry at one
+/// of `addresses`, under one lock of the registry (`LARP_MIP_RETIRE_ONCE`; larpcity/larp #5399).
+pub(crate) fn slots_showing_batch(addresses: &[u64]) -> Vec<u64> {
+    if addresses.is_empty() {
+        return Vec::new();
+    }
+    with_registry(|r| collect_slots_showing(addresses, &r.by_address))
+}
+
+/// [`slots_showing_batch`] over the registry's `by_address`.
+fn collect_slots_showing<T>(addresses: &[u64], by_address: &BTreeMap<u64, Vec<(u64, T)>>) -> Vec<u64> {
+    let mut seen_addresses = crate::host::FastSet::default();
+    let mut seen_slots = crate::host::FastSet::default();
+    let mut out = Vec::new();
+    for &address in addresses {
+        if !seen_addresses.insert(address) {
+            continue;
+        }
+        for &(slot, _) in by_address.get(&address).into_iter().flatten() {
+            if seen_slots.insert(slot) {
+                out.push(slot);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn slots_showing_batch_gives_each_slot_once() {
+    let mut by_address: BTreeMap<u64, Vec<(u64, ())>> = BTreeMap::new();
+    by_address.insert(0x1000, vec![(11, ()), (12, ())]);
+    by_address.insert(0x2000, vec![(12, ()), (13, ())]);
+    by_address.insert(0x3000, vec![(14, ())]);
+    assert_eq!(collect_slots_showing(&[0x1000, 0x9999, 0x2000, 0x1000], &by_address), vec![11, 12, 13]);
+    assert!(collect_slots_showing(&[], &by_address).is_empty());
+}
+
 /// `len` bytes of the upload memory the registry's copies are cut from: the
 /// buffer, the offset in it, where the CPU writes them (`crate::mips`).
-pub(crate) fn upload_memory(len: u64) -> Option<(ID3D12Resource, u64, *mut u8)> {
+pub(crate) fn upload_memory(len: u64) -> Option<(Arc<crate::host::uploadpool::PooledUpload>, u64, *mut u8)> {
     upload_then(len, |_| true, |_, cut| cut)
 }
 
@@ -3038,7 +3076,7 @@ pub(crate) struct ObjectUpload {
     pub(crate) host: Arc<crate::resource::HostTexture>,
     /// The upload memory, and per subresource the footprint of its bytes
     /// in it.
-    pub(crate) buffer: ID3D12Resource,
+    pub(crate) buffer: Arc<crate::host::uploadpool::PooledUpload>,
     pub(crate) copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
 }
 // SAFETY: D3D12 resources are free-threaded.
@@ -3918,7 +3956,7 @@ pub(crate) struct Upload {
     pub(crate) hosted: Arc<Hosted>,
     /// The upload memory and the offset of its bytes, with the shape that
     /// lays them out; none: no copy.
-    from: Option<(ID3D12Resource, u64, Arc<Shape>)>,
+    from: Option<(Arc<crate::host::uploadpool::PooledUpload>, u64, Arc<Shape>)>,
     /// With a copy (`LARP_LEVELS_AFTER_COPY`): the texture's address and the
     /// first level its read found all there ([`publish`]).
     publish: Option<(u64, u32)>,
@@ -3929,7 +3967,7 @@ unsafe impl Send for Upload {}
 impl Upload {
     /// The upload memory it copies from, to hold until its submission
     /// finished.
-    pub(crate) fn buffer(&self) -> Option<ID3D12Resource> {
+    pub(crate) fn buffer(&self) -> Option<Arc<crate::host::uploadpool::PooledUpload>> {
         self.from.as_ref().map(|(buffer, _, _)| buffer.clone())
     }
 
@@ -3948,7 +3986,7 @@ impl Upload {
                 (sub, footprint)
             })
             .collect();
-        Some((buffer, copies))
+        Some((buffer.resource(), copies))
     }
 }
 

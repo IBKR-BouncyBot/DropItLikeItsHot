@@ -1,0 +1,69 @@
+dilih-stable 1.4 - saves
+========================
+
+Your saves live in your user folder, %LOCALAPPDATA%\dilih-stable\data\7952987A\saves, shared by every
+version of dilih-stable. The launcher's Saves tab manages them. Nothing there is ever deleted outright:
+every change first makes a backup of all your saves in %LOCALAPPDATA%\dilih-stable\backups, and what is
+taken away is moved there. None of it works while the game runs (close the game first).
+
+
+Your slots
+----------
+The Saves tab lists the game's save slots, newest first, with the name the game gave each save (the
+mission, or "(Autosave) ..."), when it was written and its size. The star marks the newest one.
+The game's profile (Player, SettingsProfileSettings) is not a slot; it always stays with your saves.
+
+Play this save
+  The game's Continue always loads your newest save. To play an older one, press Play, then in the game
+  open Load Game in the game's menus and pick it. The launcher does not try to make an
+  old save "newest": the game keeps the time of each save inside the save itself, and the launcher never
+  changes what is in a save. As soon as you save in the game, that save is the newest.
+
+Export...
+  The slot into a zip you choose: to keep, or to take to another PC.
+
+Duplicate
+  A copy of the slot in the first free slot (0 to 14; slot 15 is the game's autosave).
+
+Delete...
+  Moves the slot into the backups folder. "Restore a backup" (the one named "deleted SARC....") puts it
+  back.
+
+Note...
+  A note of your own on the slot, shown on the Saves tab only (it is not written into the save).
+
+
+Import...
+---------
+Brings in a save from a zip (as Export makes) or a folder. The launcher checks it first: it must be laid
+out exactly as the game's saves are (a <slot>~<number> folder with v<N>\manifest and its numbered files,
+the folder named as the game expects). Anything else is refused with the reason, and your saves stay as
+they were; a wrongly laid out save could otherwise make the game ignore your saves. A slot of the same
+name is replaced, and the one it replaces is kept in a backup.
+
+
+Save sets
+---------
+A save set is a named group of saves: "Main" (your own), "Testing", a friend's, a fresh start.
+- New set... makes one, empty or as a copy of the saves you have now.
+- Switch set... puts another set's saves in the game's saves folder. Your saves now are backed up
+  first, then kept in their own set. Nothing is deleted.
+The set in use shows on the Play tab and the Saves tab. Sets are kept in
+%LOCALAPPDATA%\dilih-stable\save-sets\<name>.
+
+
+Backups
+-------
+- Back up all: a copy of every save in %LOCALAPPDATA%\dilih-stable\backups\saves-<date>-<time>.
+- Every change (restore, import, duplicate, delete, switching sets) makes one first, named after what came
+  next ("before import", "before switch", ...).
+- Restore a backup... lists them all (and those of the launcher before 1.4). A whole backup replaces your
+  saves (which are backed up first); a single slot's backup ("deleted ...") is put back beside them.
+- Open... beside "Backups go to" shows the folder. Delete old backups yourself when you no longer need
+  them.
+
+
+Autosave
+--------
+VISE's autosave script saves into your normal slots every 5 minutes (08-mods-and-autosave.txt). Its saves
+show here like any other.

@@ -392,6 +392,9 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     // SAFETY: Streamline's terminated message, for the call.
     let text = unsafe { CStr::from_ptr(message) }.to_string_lossy();
     let text = text.trim_end();
+    if kind != 0 {
+        crate::fg_hang::note(text);
+    }
     match kind {
         2 => tracing::error!("Streamline: {text}"),
         1 => tracing::warn!("Streamline: {text}"),
@@ -779,21 +782,65 @@ pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vect
 /// frames generated.
 static GIVEN: AtomicU32 = AtomicU32::new(0);
 
+/// The most frames generated to each of the title's that `slDLSSGSetOptions`
+/// took after refusing more (0: none refused); asked for again no higher.
+static STEPPED_DOWN: AtomicU32 = AtomicU32::new(0);
+
+/// Whether `slDLSSGSetOptions` took the options with `result`: 0, or with
+/// `resume` (`LARP_FG_RESUME`) the out-of-VRAM warning, which takes them
+/// too. Before, the warning left them not given, and they were given again
+/// at every present.
+fn options_taken(result: i32, resume: bool) -> bool {
+    result == 0 || (resume && result == crate::fgresume::OUT_OF_VRAM)
+}
+
+/// `count` asked, held to the most taken before after a refusal (`stepped`,
+/// 0: none).
+fn stepped_count(count: u32, stepped: u32) -> u32 {
+    if stepped == 0 { count } else { count.min(stepped) }
+}
+
 /// DLSS-G on (`count` frames generated to each of the title's) or off,
 /// for the presents after this; given only where it changes. Its resources
-/// are kept while it is off, so it comes back without a stall.
+/// are kept while it is off, so it comes back without a stall. With
+/// `LARP_FG_RESUME` on (the default) the out-of-VRAM warning counts as
+/// given, and where more than one generated is refused it asks for one
+/// fewer until taken, and no more than that from then on.
 pub(crate) fn dlssg(on: bool, count: u32) -> bool {
     // More than one generated only once the model is unlocked, where that is asked (`crate::mfg_unlock`).
     let count = if on { crate::mfg_unlock::allowed(count) } else { count };
     let Some(api) = api() else { return false };
+    let resume = crate::fgresume::on();
+    let count = if on && resume { stepped_count(count, STEPPED_DOWN.load(Relaxed)) } else { count };
     let key = 1 + u32::from(on) * 8 + count;
     if GIVEN.load(Relaxed) == key {
         return true;
     }
+    let mut each = count.max(1);
+    loop {
+        let result = dlssg_set(api, on, each);
+        if options_taken(result, resume) {
+            if each < count.max(1) {
+                STEPPED_DOWN.store(each, Relaxed);
+                tracing::info!(asked = count, each, result, "Streamline: DLSS-G refused {count} generated to each frame; {each} given");
+            }
+            GIVEN.store(if each < count { 1 + u32::from(on) * 8 + each } else { key }, Relaxed);
+            tracing::debug!(on, count = each, result, "Streamline: DLSS-G options given");
+            return true;
+        }
+        if !(on && resume && each > 1) {
+            return false;
+        }
+        each -= 1;
+    }
+}
+
+/// `slDLSSGSetOptions` with DLSS-G on or off and `each` generated; its result.
+fn dlssg_set(api: &Api, on: bool, each: u32) -> i32 {
     let options = DlssgOptions {
         base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
         mode: u32::from(on),
-        num_frames_to_generate: count.max(1),
+        num_frames_to_generate: each,
         flags: RETAIN_RESOURCES_WHEN_OFF,
         dynamic_res_width: 0,
         dynamic_res_height: 0,
@@ -818,11 +865,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> bool {
     let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
     said("slDLSSGSetOptions", result);
     SET_RESULT.store(result, Relaxed);
-    if result == 0 {
-        GIVEN.store(key, Relaxed);
-        tracing::debug!(on, count, "Streamline: DLSS-G options given");
-    }
-    result == 0
+    result
 }
 
 /// The results of the last `slDLSSGSetOptions` and `slDLSSGGetState` (0:
@@ -861,6 +904,21 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
     // never 0 when it is), and without it every present looks like one frame.
     let filled = result == crate::fgresume::OUT_OF_VRAM && state.num_frames_to_generate_max != 0 && crate::fgresume::on();
     (result == 0 || filled).then_some((state.status, state.num_frames_actually_presented, state.num_frames_to_generate_max))
+}
+
+/// The out-of-VRAM warning takes the options only with `LARP_FG_RESUME` on;
+/// a refused count is asked for no higher again.
+#[cfg(test)]
+#[test]
+fn dlssg_options_taken_with_the_memory_warning_and_stepped_down() {
+    use crate::fgresume::OUT_OF_VRAM;
+    assert!(options_taken(0, true) && options_taken(0, false));
+    assert!(options_taken(OUT_OF_VRAM, true));
+    assert!(!options_taken(OUT_OF_VRAM, false));
+    assert!(!options_taken(24, true) && !options_taken(1, true));
+    assert_eq!(stepped_count(4, 0), 4);
+    assert_eq!(stepped_count(4, 2), 2);
+    assert_eq!(stepped_count(1, 2), 1);
 }
 
 #[cfg(test)]

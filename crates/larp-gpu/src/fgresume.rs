@@ -1,7 +1,23 @@
-//! Whether DLSS frame generation through Streamline shows generated frames,
-//! present by present ([`crate::dlssfg`]'s `streamline_frame`): says when it
-//! stops and starts again and why, and warns when it stays off while the
-//! title draws its world (a present with an upscaler dispatch of its own).
+//! Whether frame generation shows generated frames, present by present, and
+//! bringing it back after the map, the pause menu, the phone, loading screens
+//! and cutscenes.
+//!
+//! [`Watch`]: DLSS frame generation through Streamline ([`crate::dlssfg`]'s
+//! `streamline_frame`): says when it stops and starts again and why, and
+//! warns when it stays off while the title draws its world (a present with an
+//! upscaler dispatch of its own).
+//!
+//! [`Rearm`]: every generator (DLSS-G through Streamline, Skodar, and the
+//! layer's own: DLSS-G through NGX, FSR, MVFG, DittoSR). A run of presents
+//! without a world frame is a pause; world frames that come back without
+//! generated frames have the generator switched off and on again (Skodar,
+//! Streamline) or its context made again (the layer's), at once and then at
+//! waits that double while it stays off, counted anew after each pause. Where
+//! the card's memory was short meanwhile, the empty card heaps are given back
+//! first ([`crate::heaps::trim_for_watch`]): DLSS-G checks the card's budget
+//! when it is switched on, not while it runs, so a switch-on after a pause is
+//! where a full card keeps it off. The re-arm is two presents (off at one, on
+//! at the next), after vodka's (skuza-oss, GPL-3.0-or-later).
 
 use std::time::{Duration, Instant};
 
@@ -17,8 +33,9 @@ const WARN_AFTER: Duration = Duration::from_secs(10);
 pub(crate) const OUT_OF_VRAM: i32 = 39;
 
 /// `LARP_FG_RESUME` (on unless `0`): DLSS-G's state taken where Streamline
-/// warns of memory, and its stuck retries counted anew after each map or
-/// pause; `0` is 1.2.4's way. The lines this module says come either way.
+/// warns of memory, its stuck retries counted anew after each map or pause,
+/// and [`Rearm`] for every generator; `0` is 1.2.4's way. [`Watch`]'s lines
+/// come either way.
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -171,6 +188,132 @@ impl Watch {
     }
 }
 
+/// World presents in a row without generated frames (after a pause, a
+/// re-arm or the start) before the generator is re-armed.
+const REARM_AFTER: u32 = 90;
+
+/// The least time between two re-arms while frame generation stays off:
+/// this after the first, doubled after each, at most [`REARM_WAIT_MOST`].
+const REARM_WAIT: Duration = Duration::from_secs(2);
+const REARM_WAIT_MOST: Duration = Duration::from_secs(60);
+
+/// Re-arms in a row with no generated frame and no pause between, past
+/// which the layer's own generators give up for the run (what fails every
+/// time fails again).
+pub(crate) const REARM_GIVE_UP: u32 = 6;
+
+/// What a present asks of the generator's owner.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Step {
+    Nothing,
+    /// Switch it off and on again (or make its context again): the `tries`th
+    /// time since the last pause or generated frame; `memory` where the card's
+    /// memory was short since the last re-arm.
+    Rearm { tries: u32, memory: bool },
+    /// Generated frames again, after a pause or a re-arm: off this long, for
+    /// this many presents, re-armed this many times meanwhile.
+    Resumed { after: Duration, presents: u64, rearms: u32 },
+}
+
+/// One generator's way back after a pause ([module](self)).
+pub(crate) struct Rearm {
+    /// The first present without generated frames since the last with them,
+    /// and the presents since.
+    off_since: Option<Instant>,
+    presents: u64,
+    /// No-world presents in a row, and whether a run of them reached
+    /// [`OFF_AFTER`] (a pause) since the last generated frame.
+    no_world: u32,
+    paused: bool,
+    /// World presents without generated frames since the world came back or
+    /// the last re-arm.
+    stuck: u32,
+    /// Re-arms since the last pause or generated frame (the wait's doubling),
+    /// and since the last generated frame (said in the line).
+    tries: u32,
+    rearms: u32,
+    last_rearm: Option<Instant>,
+    memory: bool,
+}
+
+impl Default for Rearm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Rearm {
+    pub(crate) const fn new() -> Self {
+        Rearm { off_since: None, presents: 0, no_world: 0, paused: false, stuck: 0, tries: 0, rearms: 0, last_rearm: None, memory: false }
+    }
+
+    /// The wait after the `tries`th re-arm before the next.
+    fn wait(tries: u32) -> Duration {
+        REARM_WAIT.saturating_mul(1 << tries.saturating_sub(1).min(8)).min(REARM_WAIT_MOST)
+    }
+
+    /// A present at `now`. `world`: the title drew its world for it.
+    /// `generated`: `Some(true)` shown with generated frames, `Some(false)`
+    /// the generator was asked and gave none, `None` not its to answer (a
+    /// frame read back at once, no camera, nothing asked). `memory`: the
+    /// card's memory was short (Streamline's out-of-VRAM warning, or the
+    /// card near its budget).
+    pub(crate) fn see(&mut self, now: Instant, world: bool, generated: Option<bool>, memory: bool) -> Step {
+        if generated == Some(true) {
+            let since = self.off_since.take();
+            let paused = std::mem::take(&mut self.paused);
+            let rearms = std::mem::take(&mut self.rearms);
+            let presents = std::mem::take(&mut self.presents);
+            *self = Rearm::new();
+            return match since {
+                Some(since) if paused || rearms > 0 => Step::Resumed { after: now.saturating_duration_since(since), presents, rearms },
+                _ => Step::Nothing,
+            };
+        }
+        self.off_since.get_or_insert(now);
+        self.presents += 1;
+        self.memory |= memory;
+        if !world {
+            self.no_world = self.no_world.saturating_add(1);
+            if self.no_world >= OFF_AFTER {
+                // A pause: what comes after it starts anew.
+                self.paused = true;
+                self.stuck = 0;
+                self.tries = 0;
+                self.last_rearm = None;
+            }
+            return Step::Nothing;
+        }
+        self.no_world = 0;
+        if generated != Some(false) {
+            return Step::Nothing;
+        }
+        self.stuck += 1;
+        if self.stuck < REARM_AFTER {
+            return Step::Nothing;
+        }
+        if self.last_rearm.is_some_and(|at| now.saturating_duration_since(at) < Self::wait(self.tries)) {
+            return Step::Nothing;
+        }
+        self.stuck = 0;
+        self.tries += 1;
+        self.rearms += 1;
+        self.last_rearm = Some(now);
+        Step::Rearm { tries: self.tries, memory: std::mem::take(&mut self.memory) }
+    }
+}
+
+/// The line said when a generator shows generated frames again after a
+/// pause or a re-arm.
+pub(crate) fn say_resumed(generator: &str, after: Duration, presents: u64, rearms: u32) {
+    tracing::info!(
+        generator,
+        rearms,
+        "{generator} frame generation: resumed after {:.1} s ({presents} presents without generated frames)",
+        after.as_secs_f64()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,5 +374,118 @@ mod tests {
         assert_eq!(Why::NoWorld.says(), "map/pause: no world frame");
         assert!(Why::Refused(OUT_OF_VRAM).says().contains("memory"));
         assert!(!Why::NoState(1).says().contains("memory"));
+    }
+
+    /// Presents of a world frame without generated frames, a map's or pause's
+    /// presents, and world frames with them, through a [`Rearm`].
+    fn feed(r: &mut Rearm, at: &mut Instant, n: u32, world: bool, generated: Option<bool>, memory: bool) -> Vec<Step> {
+        (0..n)
+            .map(|_| {
+                *at += FRAME;
+                r.see(*at, world, generated, memory)
+            })
+            .filter(|s| *s != Step::Nothing)
+            .collect()
+    }
+
+    #[test]
+    fn a_pause_and_the_return_are_resumed_once() {
+        let (mut r, mut t) = (Rearm::new(), Instant::now());
+        assert!(feed(&mut r, &mut t, 100, true, Some(true), false).is_empty());
+        // The map: nothing asked of the generator while it shows.
+        assert!(feed(&mut r, &mut t, 300, false, Some(false), false).is_empty());
+        let back = feed(&mut r, &mut t, 10, true, Some(true), false);
+        assert!(matches!(back[..], [Step::Resumed { presents: 300, rearms: 0, .. }]), "{back:?}");
+        assert!(feed(&mut r, &mut t, 100, true, Some(true), false).is_empty());
+    }
+
+    #[test]
+    fn a_return_without_generated_frames_is_rearmed_and_then_resumed() {
+        let (mut r, mut t) = (Rearm::new(), Instant::now());
+        feed(&mut r, &mut t, 50, true, Some(true), false);
+        feed(&mut r, &mut t, 200, false, None, false);
+        let stuck = feed(&mut r, &mut t, REARM_AFTER, true, Some(false), false);
+        assert_eq!(stuck, vec![Step::Rearm { tries: 1, memory: false }]);
+        let back = feed(&mut r, &mut t, 1, true, Some(true), false);
+        assert!(matches!(back[..], [Step::Resumed { rearms: 1, .. }]), "{back:?}");
+    }
+
+    #[test]
+    fn repeated_map_toggles_each_come_back() {
+        let (mut r, mut t) = (Rearm::new(), Instant::now());
+        feed(&mut r, &mut t, 50, true, Some(true), false);
+        for _ in 0..5 {
+            assert!(feed(&mut r, &mut t, 60, false, None, false).is_empty());
+            // Back in the world, the generator slow to start once: re-armed
+            // at once after each map, not held to the last map's wait.
+            let said = feed(&mut r, &mut t, REARM_AFTER + 5, true, Some(false), false);
+            assert_eq!(said, vec![Step::Rearm { tries: 1, memory: false }]);
+            let back = feed(&mut r, &mut t, 3, true, Some(true), false);
+            assert!(matches!(back[..], [Step::Resumed { rearms: 1, .. }]), "{back:?}");
+        }
+        // A flick shorter than a pause (one present between cuts) says nothing.
+        for _ in 0..20 {
+            assert!(feed(&mut r, &mut t, OFF_AFTER - 1, false, None, false).is_empty());
+            assert!(feed(&mut r, &mut t, 2, true, Some(true), false).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_long_pause_comes_back() {
+        let (mut r, mut t) = (Rearm::new(), Instant::now());
+        feed(&mut r, &mut t, 50, true, Some(true), false);
+        // Minutes in the pause menu (25 presents a second, five minutes).
+        assert!(feed(&mut r, &mut t, 25 * 300, false, None, false).is_empty());
+        let back = feed(&mut r, &mut t, 1, true, Some(true), false);
+        match back[..] {
+            [Step::Resumed { after, presents, rearms: 0 }] => {
+                assert!(after >= Duration::from_secs(290), "{after:?}");
+                assert_eq!(presents, 25 * 300);
+            }
+            _ => panic!("{back:?}"),
+        }
+    }
+
+    #[test]
+    fn rearms_wait_longer_while_it_stays_off_and_anew_after_a_pause() {
+        let (mut r, mut t) = (Rearm::new(), Instant::now());
+        feed(&mut r, &mut t, 20, false, None, false);
+        let first = feed(&mut r, &mut t, REARM_AFTER, true, Some(false), false);
+        assert_eq!(first, vec![Step::Rearm { tries: 1, memory: false }]);
+        // 3.6 s at 40 ms: past the 2 s after the first, not the 4 s after the second.
+        let more = feed(&mut r, &mut t, REARM_AFTER, true, Some(false), false);
+        assert_eq!(more, vec![Step::Rearm { tries: 2, memory: false }]);
+        assert!(feed(&mut r, &mut t, REARM_AFTER, true, Some(false), false).is_empty());
+        // Hours off never re-arm more often than once a minute.
+        let hour = feed(&mut r, &mut t, 25 * 3600, true, Some(false), false);
+        assert!(hour.len() <= 70, "{}", hour.len());
+        // A pause: the next return is re-armed at once again.
+        feed(&mut r, &mut t, OFF_AFTER, false, None, false);
+        let again = feed(&mut r, &mut t, REARM_AFTER, true, Some(false), false);
+        assert_eq!(again, vec![Step::Rearm { tries: 1, memory: false }]);
+    }
+
+    #[test]
+    fn out_of_memory_then_resume() {
+        let (mut r, mut t) = (Rearm::new(), Instant::now());
+        feed(&mut r, &mut t, 50, true, Some(true), false);
+        feed(&mut r, &mut t, 100, false, None, false);
+        // Back with Streamline's out-of-VRAM warning: one frame a present.
+        let said = feed(&mut r, &mut t, REARM_AFTER, true, Some(false), true);
+        assert_eq!(said, vec![Step::Rearm { tries: 1, memory: true }]);
+        // The warning taken with that re-arm; the next has none of its own.
+        let next = feed(&mut r, &mut t, REARM_AFTER * 2, true, Some(false), false);
+        assert_eq!(next, vec![Step::Rearm { tries: 2, memory: false }]);
+        let back = feed(&mut r, &mut t, 1, true, Some(true), false);
+        assert!(matches!(back[..], [Step::Resumed { rearms: 2, .. }]), "{back:?}");
+    }
+
+    #[test]
+    fn presents_not_the_generators_to_answer_are_not_stuck() {
+        let (mut r, mut t) = (Rearm::new(), Instant::now());
+        // Read back at once, no camera: world frames, nothing asked.
+        assert!(feed(&mut r, &mut t, 1000, true, None, true).is_empty());
+        // The first generated frame since the start: no line.
+        assert!(feed(&mut r, &mut t, 1, true, Some(true), false).is_empty());
     }
 }

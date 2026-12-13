@@ -1,0 +1,102 @@
+dilih-stable 1.4 - settings guide
+=================================
+
+Every setting starts at the console's own default. You can play without changing anything. This guide
+says where things are and what the main settings cost.
+
+Point at any setting in the launcher for its help: what it does, the recommended value and a few facts
+("More" shows the rest). A dot marks a setting you changed; "Reset tab" puts a page back, a right click
+one setting. A setting that does nothing with the others as they are is greyed out, and its help says why.
+
+
+The launcher's tabs
+-------------------
+Play        The settings that matter most, and a line for each thing Play needs: the game, the shaders,
+            the NVIDIA shader heap, the System checks and updates. "Save a bug report" is here too.
+System      Checks this PC (driver, game files, shader heap, Windows Developer Mode, GPU scheduling,
+            which graphics larp runs on, RAM, page file, free space, overlays, card memory). Each has an
+            OK, Warning or Problem tag; a fix says what it changes and asks first.
+Settings    Five pages: Graphics, Upscaling & Frame generation, Controls, Game & Folders, Advanced.
+Add-ons     The MFG Unlocker (install, update, verify, remove) and VISE, which comes with dilih-stable and
+            is on ("Load with the game"); it runs the autosave (08-mods-and-autosave.txt).
+Saves       Your save slots, "Back up all", "Restore a backup".
+Console     larp's newest log, with Warnings / Errors filters and a search box.
+
+Play and "Prepare shaders" are at the bottom of every tab.
+
+
+Console defaults
+----------------
+Settings > Game & Folders > Console: Xbox Series X (the default) or Xbox Series S (lighter settings and
+a smaller texture budget). The ray-tracing and shadow settings follow the console you pick (sun and lamp
+shadows stay Low, soft shadows Low by default). Picking a value the consoles don't use asks first and
+names its known problem.
+Settings > Graphics > Console defaults... sets the console, texture detail and ray tracing in one go:
+Series S, Series X, dilih (the settings dilih-stable is tested and tuned with on our PCs), PlayStation 5
+or PS5 Pro (from a datamine of the console versions' settings). The one that matches your card is
+picked first; the first start asks once.
+
+
+The main settings and what they cost
+------------------------------------
+Upscaler (Upscaling & Frame generation)
+  NVIDIA DLSS on RTX cards, AMD FSR on others (FSR 4 on the AMD cards that have it). Off uses the game's
+  own anti-aliasing at the "Render scale (upscaler off)" size.
+
+Upscaler quality
+  How big the picture is rendered before it is upscaled. DLAA (full size) is the sharpest and heaviest,
+  then Ultra quality, Quality, Balanced, Performance (the default) and Ultra performance (softest,
+  lightest). Rough guide: Quality on 16 GB cards, Balanced on 10 to 12 GB, Performance on 8 GB cards and
+  laptops. If your processor is the limit, a smaller size gains nothing.
+
+Ray Reconstruction (DLSS only)
+  Cleaner ray-traced reflections, shadows and bounce light. Off by default.
+
+Frame generation (Off, 2x, 3x, 4x)
+  Pictures generated between the game's frames: smoother motion, not a faster response. 2x is a good
+  start. See 04-frame-generation.txt for which cards can do what.
+
+Frame pacing (Smooth or Cap)
+  Smooth, the default: no frame-rate cap; the game runs as fast as it can and frames that come out
+  early are held a little so frame times stay even.
+  Cap: the game's frames are held to the "Frame rate cap" row (30, 40, 60 and up). At 30 or 40 the game
+  runs at that rate however fast your card is, and frame generation only adds pictures between them.
+  If the game feels stuck at 30, check that Frame pacing is Smooth or the cap is 60.
+
+RT denoiser clarity (Graphics)
+  Crisp, the default: sharper ray-traced reflections and bounce light, and light no longer trails behind
+  people and objects indoors. Off is the game's own denoising.
+
+Ray tracing (Graphics)
+  Auto (the default) is the console's own: Low structures on Series S, High on Series X.
+
+Global illumination quality (the F10 menu; global_illumination_quality in settings.ini)
+  The console's own is Medium, and that is the default. Higher costs card time; Ultra can draw a fine
+  grid on cars and glass at 1440p and above, so it asks first.
+
+Texture detail
+  Full by default. "1 level down" takes about three quarters off the nearest textures' memory: use it on
+  8 to 12 GB cards if memory fills (stutter, the frame rate falls after a while).
+
+HDR
+  HDR10 output when Windows' HDR is on for your display. Then pick an HDR tone mapper (RenoDRT is the
+  reference; Off leaves the game's picture as it is).
+
+Resolution and Display mode (Graphics)
+  1440p borderless by default. 16:10, 21:9 and 32:9 sizes are listed; pick your monitor's own shape.
+
+
+Game & Folders
+--------------
+The game's .exe, the console, first person, the intro, and the folders: the cache folder, the data
+folder (saves and settings) and the bindings.ini in use. "Clean old cache" frees what this version
+cannot use. "Bring over from an older version..." copies keys and, from a version before 1.4, compiled
+pipelines and saves (when you have none yet). See 07-where-files-live.txt.
+
+
+Advanced
+--------
+Video memory limit, process priority, when shaders are prepared, the log's detail, and Further switches:
+one NAME=value a line (the LARP_ prefix is optional), for the switches in the project's docs. A line in
+yellow has no "=" or names a switch larp does not know; it is still passed to the game. Most players
+never need them; 05-performance-tips.txt names a few.

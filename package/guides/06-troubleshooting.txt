@@ -1,0 +1,104 @@
+dilih-stable 1.4 - troubleshooting
+==================================
+
+First: use the newest version and a current graphics driver, and look at the System tab in the launcher.
+If a run ends in an error, the Play tab says the error code, what it means and what to try.
+
+
+The controller does not work
+----------------------------
+- Settings > Controls: "Play with" set to Controller (Keyboard & Mouse also takes a controller, but
+  Controller keeps the keyboard out).
+- Close Steam Input, DS4Windows or other pad tools while you play; dilih-stable reads PlayStation pads
+  itself.
+- A DualSense or DualShock 4 that does nothing, or acts strangely: put
+      LARP_DS_HID=0
+  in Settings > Advanced > Further switches. The pad is then read the way 1.2 did (through SDL); the
+  light bar and adaptive triggers may not work that way.
+- Plug the pad in by USB to rule out Bluetooth, and start the launcher after the pad is connected.
+
+
+The game closes with a GPU crash ("device removed", 0x887A0005 or 0x887A0006)
+------------------------------------------------------------------------------
+- NVIDIA: make sure the shader heap is set (Play tab or System tab: "Set (admin)"). It applies from the
+  next start of the game.
+- Update the graphics driver.
+- Frame generation down to 2x, or off.
+- Cards with 8 to 12 GB: lighter settings (05-performance-tips.txt, "Cards with 8 to 12 GB").
+- Close overlays (RivaTuner, Afterburner, Overwolf, the NVIDIA and Discord overlays).
+- If it happens again, save a bug report: after a crash larp turns on GPU breadcrumbs for the next start,
+  which name the command that failed.
+
+
+Black or blocky patches
+-----------------------
+- Square blocks on lit floors, walls or people, or black blocks in shadows: put the ray-tracing and shadow
+  settings back to their defaults (Graphics > Ray tracing: Auto; right-click a setting for its default).
+  Soft shadows on Low (F10) helps against the 16 x 16 tiles.
+- Blocks that show only in the first minutes and then go: the shaders were still being made. Let
+  "Prepare shaders" finish before Play.
+- Still there: save a bug report with a screenshot and say where it happens.
+
+
+Crackling or missing sound
+--------------------------
+- Check Windows' sound output: a GPU crash can take the sound device of a monitor or TV (HDMI or
+  DisplayPort audio) with it. Pick the device again, then start the game again.
+- Very low frame rates make crackle more likely: lighter settings help (05-performance-tips.txt).
+- Settings > Advanced > Process priority "Above normal" can help when other programs are busy.
+- If your default sound device refuses the game's spatial audio (a virtual audio device, say), larp tries
+  stereo and then your other playback devices, headphones first.
+
+
+Black bars on a 16:10 (or 21:9, 32:9) monitor
+---------------------------------------------
+A 16:9 resolution on a monitor of another shape is drawn with black bars instead of stretched. Pick your
+monitor's own size in Graphics > Resolution (for 16:10: 1920x1200, 2560x1600 or 3840x2400) with the
+Display mode borderless; the world is then rendered at that shape and the HUD stays a centred 16:9.
+Graphics > HUD placement "screen edges" moves the radar to the edge. To stretch a 16:9 picture instead,
+put LARP_STRETCH=1 in Further switches.
+
+
+The game crashes or closes
+--------------------------
+- Update the graphics driver; check the System tab (page file, free space, RAM).
+- "memory allocation of N bytes failed": the page file is too small. Let Windows manage it (System tab).
+- Turn frame generation off to see whether it stops.
+- Turn VISE off (Add-ons > VISE > Load with the game: Off) to see whether it stops; that also stops the
+  autosave.
+- Save a bug report (below) and send it.
+
+
+It runs at 30 fps, or feels slow
+--------------------------------
+Check Frame pacing: with "Cap", the Frame rate cap holds the game's real frames (at 30 or 40 however fast
+your card is), and frame generation only adds pictures. Set Frame pacing to Smooth (the default) or the
+cap to 60.
+
+
+Slow first start, stutter in the first minutes
+----------------------------------------------
+The shaders are still being made. Let "Prepare shaders" run before Play; later starts are much faster.
+
+
+Keys do the wrong thing (Shift jumps, Space punches)
+----------------------------------------------------
+Set the game to its Default control scheme (Settings > Controls > Control scheme), or press "Classic keys"
+on the launcher's Controls page if you play on Classic. See 03-controls.txt.
+
+
+Something looks wrong right after an update
+-------------------------------------------
+Settings > Game & Folders > "Clean old cache". Only to troubleshoot a crash or missing objects, close the
+game and delete the whole cache folder (07-where-files-live.txt): the next start prepares all shaders
+again, which takes long. Never delete the data folder: it has your saves.
+
+
+How to report a bug
+-------------------
+1. Press "Save a bug report" on the Play tab. It makes one zip on your Desktop with your newest logs, your
+   settings, BUILD.txt and your PC's details (Windows, processor, RAM, card and driver, displays), and
+   shows it in Explorer. No saves, cache or game files are in it; your Windows user name is taken out of
+   paths; nothing is uploaded.
+2. Open an issue on the project's GitHub page (the GitHub link in the launcher), attach the zip, and say
+   what you saw, where, and how to make it happen. A screenshot helps.

@@ -358,6 +358,10 @@ pub(crate) fn start() {
                     say(&format!("no frame begun for {s} s (frame {frame})"));
                     if said == 2 {
                         stacks("still no frame");
+                    } else if crate::cpuports::pipeline_wait_boost() {
+                        // (`LARP_PIPELINE_WAIT_BOOST`: at the first report, before a
+                        // title's own watchdog may end the run; once a run.)
+                        stacks("no frame (LARP_PIPELINE_WAIT_BOOST: stacks at the first report)");
                     }
                 }
             }

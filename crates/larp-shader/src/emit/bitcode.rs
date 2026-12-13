@@ -5,7 +5,7 @@
 //! it is written: functions, then constants (all at module level), then the
 //! instructions of `main` in block order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
 pub mod opt;
@@ -90,6 +90,9 @@ pub(crate) struct Ty(u32);
 enum TypeDef {
     Void,
     Int(u32),
+    /// IEEE binary16 (`half`): only as `fptrunc`'s result, bitcast to `i16` at once
+    /// (`LARP_F16_HOST_ROUND`).
+    Half,
     Float,
     Double,
     /// Pointee and address space.
@@ -169,6 +172,7 @@ pub(crate) enum Cast {
     FpToSi = 4,
     UiToFp = 5,
     SiToFp = 6,
+    FpTrunc = 7,
     Bitcast = 11,
 }
 
@@ -349,6 +353,9 @@ impl Module {
             return t;
         }
         self.ty(TypeDef::Float)
+    }
+    pub fn half(&mut self) -> Ty {
+        self.ty(TypeDef::Half)
     }
     pub fn double(&mut self) -> Ty {
         self.ty(TypeDef::Double)
@@ -674,6 +681,124 @@ impl Module {
     /// How `block` ends, once it does.
     pub fn term(&self, block: usize) -> Option<Term> {
         self.blocks[block].term
+    }
+
+    /// Instruction ID of the most recently appended body instruction in `block`.
+    pub fn last_inst_id(&self, block: usize) -> u32 {
+        *self.blocks[block].body.last().expect("block has an instruction")
+    }
+
+    /// Resizes an array global (such as `@lds`) to `new_len` elements and updates every
+    /// `getelementptr` referencing it to the new array type.
+    pub fn resize_global_array(&mut self, global: V, new_len: u32) {
+        let V::Global(gi) = global else {
+            panic!("resize_global_array of a non-global")
+        };
+        let old_ty = self.globals[gi as usize].ty;
+        let space = self.globals[gi as usize].space;
+        let TypeDef::Array(old_len, elem) = self.types[old_ty.0 as usize] else {
+            panic!("resize_global_array of a non-array global")
+        };
+        if old_len == new_len {
+            return;
+        }
+        let new_ty = self.array(new_len, elem);
+        let new_ptr = self.ptr_in(new_ty, space);
+        self.globals[gi as usize].ty = new_ty;
+        self.globals[gi as usize].ptr = new_ptr;
+        for inst in &mut self.insts {
+            if let Op::Gep(ty, base, _) = &mut inst.op
+                && *base == global
+            {
+                *ty = new_ty;
+            }
+        }
+    }
+
+    /// Removes trailing `dx.op.barrier` calls of dedicated-slot LDS exchanges when every CFG path
+    /// from after the trailing barrier back to the site's first LDS store already crosses at least
+    /// one permanent barrier (e.g., another site's leading barrier or a shader `s_barrier`).
+    /// Each entry is `(block, first_store_inst_id, trailing_barrier_inst_id)`.
+    pub fn prune_trailing_barriers(&mut self, candidates: &[(usize, u32, u32)]) {
+        if candidates.is_empty() {
+            return;
+        }
+        let Some(&barrier_fn) = self.func_ids.get("dx.op.barrier") else {
+            return;
+        };
+        let cand_set: HashSet<u32> = candidates.iter().map(|&(_, _, trail)| trail).collect();
+        // A group barrier: `dx.op.barrier` whose mode waits for the group (bit 0,
+        // SyncThreadGroup). A fence alone (mode 2, `bvh_fences`) lets the other waves run on, so
+        // it separates nothing here.
+        let waits = |id: u32| -> bool {
+            matches!(&self.insts[id as usize].op, Op::Call(f, args) if *f == barrier_fn
+                && args.get(1).and_then(|&m| self.int_k(m)).is_some_and(|(_, mode)| mode & 1 != 0))
+        };
+        let is_perm_barrier = |id: u32| -> bool { !cand_set.contains(&id) && waits(id) };
+        let block_has_perm: Vec<bool> = self
+            .blocks
+            .iter()
+            .map(|blk| blk.body.iter().any(|&id| is_perm_barrier(id)))
+            .collect();
+        let mut drop = HashSet::new();
+        let mut visited = vec![false; self.blocks.len()];
+        let mut stack = Vec::new();
+        for &(start_b, store_id, trail_id) in candidates {
+            // (only a group barrier after a store: what the exchange made)
+            if !waits(trail_id) || !matches!(self.insts[store_id as usize].op, Op::Store(..)) {
+                continue;
+            }
+            let body = &self.blocks[start_b].body;
+            let Some(trail_pos) = body.iter().position(|&id| id == trail_id) else {
+                continue;
+            };
+            let Some(store_pos) = body.iter().position(|&id| id == store_id) else {
+                continue;
+            };
+            // Any permanent barrier later in the same block already separates this site's loads
+            // from any subsequent re-execution of its store.
+            if body[trail_pos + 1..].iter().any(|&id| is_perm_barrier(id)) {
+                drop.insert(trail_id);
+                continue;
+            }
+            let perm_before_store = body[..store_pos].iter().any(|&id| is_perm_barrier(id));
+            visited.fill(false);
+            stack.clear();
+            for &succ in &*successors(self.blocks[start_b].term) {
+                if !visited[succ] {
+                    visited[succ] = true;
+                    stack.push(succ);
+                }
+            }
+            let mut hazard = false;
+            while let Some(u) = stack.pop() {
+                if u == start_b {
+                    if !perm_before_store {
+                        hazard = true;
+                        break;
+                    }
+                    // Every path through start_b hits a permanent barrier before store_id.
+                    continue;
+                }
+                if block_has_perm[u] {
+                    continue;
+                }
+                for &succ in &*successors(self.blocks[u].term) {
+                    if !visited[succ] {
+                        visited[succ] = true;
+                        stack.push(succ);
+                    }
+                }
+            }
+            if !hazard {
+                drop.insert(trail_id);
+            }
+        }
+        if !drop.is_empty() {
+            for blk in &mut self.blocks {
+                blk.body.retain(|id| !drop.contains(id));
+            }
+        }
     }
 
     pub fn md_str(&mut self, s: &str) -> Md {
@@ -1026,6 +1151,7 @@ impl Module {
         for t in &self.types {
             match t {
                 TypeDef::Void => w.record(2, &[]),
+                TypeDef::Half => w.record(10, &[]),
                 TypeDef::Float => w.record(3, &[]),
                 TypeDef::Double => w.record(4, &[]),
                 TypeDef::Int(b) => w.record(7, &[u64::from(*b)]),

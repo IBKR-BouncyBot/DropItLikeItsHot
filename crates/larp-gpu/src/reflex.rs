@@ -422,7 +422,7 @@ pub fn tick_begin() {
     let Some(api) = api() else { return };
     // Numbered first: Streamline's sleep is for the frame about to begin.
     let frame = number();
-    {
+    if !fg_skips_sleep(crate::dlssfg::generated_each()) {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let slept_ok = match api {
@@ -441,6 +441,43 @@ pub fn tick_begin() {
     }
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
+}
+
+/// `LARP_REFLEX_FG_NOSLEEP=1` (off by default): while frame generation makes frames
+/// (`generated_each` above 0), the driver's sleep before each game tick is left out; the Reflex
+/// mode and the frame markers frame generation needs stay as they are. With the card behind,
+/// that sleep's length swings from tick to tick and frames come out late; left out, the game
+/// keeps about one game frame more in flight (more input lag). From nerr-kodachrome (kodachromez) patch 7,
+/// GPL-3.0-or-later. Read once; said once when it first leaves a sleep out.
+fn fg_skips_sleep(generated_each: u32) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = larp_core::switch::on("LARP_REFLEX_FG_NOSLEEP");
+        if on {
+            tracing::info!("LARP_REFLEX_FG_NOSLEEP=1: the Reflex sleep before each game tick is left out while frame generation runs");
+        }
+        on
+    });
+    let skips = skips_sleep(on, generated_each);
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if skips && !SAID.swap(true, Relaxed) {
+        tracing::info!("Reflex: the sleep before the game tick left out, frame generation runs (LARP_REFLEX_FG_NOSLEEP)");
+    }
+    skips
+}
+
+/// [`fg_skips_sleep`]'s rule: the switch on and frames generated.
+fn skips_sleep(on: bool, generated_each: u32) -> bool {
+    on && generated_each > 0
+}
+
+#[cfg(test)]
+#[test]
+fn the_sleep_is_left_out_only_with_the_switch_and_frame_generation() {
+    assert!(!skips_sleep(false, 0));
+    assert!(!skips_sleep(false, 1));
+    assert!(!skips_sleep(true, 0));
+    assert!(skips_sleep(true, 1) && skips_sleep(true, 3));
 }
 
 /// The game tick [`tick_begin`] opened has returned.

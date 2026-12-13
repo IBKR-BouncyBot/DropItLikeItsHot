@@ -3,7 +3,7 @@
 //! of every path in them (`C:\Users\<user>`).
 //!
 //! From cuddlyblanket/larp-frontier (`ziplogs.rs`), fitted to larp-dilih's folders: the
-//! logs of `LARP_LOG_DIR`, the launcher's (`%LOCALAPPDATA%\larp-launcher\logs`) and the
+//! logs of `LARP_LOG_DIR`, the launcher's (`%LOCALAPPDATA%\dilih-stable\launcher\logs`) and the
 //! program's own `logs`; settings.ini and crashes.log under `LARP_DATA_DIR`'s titles;
 //! launcher.ini and the `.ini` files beside larp.exe (controls.ini, bindings.ini).
 
@@ -169,16 +169,26 @@ fn write_zip(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     Ok(())
 }
 
+/// The launcher's own folder (`LARP_LAUNCHER_DIR`, else
+/// `%LOCALAPPDATA%\dilih-stable\launcher` since 1.4, else an older
+/// launcher's `%LOCALAPPDATA%\larp-launcher` when only it has a launcher.ini).
+fn launcher_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("LARP_LAUNCHER_DIR").filter(|d| !d.is_empty()) {
+        return Some(d.into());
+    }
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let new = local.join(larp_core::config::USER_DIR).join("launcher");
+    let old = local.join("larp-launcher");
+    Some(if !new.join("launcher.ini").is_file() && old.join("launcher.ini").is_file() { old } else { new })
+}
+
 /// The folders logs are looked for in.
 fn log_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(d) = std::env::var_os("LARP_LOG_DIR").filter(|d| !d.is_empty()) {
         dirs.push(d.into());
     }
-    let launcher = std::env::var_os("LARP_LAUNCHER_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("larp-launcher")));
-    if let Some(l) = &launcher {
+    if let Some(l) = launcher_dir() {
         dirs.push(l.join("logs"));
     }
     if let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
@@ -224,7 +234,7 @@ pub fn run() -> Result<()> {
         }
     }
     // The launcher's settings and the .ini files beside larp.exe.
-    if let Some(l) = dirs.iter().find(|d| d.ends_with("larp-launcher/logs")).and_then(|d| d.parent()) {
+    if let Some(l) = launcher_dir() {
         let p = l.join("launcher.ini");
         if p.is_file() {
             add_text_file(&mut entries, "launcher.ini".to_owned(), &p);

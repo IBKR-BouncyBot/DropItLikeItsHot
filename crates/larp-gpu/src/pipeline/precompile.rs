@@ -223,7 +223,14 @@ pub fn pipelines(
     if need == Need::Nothing {
         return Ok(Done { pipelines: 0, compiled: 0, cached: 0, seconds: 0.0, up_to_date: true });
     }
-    let order = ordered(&list, &used, used_only);
+    // `LARP_CUTSCENE_PIPELINES`: the shipped list's rank with the used ones (a
+    // used-only precompile makes their blobs too); the stamp counts the used list alone.
+    let shipped = super::cutscene::keys_for_precompile();
+    let used_or_shipped: HashSet<String> = used.union(&shipped).cloned().collect();
+    if !shipped.is_empty() {
+        eprintln!("precompile: {} pipelines of the cutscene list made with the used ones", shipped.len());
+    }
+    let order = ordered(&list, &used_or_shipped, used_only);
     let learned = std::fs::read_to_string(dir.join(eta::TIMES)).ok().and_then(|t| Learned::parse(&t));
     let mut timing = Timing {
         eta: Eta::new(learned.as_ref(), jobs, fresh(old.as_deref(), &stamp)),

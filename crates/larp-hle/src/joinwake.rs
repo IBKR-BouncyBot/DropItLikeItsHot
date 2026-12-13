@@ -15,6 +15,14 @@
 //! 0x14067b774); joins made by job workers are not touched. All 8 code sites
 //! are compared byte for byte before any hook is placed, and nothing is
 //! placed on another build or when one differs.
+//!
+//! **`1` and `all` are refused** (since 1.4): found by cRxw21, `LARP_JOIN_WAKE=1`
+//! crashed 2 runs of 2 within about 1.5 minutes, during the world's load (an
+//! access violation in larp.exe reading 0xffffffffffffffff, the hook active),
+//! and LarpCeption's review saw it crash too. The cause is not found (likely a
+//! pool or graph read while the title frees or remakes it), so they run as
+//! off with a warning ([`refused`]); `report` (no wakes) is still allowed.
+//! `LARP_DEV=1` lets a developer try them.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -46,13 +54,9 @@ impl Mode {
     }
 }
 
-/// `LARP_JOIN_WAKE` (unset or `0`: off).
-fn requested() -> Mode {
-    match std::env::var("LARP_JOIN_WAKE")
-        .ok()
-        .as_deref()
-        .map(str::trim)
-    {
+/// What `LARP_JOIN_WAKE` asks for (unset or `0`: off).
+fn asked(value: Option<&str>) -> Mode {
+    match value.map(str::trim) {
         None | Some("") | Some("0") | Some("off") => Mode::Off,
         Some("1") | Some("on") => Mode::Queued,
         Some("report") => Mode::Report,
@@ -64,6 +68,32 @@ fn requested() -> Mode {
             Mode::Off
         }
     }
+}
+
+/// The warning for a refused `1` or `all`.
+const REFUSED: &str = "LARP_JOIN_WAKE is disabled: known crash during world load (larp.exe+0x17aaab reading \
+                       0xffffffffffffffff, 2 runs of 2; LarpCeption's review too); nothing placed. \
+                       LARP_JOIN_WAKE=report still counts the joins";
+
+/// The mode that runs: a waking one only where the guards are off
+/// (`locked`: a player's run, not `LARP_DEV=1`).
+fn refused(mode: Mode, locked: bool) -> Mode {
+    if mode.wakes() && locked { Mode::Off } else { mode }
+}
+
+/// `LARP_JOIN_WAKE` as it runs ([`refused`]).
+fn requested() -> Mode {
+    let mode = asked(std::env::var("LARP_JOIN_WAKE").ok().as_deref());
+    if !mode.wakes() {
+        return mode;
+    }
+    let runs = refused(mode, larp_core::sense::locked("LARP_JOIN_WAKE"));
+    if runs == Mode::Off {
+        tracing::warn!("{REFUSED}");
+    } else {
+        larp_core::sense::allowed("LARP_JOIN_WAKE", mode.text(), "the game: a crash during world load");
+    }
+    runs
 }
 
 // ---- places (image offsets for retail build b99f876b74d4a77f) ----
@@ -556,4 +586,37 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
         mode.text(),
         MARK_MS.load(Relaxed),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waking_modes_are_refused_for_players() {
+        assert_eq!(refused(Mode::Queued, true), Mode::Off);
+        assert_eq!(refused(Mode::All, true), Mode::Off);
+        assert_eq!(refused(Mode::Report, true), Mode::Report, "report is still allowed");
+        assert_eq!(refused(Mode::Off, true), Mode::Off);
+        // A developer's run (LARP_DEV=1) may try them.
+        assert_eq!(refused(Mode::Queued, false), Mode::Queued);
+        assert_eq!(refused(Mode::All, false), Mode::All);
+    }
+
+    #[test]
+    fn values() {
+        assert_eq!(asked(None), Mode::Off);
+        assert_eq!(asked(Some(" 0 ")), Mode::Off);
+        assert_eq!(asked(Some("1")), Mode::Queued);
+        assert_eq!(asked(Some("all")), Mode::All);
+        assert_eq!(asked(Some("report")), Mode::Report);
+        assert_eq!(asked(Some("maybe")), Mode::Off);
+    }
+
+    #[test]
+    fn the_warning_says_disabled_and_why() {
+        assert!(REFUSED.starts_with("LARP_JOIN_WAKE is disabled: known crash during world load"));
+        assert!(REFUSED.contains("LARP_JOIN_WAKE=report"));
+        assert!(!REFUSED.contains("  "));
+    }
 }

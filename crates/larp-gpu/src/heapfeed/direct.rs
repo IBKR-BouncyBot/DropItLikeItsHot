@@ -205,32 +205,37 @@ pub(super) fn start(heap_len: usize) {
 }
 
 /// Heap offsets `[from, to)` (`from < to`): whether they may be written in
-/// place now. Under the feed's lock. Counted.
+/// place now. Under the feed's lock. Counted while the log keeps its
+/// summaries (`larp_core::logging::summaries`).
 pub(super) fn may(from: usize, to: usize) -> bool {
     let Some(m) = MARKS.get() else { return false };
     let verdict = m.check(from, to, crate::host::finished(), CUT.load(Relaxed));
-    let bytes = (to - from) as u64;
-    match verdict {
-        Verdict::InPlace => {}
-        Verdict::CopyPending => {
-            COUNTS[2].fetch_add(1, Relaxed);
-            COUNTS[3].fetch_add(bytes, Relaxed);
-        }
-        Verdict::InFlight => {
-            COUNTS[4].fetch_add(1, Relaxed);
-            COUNTS[5].fetch_add(bytes, Relaxed);
+    if larp_core::logging::summaries() {
+        let bytes = (to - from) as u64;
+        match verdict {
+            Verdict::InPlace => {}
+            Verdict::CopyPending => {
+                COUNTS[2].fetch_add(1, Relaxed);
+                COUNTS[3].fetch_add(bytes, Relaxed);
+            }
+            Verdict::InFlight => {
+                COUNTS[4].fetch_add(1, Relaxed);
+                COUNTS[5].fetch_add(bytes, Relaxed);
+            }
         }
     }
     verdict == Verdict::InPlace
 }
 
 /// Heap offsets `[from, to)` are to be written in place: marked, under the
-/// feed's lock.
+/// feed's lock. Counted while the log keeps its summaries.
 pub(super) fn wrote(from: usize, to: usize) {
-    COUNTS[0].fetch_add(1, Relaxed);
-    COUNTS[1].fetch_add((to - from) as u64, Relaxed);
-    if crate::submitahead::busy() {
-        COUNTS[6].fetch_add(1, Relaxed);
+    if larp_core::logging::summaries() {
+        COUNTS[0].fetch_add(1, Relaxed);
+        COUNTS[1].fetch_add((to - from) as u64, Relaxed);
+        if crate::submitahead::busy() {
+            COUNTS[6].fetch_add(1, Relaxed);
+        }
     }
     if let Some(m) = MARKS.get() {
         m.wrote(from, to, CUT.load(Relaxed));

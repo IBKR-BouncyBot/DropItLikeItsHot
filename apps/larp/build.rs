@@ -74,6 +74,11 @@ fn main() {
     // Vignette Off's variants (`<hash>.pixel.novig.hlsl`, `LARP_NO_VIGNETTE=1`): the composite replacement
     // without its vignette block, in a folder of their own for the same reason.
     replacements(&shaders, "replace-novig", &repo.join("target").join("shader-replace"), "6_6", dxc);
+    // The lamp-shadow fix's variants (`<hash>.compute.lamp.hlsl`, `LARP_LAMP_SHADOW_FIX`) and the sun
+    // shadows' alpha test's (`<hash>.compute.leaf.hlsl` with `sun_leaf_alpha.hlsli`, `LARP_SUN_LEAF_ALPHA`),
+    // zeldapkmn/larp-RT's, both on unless `=0`: each in a folder of its own for the same reason.
+    replacements(&shaders, "replace-lamp", &repo.join("target").join("shader-replace"), "6_6", dxc);
+    replacements(&shaders, "replace-leaf", &repo.join("target").join("shader-replace"), "6_6", dxc);
     println!("cargo:rerun-if-env-changed=LARP_SHADERS_610_DIR");
     println!("cargo:rerun-if-env-changed=DXC_610");
     if let Some(variants) = std::env::var_os("LARP_SHADERS_610_DIR").filter(|d| !d.is_empty()) {
@@ -123,8 +128,9 @@ const STAGES: [(&str, &str); 4] = [("compute", "cs"), ("pixel", "ps"), ("vertex"
 fn profile(name: &str, model: &str) -> Option<String> {
     let (hash, stage) = name.split_once('.')?;
     // `<hash>.<stage>.hdr`: the HDR tone mapping's replacement (`larp_gpu::tonemap`); `.atlas`: the
-    // shadow atlas layout's (`larp_gpu::shader_replace`); `.novig`: Vignette Off's (the same).
-    let stage = stage.strip_suffix(".hdr").or_else(|| stage.strip_suffix(".atlas")).or_else(|| stage.strip_suffix(".novig")).unwrap_or(stage);
+    // shadow atlas layout's (`larp_gpu::shader_replace`); `.novig`: Vignette Off's (the same); `.lamp` and
+    // `.leaf`: the lamp-shadow fix's and the sun shadows' alpha test's (the same).
+    let stage = [".hdr", ".atlas", ".novig", ".lamp", ".leaf"].iter().find_map(|v| stage.strip_suffix(v)).unwrap_or(stage);
     if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return None;
     }
@@ -199,7 +205,7 @@ fn pin_wave32(source: &str, from: &Path) -> Option<String> {
 /// never sees half a file, and on failure the old output stays. A compute
 /// source without a wave size of its own is compiled pinned to waves of 32
 /// ([`pin_wave32`]), from a copy under `OUT_DIR`; the source is left as it is.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, heap_size: Option<u32>) -> Result<(), String> {
+fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, heap_size: Option<u32>, counted: bool) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut source = from.to_path_buf();
     if profile.starts_with("cs_") {
@@ -220,6 +226,11 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, heap_size: Option<
         // No -validator-version pin: dxc 1.8 (the current Windows SDK) rejects
         // 1.9, and the DXIL it emits is what every existing replacement uses.
         command.arg(format!("-DLARP_VIEW_HEAP_SIZE={size}u"));
+    }
+    if counted {
+        // The ray-tracing replacements' position counters (`rt_count`), compiled in only for the
+        // `rt-counts` variant a diagnostics build loads (larpcity/larp 5ea84561e).
+        command.arg("-DLARP_RT_COUNTS=1");
     }
     let run = command
         .arg(&source)
@@ -278,8 +289,18 @@ fn replacements(shaders: &Path, folder: &str, out: &Path, model: &str, dxc: fn()
         }
         let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let uses_layout = source.lines().any(|line| line.trim() == "#include \"view_heap_layout.hlsli\"");
-        for (dir, wide) in [(out.to_path_buf(), false), (out.join("heap-2097152"), true)] {
-            if wide && !uses_layout {
+        // A source that tests `LARP_RT_COUNTS` is also compiled with it into `rt-counts\`, which only a
+        // diagnostics build of the layer reads (`larp_gpu::shader_replace`); the plain file has none of
+        // the counters' atomics (larpcity/larp 5ea84561e). Sources without it compile as before.
+        let counts = folder == "replace" && source.contains("LARP_RT_COUNTS");
+        let counted_dir = out.join("rt-counts");
+        for (dir, wide, counted) in [
+            (out.to_path_buf(), false, false),
+            (out.join("heap-2097152"), true, false),
+            (counted_dir.clone(), false, true),
+            (counted_dir.join("heap-2097152"), true, true),
+        ] {
+            if (wide && !uses_layout) || (counted && !counts) {
                 continue;
             }
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
@@ -287,7 +308,7 @@ fn replacements(shaders: &Path, folder: &str, out: &Path, model: &str, dxc: fn()
             if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 continue;
             }
-            if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &to, &profile, uses_layout.then_some(if wide { 2_097_152 } else { 1_000_000 })) {
+            if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &to, &profile, uses_layout.then_some(if wide { 2_097_152 } else { 1_000_000 }), counted) {
                 failed.push(e);
             }
         }

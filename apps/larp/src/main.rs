@@ -7,6 +7,8 @@ mod advisor;
 mod agility;
 mod census;
 mod copyback;
+mod cpu_level;
+mod fencewait;
 mod fov;
 mod graphics_menu;
 mod heap_events;
@@ -152,6 +154,14 @@ enum Command {
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
     /// administrator rights, 3 nothing to do here.
     Nvprofile,
+    /// Say whether this processor runs the build for x86-64-v3
+    /// (`larp-v3.exe`): `v3` or `base` on one line, exit code 0
+    /// (`cpu_level.rs`). The launcher asks the standard larp.exe.
+    CpuLevel,
+    /// Turn Windows Developer Mode on (`larp-gpu` `background.rs`): without
+    /// it the D3D12 runtime will not switch the driver's background shader
+    /// work off. Exit code 0 on, 1 failed, 2 needs administrator rights.
+    WindowsDevMode,
     /// Put the newest logs, the game's settings.ini and crash notes and the
     /// launcher's settings into one .zip for a bug report, the Windows user
     /// name taken out of every path (`ziplogs.rs`).
@@ -216,6 +226,8 @@ fn main() -> Result<()> {
     // SAFETY: no other thread runs yet.
     unsafe { larp_core::sense::scrub_env() };
     larp_core::sense::say_dev();
+    // `LARP_LIVE_FILE` (unset: nothing): switches a bench flips while the game runs.
+    larp_core::live::start();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();
@@ -273,6 +285,11 @@ fn main() -> Result<()> {
         }
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
+        Command::CpuLevel => {
+            cpu_level::command();
+            Ok(())
+        }
+        Command::WindowsDevMode => std::process::exit(larp_hle::background::command()),
         Command::ZipLogs => ziplogs::run(),
         Command::Pads { test } => {
             if test {

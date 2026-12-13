@@ -5,11 +5,15 @@
 //!   game-derived data into the source tree.
 //! * [`logging`]: one tracing setup for all binaries.
 //! * [`sense`]: safe settings: the switches that break the game, and one line per value replaced.
+//! * [`live`]: switches a bench flips while the game runs (`LARP_LIVE_FILE`).
+//! * [`seed`]: the user's data folder made from the install where it lacks something.
 
 pub mod config;
+pub mod live;
 pub mod logging;
 pub mod pad;
 pub mod policy;
+pub mod seed;
 pub mod sense;
 pub mod switch;
 

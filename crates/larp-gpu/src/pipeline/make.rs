@@ -42,6 +42,8 @@ use super::host::{GraphicsState, HostPipeline};
 mod chunked;
 /// `LARP_MESH_WARM`: mesh pipelines made in play drawn with once on their worker.
 mod meshwarm;
+/// `LARP_PIPELINE_WAIT_BOOST`: a worker the title waits for at normal priority.
+mod boost;
 pub(super) use chunked::{
     Ahead, ahead, chunks_take_over, drop_ahead, graved, holding, listed_queued, release_idle, release_oldest,
     title_waited, title_wants, usage, window,
@@ -195,8 +197,38 @@ impl Pending {
         // `LARP_SCRATCH_ASYNC`: in play, a variant without a blob is not compiled.
         let blob_only = quad && scratch_async() && in_play();
         let _ = super::blobs::take_scratch();
-        let ((mut made, passed), no_blob) =
-            super::blobs::blob_only(blob_only, || super::blobs::unless_on_disk(warming, host));
+        // `LARP_WARM_MANIFEST` (`super::manifest`): one made for its blob alone whose blob the
+        // manifest names, on disk, is passed over undescribed.
+        let expected = if warming { super::manifest::expected(&self.key) } else { None };
+        let decision = super::manifest::warm_decision(
+            super::manifest::mode(),
+            warming,
+            expected.is_some(),
+            expected.as_deref().is_some_and(super::blobs::on_disk_now),
+        );
+        let skip = decision == super::manifest::Warm::Skip;
+        let ((mut made, passed), no_blob) = if skip {
+            ((None, true), false)
+        } else {
+            forget_described();
+            let made = super::blobs::blob_only(blob_only, || super::blobs::unless_on_disk(warming, host));
+            if super::manifest::mode() != super::manifest::Mode::Off {
+                let name = super::blobs::take_last_name();
+                let checked = match (decision, expected.as_deref()) {
+                    (super::manifest::Warm::Verify, Some(expected)) => {
+                        super::manifest::verified(&self.key, expected, name.as_deref())
+                    }
+                    _ => true,
+                };
+                let ((pso, passed), _) = &made;
+                if pso.is_some() || *passed {
+                    super::manifest::note(&self.key, name, super::samplers::take_run_own());
+                } else if !checked {
+                    super::manifest::forget(&self.key);
+                }
+            }
+            made
+        };
         if no_blob {
             note_no_blob(&self.key);
         }
@@ -211,12 +243,20 @@ impl Pending {
                 !asked
             };
             if released {
+                if skip {
+                    super::blobs::PASSED_OVER.fetch_add(1, Ordering::Relaxed);
+                    super::manifest::SKIPPED.fetch_add(1, Ordering::Relaxed);
+                }
                 let (lock, done) = &DONE;
                 let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
                 done.notify_all();
                 return;
             }
+            forget_described();
             made = host();
+            if made.is_some() && super::manifest::mode() != super::manifest::Mode::Off {
+                super::manifest::note(&self.key, super::blobs::take_last_name(), super::samplers::take_run_own());
+            }
         }
         meshwarm::after_make(made.as_ref(), in_play());
         if let Some((kind, ms)) = super::blobs::take_scratch()
@@ -296,6 +336,13 @@ pub(crate) fn key_of<'a>(shaders: impl Iterator<Item = (&'a str, &'a str)>, grap
     }
     key.update(graphics.map(|g| g.describe()).unwrap_or_default().as_bytes());
     key.finalize().to_hex()[..32].to_owned()
+}
+
+/// Forgets what this thread's last description left for the warm manifest (`super::manifest`)
+/// before [`Pending::make`] describes a pipeline.
+fn forget_described() {
+    let _ = super::blobs::take_last_name();
+    let _ = super::samplers::take_run_own();
 }
 
 /// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
@@ -395,7 +442,11 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             // The next start makes the variant with its pipeline ([`listed`]).
             Some(base) => super::created::note_quad(&base.key),
             // And this one before the title's world, kept.
-            None => super::created::note_used(&p.key),
+            None => {
+                super::created::note_used(&p.key);
+                // (`LARP_CUTSCENE_PIPELINES`: the list's first uses; a cinematic's for its capture.)
+                super::cutscene::first_ask(&p.key, p.made.get().is_some());
+            }
         }
         chunked::first_ask(p);
     }
@@ -412,6 +463,8 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         let began = back.then(Instant::now);
         // The title waits from here: ahead work pauses meanwhile (`Queue::pop`).
         let _title = chunked::TitleWait::new();
+        // (`LARP_PIPELINE_WAIT_BOOST`: a worker making it is raised meanwhile.)
+        let _raised = boost::waits(p);
         // (`LARP_CULL_FIRST`) The culling chain waits however long, the title's watchdog fed or not.
         let full = waits_for_all() || cull;
         if !full
@@ -1024,12 +1077,20 @@ fn queue(p: &Arc<Pending>) {
     if p.warmed.load(Ordering::Relaxed) {
         return;
     }
+    // `LARP_MENU_PREMAKE=1`: a screen pass or bake pipeline, which no draw skips while it is
+    // made, is made ahead and kept whether or not an earlier run used it, chunks or not.
+    let premade = premade(p);
+    // `LARP_CUTSCENE_PIPELINES`: the shipped list's are made now and kept, chunks or not.
+    let shipped = !p.computes() && p.base.is_none() && super::cutscene::contains(&p.key);
+    if shipped {
+        p.used.store(true, Ordering::Relaxed);
+    }
     // Only the used ones ([`warm`]): the rest are made at their first draw.
-    if !p.computes() && p.base.is_none() && !is_used(p) {
+    if !shipped && !p.computes() && p.base.is_none() && !premade && !is_used(p) {
         return;
     }
     // `LARP_CHUNKS`: the used graphics ones are made by place (`super::chunks`), not all at the menu and kept.
-    if !p.computes() && p.base.is_none() && super::chunks::on() {
+    if !shipped && !p.computes() && p.base.is_none() && !premade && super::chunks::on() {
         return;
     }
     if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
@@ -1043,6 +1104,64 @@ fn queue(p: &Arc<Pending>) {
             start(p, QUEUED);
         }
     }
+}
+
+/// `LARP_MENU_PREMAKE=1` (off by default): whether `p` is a graphics pipeline that a draw waits
+/// for when it is not made yet ([`skips_while_made`]: a pass over the screen,
+/// `GraphicsState::screen_pass`, or a bake, [`Pending::lasting`]), to be made ahead and kept like
+/// a used one, from the whole list at the menu and at the title's creation in play; then marked
+/// used. Its first draw in play then finds it made instead of waiting for its compile (their PC:
+/// a 1,143 ms stall for 11 such pipelines in one frame; 2,123 made at the menu, 88 MB, none in
+/// 2 minutes of play). The culling chain cannot be told from a pipeline's state and is not
+/// included. From nerr-kodachrome (kodachromez) patch 6, GPL-3.0-or-later.
+fn premade(p: &Pending) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = larp_core::switch::on("LARP_MENU_PREMAKE");
+        if on {
+            tracing::info!("LARP_MENU_PREMAKE=1: screen pass and bake pipelines made ahead at the menu and kept, used before or not");
+        }
+        on
+    });
+    let take = on && premakes(p.base.is_some(), p.graphics.as_deref().map(super::host::GraphicsState::screen_pass), p.lasting());
+    if take && !p.used.swap(true, Ordering::Relaxed) {
+        PREMADE.fetch_add(1, Ordering::Relaxed);
+    }
+    take
+}
+
+/// [`premade`]'s rule: not a quad mask variant (`variant`), a graphics pipeline (`screen`:
+/// whether it is a pass over the screen; `None` for compute), a screen pass or a bake (`lasting`).
+fn premakes(variant: bool, screen: Option<bool>, lasting: bool) -> bool {
+    !variant && screen.is_some_and(|screen| screen || lasting)
+}
+
+/// Pipelines [`premade`] marked to be made ahead and kept (said with the listed ones' line).
+static PREMADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+#[test]
+fn only_screen_passes_and_bakes_are_premade() {
+    assert!(premakes(false, Some(true), false), "a screen pass");
+    assert!(premakes(false, Some(false), true), "a bake");
+    assert!(!premakes(false, Some(false), false), "an ordinary draw stays skippable");
+    assert!(!premakes(false, None, true), "compute is made at the menu anyway");
+    assert!(!premakes(true, Some(true), false), "a quad mask variant is drawn whole meanwhile");
+}
+
+/// Of `keys` (`super::cutscene`): how many are the title's pipelines, and
+/// how many of those are made and held now (the chunks' report).
+pub(super) fn held_of(keys: &HashSet<String>) -> (u64, u64) {
+    let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(shared) = shared.as_ref() else { return (0, 0) };
+    let (mut known, mut held) = (0, 0);
+    for key in keys {
+        if let Some(p) = shared.get(key) {
+            known += 1;
+            held += u64::from(matches!(p.made.get(), Some(Some(_))));
+        }
+    }
+    (known, held)
 }
 
 /// At the title's creation of a pipeline: the one with its key, queued for
@@ -1106,6 +1225,8 @@ fn listed() {
             LISTED_QUEUED.store(true, Ordering::Relaxed);
             return;
         }
+        // `LARP_WARM_MANIFEST`: read before any listed pipeline is queued.
+        super::manifest::load();
         let list = super::created::list();
         let bytes = super::created::container_bytes();
         let mut stored = super::created::ListedShaders::new(&bytes);
@@ -1181,6 +1302,7 @@ fn listed() {
             quad_rule = ?rule,
             quad_target_sets = target_sets.len(),
             without_a_stored_shader = without_shader,
+            premade = PREMADE.load(Ordering::Relaxed),
             ms = began.elapsed().as_millis() as u64,
             "pipelines: those of the title's creations in earlier runs are queued"
         );
@@ -1313,6 +1435,48 @@ pub fn holding_input() -> bool {
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
 
+/// `LARP_MENU_HOLD_CAP=1` (off by default; Nerr 4.0 r5's bounded startup
+/// wait, `stalled_tail`): the menu's hold ends when the listed pipelines are
+/// queued, 1 to [`STALLED_MAX`] are left, and none was made for
+/// [`STALLED_FOR`]: a driver compile that never ends no longer keeps the
+/// title at its menu. Those left are made beside the title, as later ones
+/// are. Read once.
+fn menu_hold_cap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch::on("LARP_MENU_HOLD_CAP");
+        if on {
+            tracing::info!(
+                "pipelines: the menu's hold ends after {} s with no pipeline made and 1-{STALLED_MAX} left (LARP_MENU_HOLD_CAP=1)",
+                STALLED_FOR.as_secs()
+            );
+        }
+        on
+    })
+}
+
+/// [`menu_hold_cap`]: how long with none made, and how many left at most.
+const STALLED_FOR: Duration = Duration::from_secs(90);
+const STALLED_MAX: u64 = 16;
+
+/// Whether the hold's tail is stalled ([`menu_hold_cap`]): the listed ones
+/// queued, `waiting` between 1 and [`STALLED_MAX`], none made for
+/// `without_progress`.
+fn stalled_tail(listed_queued: bool, waiting: u64, without_progress: Duration) -> bool {
+    listed_queued && (1..=STALLED_MAX).contains(&waiting) && without_progress >= STALLED_FOR
+}
+
+#[cfg(test)]
+#[test]
+fn the_menu_hold_ends_only_for_a_short_queued_tail_with_no_progress_for_ninety_seconds() {
+    assert!(!stalled_tail(false, 1, STALLED_FOR));
+    assert!(!stalled_tail(true, 0, STALLED_FOR));
+    assert!(!stalled_tail(true, STALLED_MAX + 1, STALLED_FOR));
+    assert!(!stalled_tail(true, STALLED_MAX, STALLED_FOR - Duration::from_millis(1)));
+    assert!(stalled_tail(true, 1, STALLED_FOR));
+    assert!(stalled_tail(true, STALLED_MAX, STALLED_FOR));
+}
+
 /// Whether the title stands in [`wait_until_all_made`] (its watchdog is
 /// fed meanwhile, [`feeder`]).
 static AT_PHASES: AtomicBool = AtomicBool::new(false);
@@ -1356,6 +1520,18 @@ fn finished() {
     }
 }
 
+/// `LARP_HIDE_PIPELINE_BANNER=1` (off by default; skuza-oss/vodka 0.5.5, #223 there): the
+/// "Compiling pipelines" / "Loading cached pipelines" panel across the top ([`progress`]) is
+/// not shown. The pipelines are made as before and the title is held at its menu as before;
+/// only the panel is left out.
+fn hide_banner() -> bool {
+    let hide = larp_core::switch::on("LARP_HIDE_PIPELINE_BANNER");
+    if hide {
+        tracing::info!("pipelines: their progress panel is not shown (LARP_HIDE_PIPELINE_BANNER)");
+    }
+    hide
+}
+
 /// Starts the thread that shows the queue's progress across the top of
 /// the picture while pipelines are being made, a bar and "made / of" for
 /// the batch since the queue was last empty (while the title is held, and
@@ -1364,16 +1540,49 @@ fn progress() {
     /// A batch smaller than this after the hold is not shown: a handful
     /// made in play would flash the bar.
     const SHOWN_FROM: u64 = 10;
-    let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(|| {
+    let hide_banner = hide_banner();
+    let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(move || {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
         let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64, bool)> = None;
+        // (`LARP_MENU_HOLD_CAP`) The finished count when it last moved, and
+        // when the cap's line was last said.
+        let cap = menu_hold_cap();
+        let mut progress_at = (FINISHED.load(Ordering::Relaxed), Instant::now());
+        let mut cap_said = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let waiting = WAITING.load(Ordering::Relaxed);
+            if cap && HOLD.load(Ordering::Relaxed) {
+                let finished = FINISHED.load(Ordering::Relaxed);
+                let listed = LISTED_QUEUED.load(Ordering::Relaxed);
+                if !listed || progress_at.0 != finished {
+                    progress_at = (finished, Instant::now());
+                }
+                let still = progress_at.1.elapsed();
+                if stalled_tail(listed, waiting, still) {
+                    HOLD.store(false, Ordering::Relaxed);
+                    crate::cpus::WARM_OVER.store(true, Ordering::Relaxed);
+                    tracing::warn!(
+                        waiting,
+                        s_without_progress = still.as_secs(),
+                        "cpu ports: LARP_MENU_HOLD_CAP: no pipeline made for {} s with {waiting} left: the menu's hold \
+                         ends, the title gets its input; those left are made beside it",
+                        still.as_secs()
+                    );
+                } else if cap_said.elapsed() >= Duration::from_secs(30) {
+                    cap_said = Instant::now();
+                    tracing::info!(
+                        "cpu ports: LARP_MENU_HOLD_CAP: the menu's hold is on, {waiting} pipelines left, none made for \
+                         {} s (ends at {} s with 1-{STALLED_MAX} left)",
+                        still.as_secs(),
+                        STALLED_FOR.as_secs()
+                    );
+                }
+            }
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
             let of = made + waiting;
             // Mostly read from the driver's cache, not compiled: said so.
@@ -1390,6 +1599,8 @@ fn progress() {
                         made,
                         workers_at_the_menu = MENU_WORKERS.load(Ordering::Relaxed),
                         workers_in_play = PLAY_WORKERS.load(Ordering::Relaxed),
+                        not_made_blob_on_disk = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
+                        manifest_skipped = super::manifest::SKIPPED.load(Ordering::Relaxed),
                         "pipelines: every queued one is made, the title gets its input"
                     );
                     if defer_unused() {
@@ -1416,7 +1627,7 @@ fn progress() {
             } else {
                 empty_since = None;
             }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of, loading_cache)) {
+            if !hide_banner && (hold || of >= SHOWN_FROM) && shown != Some((made, of, loading_cache)) {
                 shown = Some((made, of, loading_cache));
                 crate::overlay::show_at_top(progress_panel(made, of, loading_cache));
             }
@@ -1825,6 +2036,12 @@ fn next() -> (Arc<Pending>, bool, bool) {
 /// translation on the same threads, 2.06 times): 8 / 1.24 = 6.5 and
 /// 24 / 2.06 = 11.7 compiles' worth at once. Offline, 32 threads made the
 /// 83,579 listed pipelines anew in 253 s.
+///
+/// Unless `LARP_PRELOAD_THREADS` sets them, both counts are held to
+/// [`crate::cpus::memory_cap`] of the PC's installed memory (4 on 16 GB, 6 on
+/// 24, 12 on 32): each compile holds some 400-600 MB, and 16 or 32 of them on
+/// a 16 GB PC ran it out of memory on a first launch (larp's pipeline
+/// workers; vodka PR #209).
 fn worker_count() -> (usize, usize) {
     // `LARP_PRELOAD_THREADS` (a count or low/medium/high/max of the process's processors)
     // wins, at the menu and in play; else the pools' sizes from `cpus` (`LARP_THREADS_AUTO`;
@@ -1843,9 +2060,28 @@ fn worker_count() -> (usize, usize) {
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)).unwrap_or_else(auto),
         None => auto(),
     };
-    let at_the_menu = if env_val.is_none() { menu().max(workers) } else { workers };
-    tracing::info!(workers = at_the_menu, in_play = workers, "host pipeline workers: started (all of them while the title is held at its menu)");
+    let ram_gib = crate::cpus::total_ram_gib();
+    let (at_the_menu, workers) = if env_val.is_none() {
+        capped_by_memory(menu(), workers, ram_gib)
+    } else {
+        (workers, workers)
+    };
+    tracing::info!(
+        workers = at_the_menu,
+        in_play = workers,
+        ram_gib = ?ram_gib,
+        "host pipeline workers: started (all of them while the title is held at its menu)"
+    );
     (at_the_menu, workers)
+}
+
+/// The workers at the menu and in play, from the pools' sizes `menu` and
+/// `play`, held to [`crate::cpus::memory_cap`] of `ram_gib`; at least 2 in
+/// play, and never fewer at the menu than in play.
+fn capped_by_memory(menu: usize, play: usize, ram_gib: Option<u64>) -> (usize, usize) {
+    let cap = crate::cpus::memory_cap(ram_gib);
+    let play = play.min(cap).max(2);
+    (menu.min(cap).max(play), play)
 }
 
 /// The pipeline workers' stack size, if not the default (2 MiB).
@@ -1901,7 +2137,9 @@ fn workers() -> bool {
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
                         let background = p.queue_state.load(Ordering::Relaxed) == MAKING_BACKGROUND;
+                        let making = boost::making(&p);
                         chunked::timed_make(&p, false);
+                        drop(making);
                         BUSY.fetch_sub(1, Ordering::Relaxed);
                         TAKEN.fetch_sub(1, Ordering::Relaxed);
                         if for_title {
@@ -1980,6 +2218,7 @@ fn say_drained() {
             kept_compute = KEPT_COMPUTE.load(Ordering::Relaxed),
             released_unasked = RELEASED.load(Ordering::Relaxed),
             not_made_blob_on_disk = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
+            manifest_skipped = super::manifest::SKIPPED.load(Ordering::Relaxed),
             lasting_waits_kept = KEPT[0].load(Ordering::Relaxed),
             lasting_waits_lost = KEPT[1].load(Ordering::Relaxed),
             lasting_wait_ms = KEPT_MS.load(Ordering::Relaxed),
@@ -2062,6 +2301,21 @@ fn preload_asked(value: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pools' sizes held to the PC's installed memory (16 GB says 15 GiB).
+    #[test]
+    fn pipeline_workers_are_capped_by_installed_memory() {
+        // A 16-thread PC: 16 at the menu, 12 in play by the pools.
+        assert_eq!(capped_by_memory(16, 12, Some(15)), (4, 4));
+        assert_eq!(capped_by_memory(16, 12, Some(23)), (6, 6));
+        assert_eq!(capped_by_memory(16, 12, Some(31)), (12, 12));
+        assert_eq!(capped_by_memory(16, 12, Some(63)), (16, 12));
+        assert_eq!(capped_by_memory(32, 24, Some(31)), (12, 12));
+        assert_eq!(capped_by_memory(32, 24, Some(127)), (24, 24));
+        assert_eq!(capped_by_memory(32, 24, None), (8, 8));
+        // Small PCs keep at least 2.
+        assert_eq!(capped_by_memory(2, 2, Some(7)), (2, 2));
+    }
 
     /// `LARP_PLAY_COMPILERS`: the third tier only once the world is in and
     /// the hold is over; never more than the tier below it; off at 0.

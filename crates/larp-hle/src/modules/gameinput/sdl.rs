@@ -286,7 +286,7 @@ struct Snapshot {
     down: u32,
     /// The changes of the slot's state the thread has seen.
     changes: u32,
-    /// A DualSense or DualShock 4 (by SDL's type or name), for the button prompts (`lastused`).
+    /// A DualSense or DualShock 4 (by SDL's type or name), for the button prompts (`padkind`).
     playstation: bool,
 }
 
@@ -325,7 +325,7 @@ impl Source for Sdl {
                 let empty_before = (0..slot).filter(|&i| pads[i].is_none()).count();
                 if let Some(&(id, state)) = self.hid.get(empty_before) {
                     HID_SLOT_IDS[slot].store(id, Ordering::Relaxed);
-                    super::lastused::note_slot(slot, true);
+                    super::padkind::note_slot(slot, true);
                     return Some(state);
                 }
             }
@@ -334,7 +334,7 @@ impl Source for Sdl {
         };
         HID_SLOT_IDS[slot].store(u64::MAX, Ordering::Relaxed);
         self.packets.read(slot, pad.changes, pad.down, &pad.state);
-        super::lastused::note_slot(slot, pad.playstation);
+        super::padkind::note_slot(slot, pad.playstation);
         Some(pad.state)
     }
 

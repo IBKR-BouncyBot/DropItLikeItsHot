@@ -2,14 +2,15 @@
 //! d-pad or left stick, A, B, Y and the shoulders, or by the keyboard's
 //! arrows, Enter, Escape, Delete, Tab and the page keys
 //! (`crate::modules::gameinput` gives the buttons held at each of its
-//! polls). While it is open, and until everything is let go after it
-//! closes, the title is given no pad or keyboard input. Drawn by
+//! polls). While it is open, and after it closes while one of its own actions is still held
+//! (at most a second, [`super::handback`]), the title is given no pad or keyboard input. Drawn by
 //! `larp_gpu::overlay` (its `menu`): pages by topic in a rail, the page's
 //! rows, the selected row's description and the pad's prompts.
 //!
 //! Up and down move between rows; left and right (or A) start choosing the
 //! row's value and step it, A sets it, B cancels; Y sets the default; the
-//! shoulders change the page; B closes.
+//! shoulders change the page; B closes. Each settings page ends with Reset
+//! this page and Reset all pages, which take a second A within 3 seconds.
 
 use std::time::{Duration, Instant};
 
@@ -37,10 +38,12 @@ const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
+/// A reset row's second press counts within this of its first (issue #330's request).
+const CONFIRM_WITHIN: Duration = Duration::from_secs(3);
 
 /// The pages: one for each topic, then Controls, then About.
 const PAGES: usize = TOPICS.len() + 2;
-/// The Controls page (`super::controls`): controls.ini's keys, rebound live (#213).
+/// The Controls page (`super::controls`): bindings.ini's mouse settings and keys (larp-frontier's Bindings page).
 const CONTROLS: usize = TOPICS.len();
 
 #[derive(Default)]
@@ -57,8 +60,9 @@ pub(super) struct Menu {
     held: u32,
     /// The direction repeating and when it repeats next.
     repeat: Option<(u32, Instant)>,
-    /// Closed, and the title gets nothing until all is let go.
-    swallow: bool,
+    /// Closed, and the title gets nothing while one of the menu's actions is still held
+    /// ([`super::handback`]).
+    hand_back: super::handback::HandBack,
     /// A line for the next panel (a refused change, the log folder opened), and whether it warns.
     note: Option<(String, bool)>,
     /// The prompts' pad, found as the menu opens.
@@ -70,6 +74,8 @@ pub(super) struct Menu {
     /// The marks (`Mark::short`) of the values applied after a warning this session, by option: a
     /// setting is asked about once, again only for another known issue.
     warned: Vec<(usize, &'static str)>,
+    /// A reset row pressed once, and when: a second press of it within [`CONFIRM_WITHIN`] resets.
+    confirm: Option<(Item, Instant)>,
 }
 
 /// A row of a page.
@@ -84,8 +90,12 @@ enum Item {
     Version,
     /// The World page's Clear weather (Skodar's): the weather back to the game's own cycle now.
     ClearWeather,
-    /// The Controls page, whose rows are its own (`super::controls`).
+    /// The Controls page, whose rows are its own (`super::controls`: bindings.ini).
     Controls,
+    /// Every option shown on this page back to default ([`reset`]).
+    ResetPage,
+    /// Every option of every page back to default, hidden rows too ([`reset`]).
+    ResetAll,
 }
 
 /// The line after a page's last row where a player's run hides some of its rows ([`hidden`]).
@@ -122,16 +132,20 @@ fn card() -> super::coherent::Card {
 }
 
 /// The rows of page `page` as F10 shows them: [`every_item`] less the options a player's run hides
-/// ([`hidden`]).
+/// ([`hidden`]); a settings page with an option to show ends with its two reset rows.
 fn items(s: &State, page: usize) -> Vec<Item> {
     let mut list = every_item(s, page);
     list.retain(|&i| !matches!(i, Item::Opt(o) if hidden(s, o)));
+    if list.iter().any(|i| matches!(i, Item::Opt(_))) {
+        list.extend([Item::ResetPage, Item::ResetAll]);
+    }
     list
 }
 
 /// Whether a player's run hides any row of page `page` (its footnote says so).
 fn hides(s: &State, page: usize) -> bool {
-    items(s, page).len() != every_item(s, page).len()
+    let options = |list: Vec<Item>| list.iter().filter(|i| matches!(i, Item::Opt(_))).count();
+    options(items(s, page)) != options(every_item(s, page))
 }
 
 /// The pages F10 offers, in order: those with a row to show (a player's run can hide every row of
@@ -232,10 +246,11 @@ fn playstation(s: &State) -> bool {
     }
 }
 
-/// The menu's share of a poll of the input: `held`, the actions held now,
-/// whether anything at all is pressed, and the keyboard's keys down (the Controls page's
-/// key capture). True if the title is to get no input from this poll.
-pub fn input(held: u32, anything: bool, keys: &[u8]) -> bool {
+/// The menu's share of a poll of the input: `held`, the actions held now, and the keyboard's
+/// keys down (the Controls page's key capture). True if the title is to get no input from this
+/// poll. (`_anything`, whether anything at all is pressed, no longer holds the title's input
+/// after the menu closes: only the menu's own actions do, [`super::handback`].)
+pub fn input(held: u32, _anything: bool, keys: &[u8]) -> bool {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
         return false;
@@ -264,7 +279,7 @@ pub fn input(held: u32, anything: bool, keys: &[u8]) -> bool {
             close(s);
         } else {
             s.menu.open = true;
-            s.menu.swallow = false;
+            s.menu.hand_back.cancel();
             settle(s);
             s.menu.playstation = playstation(s);
             show(s);
@@ -272,11 +287,7 @@ pub fn input(held: u32, anything: bool, keys: &[u8]) -> bool {
         return true;
     }
     if !s.menu.open {
-        if s.menu.swallow && anything {
-            return true;
-        }
-        s.menu.swallow = false;
-        return false;
+        return closed_poll(s, held, Instant::now());
     }
     let now = Instant::now();
     let mut act = pressed;
@@ -301,13 +312,27 @@ pub fn input(held: u32, anything: bool, keys: &[u8]) -> bool {
     true
 }
 
+/// A poll with the menu closed: true while the title is still to get nothing after the menu
+/// closed, as long as one of the menu's own actions (`held`, F7's first person not one of them)
+/// is held, at most [`super::handback::LONGEST`]. A key Windows reports held for good or a
+/// stick resting off its centre no longer keeps the pad, keys and mouse look from the game.
+fn closed_poll(s: &mut State, held: u32, now: Instant) -> bool {
+    match s.menu.hand_back.poll(held & !FIRST_PERSON != 0, now) {
+        Ok(swallow) => swallow,
+        Err((why, after)) => {
+            tracing::info!(?why, after_ms = after.as_millis() as u64, held = format_args!("{held:#x}"), "F10 menu: the input handed back to the game");
+            false
+        }
+    }
+}
+
 fn close(s: &mut State) {
     s.menu.controls.cancel();
     s.menu.open = false;
     s.menu.edit = None;
     s.menu.repeat = None;
     s.menu.note = None;
-    s.menu.swallow = true;
+    s.menu.hand_back.start(Instant::now());
     overlay::hide();
 }
 
@@ -353,8 +378,9 @@ fn act_on(s: &mut State, act: u32) {
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&item) = list.get(at) else { return };
     s.menu.note = None;
-    // A warning waits for this press: A applies, anything else lets it go.
+    // A warning waits for this press: A applies, anything else lets it go; so does a reset's question.
     let asked = s.menu.asking.take();
+    let confirm = s.menu.confirm.take();
     if let (Some(e), Item::Opt(o)) = (s.menu.edit, item) {
         let n = s.opts[o].def.choices.len() + 1;
         if act & LEFT != 0 {
@@ -421,7 +447,8 @@ fn act_on(s: &mut State, act: u32) {
                 });
             }
             Item::ClearWeather if act & CONFIRM != 0 => clear_weather(s),
-            Item::OpenLog | Item::OwnedAddons | Item::Version | Item::ClearWeather | Item::Controls => {}
+            Item::ResetPage | Item::ResetAll if act & CONFIRM != 0 => reset(s, item, page, confirm, Instant::now()),
+            Item::OpenLog | Item::OwnedAddons | Item::Version | Item::ClearWeather | Item::Controls | Item::ResetPage | Item::ResetAll => {}
         }
     } else if act & BACK != 0 {
         close(s);
@@ -471,6 +498,58 @@ fn clear_weather(s: &mut State) {
     ));
 }
 
+/// The options reset row `item` of page `page` puts back to default: those shown on the page, or
+/// every option but the launch-only ones; never one a variable of the environment fixes. Only
+/// those not at default already.
+fn reset_targets(s: &State, item: Item, page: usize) -> Vec<usize> {
+    let all: Vec<usize> = match item {
+        Item::ResetPage => items(s, page).into_iter().filter_map(|i| if let Item::Opt(o) = i { Some(o) } else { None }).collect(),
+        _ => (0..s.opts.len()).filter(|&o| !s.opts[o].def.at_launch()).collect(),
+    };
+    all.into_iter().filter(|&o| s.opts[o].env.is_none() && s.opts[o].wanted.is_some()).collect()
+}
+
+/// What reset row `item` of page `page` resets, in words.
+fn reset_what(item: Item, page: usize) -> String {
+    match item {
+        Item::ResetPage => format!("the {} page", page_name(page)),
+        _ => "every page".to_owned(),
+    }
+}
+
+/// Reset this page or Reset all pages (`item`) pressed at `now`, `confirm` the reset row pressed
+/// before: the first press asks, a second of the same row within [`CONFIRM_WITHIN`] puts the
+/// options back to default ([`reset_targets`]), each taking effect as a change to default does,
+/// and writes the file once.
+fn reset(s: &mut State, item: Item, page: usize, confirm: Option<(Item, Instant)>, now: Instant) {
+    let targets = reset_targets(s, item, page);
+    let what = reset_what(item, page);
+    if targets.is_empty() {
+        s.menu.note = Some((format!("Every setting of {what} is at its default already."), false));
+        return;
+    }
+    if !confirm.is_some_and(|(i, at)| i == item && now.saturating_duration_since(at) <= CONFIRM_WITHIN) {
+        s.menu.confirm = Some((item, now));
+        let a = if s.menu.playstation { "\u{2715}" } else { "A" };
+        s.menu.note = Some((
+            format!("Press {a} again within 3 seconds to put {} setting(s) of {what} back to default.", targets.len()),
+            true,
+        ));
+        return;
+    }
+    let keys: Vec<&str> = targets.iter().map(|&o| s.opts[o].def.key).collect();
+    let keys = keys.join(", ");
+    for &o in &targets {
+        change_as(s, o, None, Saved::Later);
+    }
+    let saved = match save(&s.path, &s.file.text()) {
+        Ok(()) => format!("written to {}", s.path.display()),
+        Err(e) => format!("not written to {} ({e})", s.path.display()),
+    };
+    println!("settings       menu: reset {what}: {} back to default ({keys}); {saved}", targets.len());
+    s.menu.note = Some((format!("{} setting(s) of {what} back to default.", targets.len()), false));
+}
+
 /// The first row shown so that row `at` is in view, from `top`.
 fn in_view(top: usize, at: usize) -> usize {
     if at < top {
@@ -492,6 +571,22 @@ fn view_top(top: usize, at: usize, len: usize, footnote: bool) -> usize {
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once (unless not `write`, the settings script's), and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick, write: bool) {
+    change_as(s, o, to, if write { Saved::Now } else { Saved::Script });
+}
+
+/// When a change is written to the file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Saved {
+    /// At once.
+    Now,
+    /// Never (the settings script's).
+    Script,
+    /// Once, after a reset's last change ([`reset`]).
+    Later,
+}
+
+/// [`change`], written to the file as `saved` says.
+fn change_as(s: &mut State, o: usize, to: Pick, saved: Saved) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         return;
@@ -500,10 +595,13 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick, write: bool) {
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
-    let saved = match write.then(|| save(&s.path, &s.file.text())) {
-        None => "not written (LARP_SETTINGS_SCRIPT)".to_owned(),
-        Some(Ok(())) => format!("written to {}", s.path.display()),
-        Some(Err(e)) => format!("not written to {} ({e})", s.path.display()),
+    let saved = match saved {
+        Saved::Script => "not written (LARP_SETTINGS_SCRIPT)".to_owned(),
+        Saved::Later => "written with the reset".to_owned(),
+        Saved::Now => match save(&s.path, &s.file.text()) {
+            Ok(()) => format!("written to {}", s.path.display()),
+            Err(e) => format!("not written to {} ({e})", s.path.display()),
+        },
     };
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live, s.hdr) {
@@ -621,6 +719,19 @@ fn show(s: &State) {
                 idle: None,
             },
             Item::Controls => MenuRow { label: "Controls".into(), tags: Vec::new(), value: String::new(), arrows: false, idle: None },
+            Item::ResetPage | Item::ResetAll => MenuRow {
+                label: if item == Item::ResetPage { "Reset this page" } else { "Reset all pages" }.into(),
+                tags: Vec::new(),
+                value: match (ps, s.menu.confirm.is_some_and(|(i, _)| i == item)) {
+                    (true, false) => "press \u{2715}",
+                    (false, false) => "press A",
+                    (true, true) => "press \u{2715} again",
+                    (false, true) => "press A again",
+                }
+                .into(),
+                arrows: false,
+                idle: None,
+            },
         })
         .collect();
     let (about_title, about, mut status, mut warn) = match list.get(at) {
@@ -672,6 +783,20 @@ fn show(s: &State) {
             false,
         ),
         Some(Item::Controls) => (String::new(), String::new(), String::new(), false),
+        Some(&item @ (Item::ResetPage | Item::ResetAll)) => (
+            if item == Item::ResetPage { "Reset this page" } else { "Reset all pages" }.to_owned(),
+            format!(
+                "Puts {} back to default: larp's own defaults, the console's where larp has none. A second press within 3 \
+                 seconds does it; settings fixed by a LARP_ variable are left alone{}.",
+                if item == Item::ResetPage { "every setting shown on this page" } else { "every setting of every page, hidden ones too" },
+                if item == Item::ResetPage { "" } else { ", and so are the Controls page's keys" }
+            ),
+            {
+                let n = reset_targets(s, item, page).len();
+                if n == 0 { format!("Every setting of {} is at its default already.", reset_what(item, page)) } else { format!("{n} setting(s) not at default.") }
+            },
+            false,
+        ),
         Some(Item::ClearWeather) => (
             "Clear weather".to_owned(),
             "The weather goes back to the game's own cycle now, and Weather to the game's.".to_owned(),
@@ -711,6 +836,42 @@ fn show(s: &State) {
 mod tests {
     use super::*;
     use larp_game::settings::Topic;
+
+    /// After F10 closes the menu, a key Windows reports held for good and a drifting stick (not
+    /// the menu's actions) do not keep the title's input; the B that closed it does, until let
+    /// go or for at most a second (nerr-kodachrome 6823f10).
+    #[test]
+    fn the_input_goes_back_once_the_menus_own_actions_are_let_go() {
+        let mut s = state_with(&[]);
+        s.menu.open = true;
+        close(&mut s);
+        let t = Instant::now();
+        // A stuck key and a stick off its rest give no menu action: the next poll is the game's.
+        assert!(!closed_poll(&mut s, 0, t), "a stuck key or a drifting stick holds nothing");
+        assert!(!s.menu.hand_back.active());
+        assert!(!closed_poll(&mut s, 0, t + Duration::from_millis(16)));
+
+        // Closed with B, still held: held back until let go.
+        s.menu.open = true;
+        close(&mut s);
+        let t = Instant::now();
+        assert!(closed_poll(&mut s, BACK, t + Duration::from_millis(10)));
+        assert!(closed_poll(&mut s, BACK | TOGGLE, t + Duration::from_millis(500)));
+        assert!(!closed_poll(&mut s, 0, t + Duration::from_millis(520)));
+
+        // Held for good: handed back after a second anyway.
+        s.menu.open = true;
+        close(&mut s);
+        let t = Instant::now();
+        assert!(closed_poll(&mut s, BACK, t + Duration::from_millis(900)));
+        assert!(!closed_poll(&mut s, BACK, t + Duration::from_secs(2)));
+        assert!(!closed_poll(&mut s, BACK, t + Duration::from_secs(3)), "once handed back it stays the game's");
+
+        // F7's first person is not the menu's: it holds nothing.
+        s.menu.open = true;
+        close(&mut s);
+        assert!(!closed_poll(&mut s, FIRST_PERSON, Instant::now()));
+    }
 
     #[test]
     fn the_cursor_stays_in_view() {
@@ -813,6 +974,12 @@ mod tests {
         assert_eq!(row("hdr_vignette"), Some("needs a tone mapper"));
         assert_eq!(row("weather_hold"), Some("needs a weather"));
         assert_eq!(row("upscaler"), None);
+        // The frame-rate cap: only with frame_pacing = cap (smooth, the default, has none).
+        assert_eq!(row("frame_rate"), Some("only with pacing = cap"));
+        let s = state_with(&[("frame_pacing", "cap"), ("frame_rate", "30")]);
+        assert_eq!(row_idle(&s, "frame_rate"), None);
+        let s = state_with(&[("frame_pacing", "smooth"), ("frame_rate", "30")]);
+        assert_eq!(row_idle(&s, "frame_rate"), Some("only with pacing = cap"));
     }
 
     /// The short idle label of option `key`'s row.
@@ -912,29 +1079,33 @@ mod tests {
     #[test]
     fn f10_offers_every_value_with_the_non_console_ones_marked() {
         for dev in [false, true] {
-            assert_eq!(steps(dev, "shadow_soft_shadows", "high"), ["ultra (#180)", "title", "low", "medium (#180)", "high"]);
+            assert_eq!(steps(dev, "shadow_soft_shadows", "high"), ["ultra (known issue)", "title", "low", "medium (known issue)", "high"]);
             assert_eq!(
                 steps(dev, "global_illumination_quality", "medium"),
-                ["high (non-console)", "ultra (PR #248)", "title", "low (non-console)", "medium"]
+                ["high (non-console)", "ultra (known issue)", "title", "low (non-console)", "medium"]
             );
             assert_eq!(steps(dev, "rt_dynamic_shadows", "on"), ["title", "off (non-console)", "on"]);
             assert_eq!(steps(dev, "rt_lod_light_shadows", "off"), ["on (non-console)", "title", "off"]);
+            // The structures (a player's whole list since 1.4): Series S's Low and Series X's High tagged by
+            // console (their defaults differ).
+            assert_eq!(
+                steps(dev, "bvh_quality", "low"),
+                ["medium (non-console)", "high (Series X)", "ultra (non-console)", "ultra+ (non-console)", "title", "low (Series S)"]
+            );
         }
-        // A developer's run (Developer mode) has the whole list of the three a player's run holds at Low.
-        assert_eq!(steps(true, "rt_local_shadows", "low"), ["medium (#244)", "high (#244)", "ultra (#244)", "title", "low"]);
+        // A developer's run (Developer mode) has the whole list of the two a player's run holds at Low.
+        assert_eq!(steps(true, "rt_local_shadows", "low"), ["medium (known issue)", "high (known issue)", "ultra (known issue)", "title", "low"]);
         assert_eq!(steps(true, "rt_directional_shadows", "low"), ["medium (known issue)", "high (known issue)", "ultra (known issue)", "title", "low"]);
-        // The structures: Series S's (and larp's) Low and Series X's High unmarked.
-        assert_eq!(steps(true, "bvh_quality", "low"), ["medium (non-console)", "high", "ultra (non-console)", "ultra+ (non-console)", "title", "low"]);
     }
 
     #[test]
-    fn a_players_f10_holds_the_structures_and_sun_and_lamp_shadows_at_low() {
+    fn a_players_f10_holds_sun_and_lamp_shadows_at_low() {
         // 1.3.1, as in 1.3 RC4: default and low alone, so the row is one a player's F10 does not show; a
         // developer's shows it with the whole list.
         for dev in [false, true] {
             larp_core::sense::dev_for_this_thread(Some(dev));
             let s = state_with(&[]);
-            for key in ["bvh_quality", "rt_directional_shadows", "rt_local_shadows"] {
+            for key in ["rt_directional_shadows", "rt_local_shadows"] {
                 let o = s.opts.iter().position(|o| o.def.key == key).unwrap();
                 let texts: Vec<&str> = s.opts[o].def.choices.iter().map(|c| c.text).collect();
                 assert_eq!(texts == ["low"], !dev, "{key}: {texts:?}");
@@ -942,6 +1113,10 @@ mod tests {
             }
             let soft = s.opts.iter().position(|o| o.def.key == "shadow_soft_shadows").unwrap();
             assert!(!hidden(&s, soft), "soft shadows: the whole list in either run");
+            // The structures: the whole list in either run since 1.4 (owner 12-12: "use high bvh default").
+            let bvh = s.opts.iter().position(|o| o.def.key == "bvh_quality").unwrap();
+            assert_eq!(s.opts[bvh].def.choices.len(), 5);
+            assert!(!hidden(&s, bvh), "the structures: the whole list in either run");
             larp_core::sense::dev_for_this_thread(None);
         }
     }
@@ -986,12 +1161,12 @@ mod tests {
         let mut s = state_writing(&[("rt_local_shadows", "low")], "asks");
         let o = on_row(&mut s, "rt_local_shadows");
         act_on(&mut s, RIGHT);
-        assert_eq!(s.opts[o].shown(s.menu.edit.and_then(pick)), "medium (#244)");
+        assert_eq!(s.opts[o].shown(s.menu.edit.and_then(pick)), "medium (known issue)");
         assert_eq!(marked_about(&s.opts[o], s.menu.edit.and_then(pick)).as_deref(), Some("medium: known issue #244: black 16 x 16 blocks in lamp shadows."));
         // A: the warning, nothing applied yet; the choice stays open (A sets, B cancels).
         act_on(&mut s, CONFIRM);
         let (text, warns) = s.menu.note.clone().expect("a warning");
-        assert_eq!(text, "Ray-traced local shadows medium: known issue #244, black 16 x 16 blocks in lamp shadows. Not a console default. Apply anyway?");
+        assert_eq!(text, "Ray-traced local shadows medium: known issue, black 16 x 16 blocks in lamp shadows. Not a console default. Apply anyway?");
         assert!(warns);
         assert_eq!((s.menu.edit, s.opts[o].wanted, s.opts[o].queued), (Some(2), Some(0), None));
         // A again: applied.
@@ -999,7 +1174,7 @@ mod tests {
         assert_eq!((s.menu.edit, s.opts[o].wanted, s.menu.note.is_none()), (None, Some(1), true));
         // Once a setting a session: High (the same #244) applies at once.
         act_on(&mut s, RIGHT);
-        assert_eq!(s.opts[o].shown(s.menu.edit.and_then(pick)), "high (#244)");
+        assert_eq!(s.opts[o].shown(s.menu.edit.and_then(pick)), "high (known issue)");
         act_on(&mut s, CONFIRM);
         assert_eq!((s.menu.edit, s.opts[o].wanted, s.menu.note.is_none()), (None, Some(2), true));
         assert!(gone(&s).contains("rt_local_shadows = high"));
@@ -1008,7 +1183,7 @@ mod tests {
 
     #[test]
     fn cancel_keeps_the_old_value_and_an_unmarked_value_asks_nothing() {
-        // A developer's run: a player's holds the lamp shadows and the structures at Low (1.3.1).
+        // A developer's run: a player's holds the lamp shadows at Low (1.3.1).
         larp_core::sense::dev_for_this_thread(Some(true));
         let mut s = state_writing(&[("rt_local_shadows", "low")], "cancel");
         let o = on_row(&mut s, "rt_local_shadows");
@@ -1062,7 +1237,7 @@ mod tests {
         act_on(&mut s, CONFIRM);
         assert_eq!(
             s.menu.note.as_ref().map(|n| n.0.as_str()),
-            Some("Global illumination quality ultra: known issue PR #248, an 8 x 8 grid on cars and glass. Not a console default. Apply anyway?")
+            Some("Global illumination quality ultra: known issue, an 8 x 8 grid on cars and glass. Not a console default. Apply anyway?")
         );
         act_on(&mut s, CONFIRM);
         assert_eq!(s.opts[gi].wanted, Some(3));
@@ -1099,12 +1274,14 @@ mod tests {
         let s = state_with_the_upscaler_fixed();
         let shown = shown_keys(&s);
         // Fixed by the environment, experimental: hidden.
-        for key in ["upscaler", "water_quality", "rt_clarity", "gi_high_plus"] {
+        for key in ["upscaler", "water_quality", "gi_high_plus"] {
             assert!(!shown.contains(&key), "{key} is hidden");
         }
-        // The settings with console defaults: a player's rows, every value offered; but the structures and
-        // sun and lamp shadows, held at Low (default and low alone, 1.3.1 as in 1.3 RC4): hidden.
-        let held = ["bvh_quality", "rt_directional_shadows", "rt_local_shadows"];
+        assert!(shown.contains(&"rt_clarity"), "RT denoiser clarity is a player's row since 1.4");
+        // The settings with console defaults: a player's rows, every value offered; but the
+        // sun and lamp shadows, held at Low (default and low alone, 1.3.1 as in 1.3 RC4): hidden (the structures
+        // were too until 1.4).
+        let held = ["rt_directional_shadows", "rt_local_shadows"];
         for d in larp_game::settings::CONSOLE_DEFAULTS {
             assert_eq!(shown.contains(&d.key), !held.contains(&d.key), "{} is shown unless held", d.key);
         }
@@ -1227,5 +1404,79 @@ mod tests {
         assert!(owned_addons_about(&[]).starts_with("The game has asked about no add-on yet."));
         let t = owned_addons_about(&[("9PN4LLBR8RCH".into(), true), ("9ABCDEFGHIJK".into(), false)]);
         assert!(t.starts_with("Asked: 9PN4LLBR8RCH granted, 9ABCDEFGHIJK not owned."), "{t}");
+    }
+
+    /// The cursor on reset row `item` of option `key`'s page.
+    fn on_reset(s: &mut State, key: &str, item: Item) -> usize {
+        on_row(s, key);
+        let page = s.menu.page;
+        s.menu.cursor[page] = items(s, page).iter().position(|&i| i == item).unwrap();
+        page
+    }
+
+    fn wanted(s: &State, key: &str) -> Pick {
+        s.opts.iter().find(|o| o.def.key == key).unwrap().wanted
+    }
+
+    #[test]
+    fn reset_this_page_asks_first_then_puts_its_rows_back_to_default() {
+        larp_core::sense::dev_for_this_thread(Some(true));
+        let mut s = state_with(&[("taa", "0"), ("motion_blur", "off")]);
+        let page = on_reset(&mut s, "taa", Item::ResetPage);
+        assert_eq!(items(&s, page)[items(&s, page).len() - 2..], [Item::ResetPage, Item::ResetAll], "the page ends with them");
+        // First A: a question, nothing changes.
+        act_on(&mut s, CONFIRM);
+        assert_eq!(wanted(&s, "taa"), Some(0));
+        assert!(s.menu.note.as_ref().is_some_and(|(n, warn)| *warn && n.contains("again within 3 seconds")), "{:?}", s.menu.note);
+        // Anything else between lets the question go.
+        act_on(&mut s, LEFT);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(wanted(&s, "taa"), Some(0), "asked again");
+        // A second A at once: this page's rows to default, another page's left as they are.
+        act_on(&mut s, CONFIRM);
+        assert_eq!(wanted(&s, "taa"), None);
+        assert_eq!(wanted(&s, "motion_blur"), Some(0), "the Display page is another");
+        assert_eq!(s.file.text().lines().find(|l| l.starts_with("taa ")), Some("taa = default"));
+        // Nothing left to reset: said, no question.
+        act_on(&mut s, CONFIRM);
+        assert!(s.menu.note.as_ref().is_some_and(|(n, _)| n.contains("at its default already")), "{:?}", s.menu.note);
+        assert!(s.menu.confirm.is_none());
+        larp_core::sense::dev_for_this_thread(None);
+    }
+
+    #[test]
+    fn a_reset_s_second_press_counts_only_within_three_seconds() {
+        larp_core::sense::dev_for_this_thread(Some(true));
+        let mut s = state_with(&[("taa", "0")]);
+        let page = on_reset(&mut s, "taa", Item::ResetPage);
+        let t = Instant::now();
+        reset(&mut s, Item::ResetPage, page, None, t);
+        let first = s.menu.confirm.take();
+        assert_eq!(first.map(|(i, _)| i), Some(Item::ResetPage));
+        // Late, or the other reset row's press: asked again.
+        reset(&mut s, Item::ResetPage, page, first, t + CONFIRM_WITHIN + Duration::from_millis(1));
+        assert_eq!(wanted(&s, "taa"), Some(0));
+        reset(&mut s, Item::ResetAll, page, Some((Item::ResetPage, t)), t);
+        assert_eq!(wanted(&s, "taa"), Some(0));
+        // In time: reset.
+        reset(&mut s, Item::ResetPage, page, Some((Item::ResetPage, t)), t + CONFIRM_WITHIN);
+        assert_eq!(wanted(&s, "taa"), None);
+        larp_core::sense::dev_for_this_thread(None);
+    }
+
+    #[test]
+    fn reset_all_pages_puts_every_row_back_but_those_the_environment_fixes() {
+        larp_core::sense::dev_for_this_thread(Some(false));
+        let mut s = state_with(&[("taa", "0"), ("motion_blur", "off"), ("upscaler", "off")]);
+        // A row fixed by a variable keeps its file value.
+        let up = s.opts.iter().position(|o| o.def.key == "upscaler").unwrap();
+        s.opts[up].env = Some(("off".into(), 0.0));
+        let page = on_reset(&mut s, "motion_blur", Item::ResetAll);
+        act_on(&mut s, CONFIRM);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.page, page);
+        assert_eq!((wanted(&s, "taa"), wanted(&s, "motion_blur")), (None, None));
+        assert_eq!(wanted(&s, "upscaler"), Some(s.opts[up].def.choices.iter().position(|c| c.text == "off").unwrap()));
+        larp_core::sense::dev_for_this_thread(None);
     }
 }

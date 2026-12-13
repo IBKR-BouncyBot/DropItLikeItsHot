@@ -1189,6 +1189,10 @@ struct Hosted {
     /// The host copy (and twin) once made. Taken out again only when the
     /// title releases the resource.
     made: std::sync::Mutex<Option<Made>>,
+    /// With `LARP_LOCK_TRIMS=1`: `made` once it is made, read without the
+    /// lock ([`hosted`]). `made` changes only from none to made, and back
+    /// only when the resource is dropped, which takes this out first.
+    made_mirror: std::sync::OnceLock<Made>,
     /// The layout (a `D3D12_BARRIER_LAYOUT`; for a creation with a legacy
     /// state, the layout of that state) and clear value the title created
     /// the texture with.
@@ -1525,6 +1529,8 @@ pub(crate) fn host_waits(this: This) -> bool {
     let r = resource(this);
     r.desc.dimension != BUFFER
         && !r.host.refused.load(std::sync::atomic::Ordering::Relaxed)
+        // (`LARP_LOCK_TRIMS`: one made is in the mirror)
+        && !(crate::cpuports::lock_trims() && r.host.made_mirror.get().is_some())
         && r.host.made.lock().unwrap_or_else(|e| e.into_inner()).is_none()
 }
 
@@ -1535,6 +1541,12 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     let r = resource(this);
     if r.desc.dimension == BUFFER {
         return None;
+    }
+    // (`LARP_LOCK_TRIMS`: once made, found without the lock.)
+    let trims = crate::cpuports::lock_trims();
+    if trims && let Some(made) = r.host.made_mirror.get() {
+        crate::cpuports::LOCK_TRIMS.add(crate::cpuports::LT_HOSTED_FAST, 1);
+        return Some(made.clone());
     }
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
     if made.is_none() {
@@ -1607,6 +1619,10 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         // Slots the title wrote with views of it while it had no host copy
         // are made before the next submission runs.
         crate::descriptor::texture_made(this as usize);
+    }
+    if trims && let Some(m) = made.as_ref() {
+        crate::cpuports::LOCK_TRIMS.add(crate::cpuports::LT_HOSTED_LOCKED, 1);
+        let _ = r.host.made_mirror.set(m.clone());
     }
     made.clone()
 }
@@ -2475,6 +2491,7 @@ fn new_resource(
         backing,
         host: Hosted {
             made: std::sync::Mutex::new(None),
+            made_mirror: std::sync::OnceLock::new(),
             layout,
             // SAFETY: the title passes a whole clear value (the format,
             // then color or depth and stencil: 5 words) or null.
@@ -2521,6 +2538,9 @@ impl Drop for Resource {
                 }
             }
         }
+        // (`LARP_LOCK_TRIMS`' mirror first: the host copy's holders below are
+        // the lists' and the retired ones only, as without it.)
+        drop(self.host.made_mirror.take());
         let made = self
             .host
             .made

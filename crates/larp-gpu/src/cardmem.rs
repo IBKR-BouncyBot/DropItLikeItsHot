@@ -865,14 +865,65 @@ fn room_asked_adds_up_to_a_bound_and_is_taken_once() {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
+    let limit = placement_cap(f.budget, dlss_reserve(), upscaler_on);
     if place_atomic() {
-        return place_counted(f.used, f.budget / 10 * 8, bytes);
+        return place_counted(f.used, limit, bytes);
     }
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
+    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= limit;
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }
     may
+}
+
+/// The use [`may_place`] lets copies bring the card's to: four fifths of the
+/// budget; with `LARP_DLSS_VRAM_RESERVE_MB` (`reserve` bytes) less that on a
+/// card whose budget is under [`DLSS_RESERVE_UNDER`] while Ray
+/// Reconstruction or frame generation is on (`upscaler`: [`upscaler_on`],
+/// asked only then).
+fn placement_cap(budget: u64, reserve: u64, upscaler: impl FnOnce() -> bool) -> u64 {
+    let cap = budget / 10 * 8;
+    if reserve > 0 && budget < DLSS_RESERVE_UNDER && upscaler() { cap.saturating_sub(reserve) } else { cap }
+}
+
+/// The budget under which `LARP_DLSS_VRAM_RESERVE_MB` holds: 8, 10 and 12 GB
+/// cards (a 12 GB card's budget is some 11 GiB), not 16 GB ones.
+const DLSS_RESERVE_UNDER: u64 = 13 << 30;
+
+/// Whether DLSS Ray Reconstruction or frame generation is on, each of which
+/// takes card memory that no pool of ours names (NGX's and Streamline's own).
+fn upscaler_on() -> bool {
+    crate::dlss::upscaler() == crate::dlss::DLSS_RR || crate::dlssfg::generated_each() > 0
+}
+
+/// `LARP_DLSS_VRAM_RESERVE_MB=<n>` (off; 1 to 2048; vodka PR #150 by
+/// NAJEMWEHBE, there 512 MB under a 10 GiB budget): copies of title memory
+/// are placed on the card only up to four fifths of the budget less n MB on
+/// a card under [`DLSS_RESERVE_UNDER`] with Ray Reconstruction or frame
+/// generation on, leaving room for what NGX and Streamline make for
+/// themselves; the rest go to the PC's memory. Unset, `0` or anything else:
+/// four fifths, as before. Read once; in bytes.
+fn dlss_reserve() -> u64 {
+    static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        let v = std::env::var("LARP_DLSS_VRAM_RESERVE_MB").unwrap_or_default();
+        let mb = parse_dlss_reserve_mb(&v);
+        match mb {
+            Some(mb) => tracing::info!(
+                "LARP_DLSS_VRAM_RESERVE_MB={mb}: copies are placed on the card up to four fifths of its budget less {mb} MB \
+                 while Ray Reconstruction or frame generation is on (budgets under 13 GiB)"
+            ),
+            None if !matches!(v.trim(), "" | "0" | "off") => {
+                tracing::warn!("LARP_DLSS_VRAM_RESERVE_MB: {v:?} is not 1-2048 MB; off");
+            }
+            None => {}
+        }
+        mb.map_or(0, |mb| mb << 20)
+    })
+}
+
+fn parse_dlss_reserve_mb(v: &str) -> Option<u64> {
+    v.trim().parse::<u64>().ok().filter(|mb| (1..=2048).contains(mb))
 }
 
 /// `LARP_PLACE_ATOMIC=1` (off; after LarpCeption f23fa82, from NoxVI):
@@ -1063,6 +1114,27 @@ mod tests {
         assert!(near_budget(&f));
         // The memory watch's hold: the budget is the use.
         assert!(near(9 * GB, 9 * GB));
+    }
+
+    /// `LARP_DLSS_VRAM_RESERVE_MB`: unset, four fifths whatever the card;
+    /// set, a 16 GB card's budget is not held.
+    #[test]
+    fn the_dlss_reserve_is_off_unset_and_only_for_small_budgets() {
+        use super::{parse_dlss_reserve_mb, placement_cap};
+        const MB512: u64 = 512 << 20;
+        for budget in [7 * GB, 11 * GB, 15 * GB, 22 * GB] {
+            assert_eq!(placement_cap(budget, 0, || true), budget / 10 * 8);
+            assert_eq!(placement_cap(budget, MB512, || false), budget / 10 * 8, "neither RR nor FG on");
+        }
+        assert_eq!(placement_cap(7 * GB, MB512, || true), 7 * GB / 10 * 8 - MB512);
+        assert_eq!(placement_cap(11 * GB, MB512, || true), 11 * GB / 10 * 8 - MB512);
+        assert_eq!(placement_cap(15 * GB, MB512, || true), 15 * GB / 10 * 8, "a 16 GB card");
+        assert_eq!(placement_cap(GB / 2, MB512, || true), 0);
+        assert_eq!(parse_dlss_reserve_mb("512"), Some(512));
+        assert_eq!(parse_dlss_reserve_mb(" 1024 "), Some(1024));
+        for off in ["", "0", "off", "4096", "-5", "x"] {
+            assert_eq!(parse_dlss_reserve_mb(off), None, "{off:?}");
+        }
     }
 
     #[test]

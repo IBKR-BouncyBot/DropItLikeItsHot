@@ -49,6 +49,67 @@ pub(crate) fn partitions() -> u32 {
     PARTITIONS.load(Ordering::Relaxed)
 }
 
+/// (`LARP_AUDIO_REVERB=0`) Convolutions active now that are computed all the same (short, or
+/// mostly direct sound: they may carry a voice's only path), and those that put out silence.
+static REVERB_OFF_KEPT: AtomicU32 = AtomicU32::new(0);
+static REVERB_OFF_SILENCED: AtomicU32 = AtomicU32::new(0);
+
+/// For the audio minute line with `LARP_AUDIO_REVERB=0`: the convolutions kept and silenced.
+pub(crate) fn reverb_off_line() -> Option<String> {
+    if super::audio::reverb() {
+        return None;
+    }
+    Some(format!(
+        "reverb off (LARP_AUDIO_REVERB=0): {} convolutions kept (short or mostly direct sound, which may carry a voice), {} long reverb tails silenced",
+        REVERB_OFF_KEPT.load(Ordering::Relaxed),
+        REVERB_OFF_SILENCED.load(Ordering::Relaxed)
+    ))
+}
+
+/// Up to this many partitions (4 blocks of 1024 frames, 85 ms at 48 kHz) a response is a filter
+/// rather than a reverb's tail.
+const SHORT_PARTITIONS: usize = 4;
+/// From this share of a longer response's energy in its first partition, it carries the sound
+/// itself (a direct path) rather than only its reverb.
+const DIRECT_SHARE: f32 = 0.5;
+
+/// What `LARP_AUDIO_REVERB=0` does with a convolution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReverbOff {
+    /// The reverb is on, or the stream is no convolution computed here.
+    No,
+    /// Computed all the same: short, or mostly direct sound ([`carries_sound`]).
+    Kept,
+    /// A long reverb tail: silence.
+    Silenced,
+}
+
+/// Whether convolution `c` may carry a sound's only path, so `LARP_AUDIO_REVERB=0` keeps it: a short
+/// response (a filtered voice: a phone, a radio, a wall) or one whose energy is mostly in its first
+/// partition. Up to 1.4 every convolution was silenced, on the guess that all were wet-only reverb,
+/// and some dialogue went missing (issue #346).
+fn carries_sound(c: &conv::Convolver) -> bool {
+    c.partitions() <= SHORT_PARTITIONS || c.direct_share() >= DIRECT_SHARE
+}
+
+/// The convolution a stream keeps with the reverb on (`reverb`) or off, and what the off switch did.
+fn reverb_off(reverb: bool, conv: Option<conv::Convolver>) -> (Option<conv::Convolver>, ReverbOff) {
+    match conv {
+        Some(c) if !reverb && carries_sound(&c) => (Some(c), ReverbOff::Kept),
+        Some(_) if !reverb => (None, ReverbOff::Silenced),
+        c => (c, ReverbOff::No),
+    }
+}
+
+/// The counter of [`ReverbOff`] `off`, if it has one.
+fn reverb_off_count(off: ReverbOff) -> Option<&'static AtomicU32> {
+    match off {
+        ReverbOff::No => None,
+        ReverbOff::Kept => Some(&REVERB_OFF_KEPT),
+        ReverbOff::Silenced => Some(&REVERB_OFF_SILENCED),
+    }
+}
+
 pub struct Dsp {
     max_streams: u32,
     active: Mutex<u32>,
@@ -105,9 +166,14 @@ pub struct Stream {
     threaded: bool,
     /// (`LARP_DSP_THREAD`) Its commands handed to [`thread`] and not yet completed.
     pending: AtomicU32,
+    /// What `LARP_AUDIO_REVERB=0` did with it, for its count.
+    reverb_off: ReverbOff,
 }
 
 mod thread;
+
+/// `LARP_DSP_AVX2`.
+mod mac;
 
 /// The DSP thread's line for the audio minute line (`LARP_DSP_THREAD`).
 pub(crate) fn thread_line() -> Option<String> {
@@ -344,6 +410,14 @@ pub mod conv {
         (layout, share)
     }
 
+    /// The share of the response's energy in its first partition, from its stored spectra (the
+    /// sum of the squared words of each partition: its energy up to a common factor, by Parseval).
+    fn direct_share(ir: &[f32], partitions: usize) -> f32 {
+        let energy = |h: &[f32]| h.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>();
+        let all: f64 = ir.chunks_exact(N).take(partitions).map(energy).sum();
+        if all > 0.0 { (energy(&ir[..N]) / all) as f32 } else { 1.0 }
+    }
+
     pub struct Convolver {
         /// The response's partitions, `N` floats each.
         ir: Vec<f32>,
@@ -356,10 +430,14 @@ pub mod conv {
         acc: Vec<C>,
         layout: Layout,
         late_share: f32,
+        /// The share of the response's energy in its first partition ([`direct_share`]).
+        direct_share: f32,
         /// The last block's spill into this one, unscaled.
         spill: Vec<f32>,
         /// [`real_fft_on`] at activation.
         real: bool,
+        /// `LARP_DSP_AVX2` (and the processor has AVX2 and FMA) at activation.
+        avx2: bool,
     }
 
     impl Convolver {
@@ -380,6 +458,7 @@ pub mod conv {
             }
             let ir = ir[..partitions * N].to_vec();
             let (found, late_share) = layout(&ir, partitions);
+            let direct_share = direct_share(&ir, partitions);
             Some(Self {
                 ir,
                 ring: vec![0.0; partitions * N],
@@ -389,9 +468,19 @@ pub mod conv {
                 acc: vec![(0.0, 0.0); BLOCK],
                 layout: if overlap { found } else { Layout::Second },
                 late_share,
+                direct_share,
                 spill: vec![0.0; BLOCK],
                 real: real_fft_on(),
+                avx2: super::mac::on(),
             })
+        }
+
+        /// The same with the AVX2 multiply-accumulate on or off (`LARP_DSP_AVX2`; on only
+        /// where the processor has AVX2 and FMA), for tests.
+        #[cfg(test)]
+        pub fn with_avx2(mut self, avx2: bool) -> Self {
+            self.avx2 = avx2 && super::mac::supported();
+            self
         }
 
         /// The same with the half-size real transforms on or off (`LARP_DSP_REAL_FFT`), for tests.
@@ -411,6 +500,11 @@ pub mod conv {
 
         pub fn late_share(&self) -> f32 {
             self.late_share
+        }
+
+        /// The share of the response's energy in its first partition.
+        pub fn direct_share(&self) -> f32 {
+            self.direct_share
         }
 
         /// One block: `output` is the convolution's 1024 samples for this block (with the last
@@ -435,16 +529,28 @@ pub mod conv {
                 }
             }
 
-            self.acc.fill((0.0, 0.0));
-            for k in 0..self.partitions {
-                let t = (self.pos + self.partitions - k) % self.partitions;
-                let x = &self.ring[t * N..][..N];
-                let h = &self.ir[k * N..][..N];
-                for (b, acc) in self.acc.iter_mut().enumerate() {
-                    let (xr, xi) = (x[2 * b], x[2 * b + 1]);
-                    let (hr, hi) = (h[2 * b], h[2 * b + 1]);
-                    acc.0 += xr * hr - xi * hi;
-                    acc.1 += xr * hi + xi * hr;
+            if self.avx2 {
+                // `LARP_DSP_AVX2`: the same sums, four bins at a time.
+                let mut flat = [0f32; N];
+                for k in 0..self.partitions {
+                    let t = (self.pos + self.partitions - k) % self.partitions;
+                    super::mac::cmac(&mut flat, &self.ring[t * N..][..N], &self.ir[k * N..][..N]);
+                }
+                for (acc, pair) in self.acc.iter_mut().zip(flat.chunks_exact(2)) {
+                    *acc = (pair[0], pair[1]);
+                }
+            } else {
+                self.acc.fill((0.0, 0.0));
+                for k in 0..self.partitions {
+                    let t = (self.pos + self.partitions - k) % self.partitions;
+                    let x = &self.ring[t * N..][..N];
+                    let h = &self.ir[k * N..][..N];
+                    for (b, acc) in self.acc.iter_mut().enumerate() {
+                        let (xr, xi) = (x[2 * b], x[2 * b + 1]);
+                        let (hr, hi) = (h[2 * b], h[2 * b + 1]);
+                        acc.0 += xr * hr - xi * hi;
+                        acc.1 += xr * hi + xi * hr;
+                    }
                 }
             }
 
@@ -599,8 +705,9 @@ pub extern "system" fn XDspActivate(
         }
         *active += 1;
     }
-    // `LARP_AUDIO_REVERB=0`: the convolutions are wet only, so silence takes the reverb out.
-    let conv = if super::audio::reverb() && kind == CONVOLUTION && channels == 1 && frames == conv::BLOCK as u32 {
+    // `LARP_AUDIO_REVERB=0`: a long reverb tail puts out silence, which takes the reverb out; a
+    // short or mostly direct response is computed all the same ([`carries_sound`]).
+    let conv = if kind == CONVOLUTION && channels == 1 && frames == conv::BLOCK as u32 {
         let (ir, ir_floats) = (desc.ir, desc.ir_floats);
         // SAFETY: the title's impulse response, `ir_floats` floats, read
         // (copied) here at activation as the hardware takes it.
@@ -610,6 +717,11 @@ pub extern "system" fn XDspActivate(
     } else {
         None
     };
+    let (direct_share, whole_partitions) = conv.as_ref().map_or((0.0, 0), |c| (c.direct_share(), c.partitions()));
+    let (conv, off) = reverb_off(super::audio::reverb(), conv);
+    if let Some(count) = reverb_off_count(off) {
+        count.fetch_add(1, Ordering::Relaxed);
+    }
     let partitions = conv.as_ref().map_or(0, |c| c.partitions() as u32);
     PARTITIONS.fetch_add(partitions, Ordering::Relaxed);
     let threaded = conv.is_some() && thread::on();
@@ -623,10 +735,14 @@ pub extern "system" fn XDspActivate(
                 options,
                 frames,
                 channels,
-                partitions,
+                partitions = whole_partitions,
                 ?layout,
                 late_share,
-                "audio DSP stream activated (the first 32 are logged; layout: where the response sits,                  late_share: its energy in the transform's second half)"
+                direct_share,
+                reverb_off = ?off,
+                "audio DSP stream activated (the first 32 are logged; layout: where the response sits, \
+                 late_share: its energy in the transform's second half, direct_share: in its first partition; \
+                 reverb_off: what LARP_AUDIO_REVERB=0 did with it)"
             );
         }
     }
@@ -643,6 +759,7 @@ pub extern "system" fn XDspActivate(
         }),
         threaded,
         pending: AtomicU32::new(0),
+        reverb_off: off,
     });
     let raw = Box::into_raw(new);
     // SAFETY: checked non-null; `raw` lives until `XDspDeactivate`, and the
@@ -669,6 +786,9 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     let dsp = unsafe { &*stream.dsp };
     let partitions = stream.submit.lock().unwrap_or_else(|e| e.into_inner()).conv.as_ref().map_or(0, |c| c.partitions());
     PARTITIONS.fetch_sub(partitions as u32, Ordering::Relaxed);
+    if let Some(count) = reverb_off_count(stream.reverb_off) {
+        count.fetch_sub(1, Ordering::Relaxed);
+    }
     *dsp.active.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
     S_OK
 }
@@ -786,6 +906,45 @@ mod tests {
         assert!(output.iter().any(|&s| s.abs() > 0.1), "the reverb was not computed");
         assert_eq!(XDspDeactivate(stream), S_OK);
         assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
+
+    /// A response of `partitions` partitions of pseudo-random spectra, the first `first` times as loud.
+    fn response(partitions: usize, first: f32) -> Vec<f32> {
+        let mut x = 0x1234_5678u32;
+        (0..partitions * 2 * conv::BLOCK)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                let v = (x as f32 / u32::MAX as f32 - 0.5) * 0.01;
+                if i < 2 * conv::BLOCK { v * first } else { v }
+            })
+            .collect()
+    }
+
+    /// `LARP_AUDIO_REVERB=0` (issue #346): a long reverb tail is silenced; a short response (a
+    /// filtered voice) and a long one of mostly direct sound are computed all the same, since they
+    /// may carry a voice's only path. With the reverb on all are computed.
+    #[test]
+    fn reverb_off_silences_only_long_tails() {
+        let make = |partitions, first| conv::Convolver::new(&response(partitions, first), true).unwrap();
+        let tail = make(40, 1.0);
+        assert!(tail.direct_share() < 0.1, "{}", tail.direct_share());
+        let direct = make(40, 10.0);
+        assert!(direct.direct_share() > 0.5, "{}", direct.direct_share());
+        let short = make(SHORT_PARTITIONS, 1.0);
+        assert_eq!(reverb_off(false, Some(make(40, 1.0))).1, ReverbOff::Silenced);
+        assert!(reverb_off(false, Some(tail)).0.is_none(), "silenced: no convolver");
+        assert_eq!(reverb_off(false, Some(short)).1, ReverbOff::Kept);
+        let (kept, off) = reverb_off(false, Some(direct));
+        assert_eq!(off, ReverbOff::Kept);
+        assert!(kept.is_some());
+        assert_eq!(reverb_off(true, Some(make(40, 1.0))).1, ReverbOff::No);
+        assert!(reverb_off(true, Some(make(40, 1.0))).0.is_some());
+        assert_eq!(reverb_off(false, None).1, ReverbOff::No);
+        assert!(reverb_off_count(ReverbOff::No).is_none());
+        // A response of zeros is all direct (nothing to take out).
+        assert_eq!(conv::Convolver::new(&vec![0.0; 8 * 2 * conv::BLOCK], true).unwrap().direct_share(), 1.0);
     }
 
     /// (`LARP_DSP_THREAD`) The DSP thread writes the same output as a submission computing it
@@ -995,6 +1154,38 @@ mod tests {
                     assert!((got - want).abs() < 2e-3, "late {late} sample {t}: {got} against {want}");
                 }
             }
+        }
+    }
+
+    /// `LARP_DSP_AVX2=1`'s multiply-accumulate gives the scalar loop's output (float rounding
+    /// apart) with both transforms, over many partitions; skipped without AVX2 and FMA.
+    #[test]
+    fn the_avx2_accumulate_gives_the_scalar_output() {
+        const B: usize = conv::BLOCK;
+        if !super::mac::supported() {
+            return;
+        }
+        let mut x = 0x1234_5678u32;
+        let mut rand = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as f32 / u32::MAX as f32 - 0.5
+        };
+        let ir: Vec<f32> = (0..9 * 2 * B).map(|_| rand() * 0.02).collect();
+        let signal: Vec<f32> = (0..12 * B).map(|_| rand()).collect();
+        for real in [false, true] {
+            let mut old = conv::Convolver::new(&ir, true).unwrap().with_real_fft(real).with_avx2(false);
+            let mut new = conv::Convolver::new(&ir, true).unwrap().with_real_fft(real).with_avx2(true);
+            let (mut a, mut b) = (vec![0f32; B], vec![0f32; B]);
+            let mut worst = 0f32;
+            for block in signal.chunks_exact(B) {
+                old.process(block.try_into().unwrap(), [1.0, 1.0], &mut a);
+                new.process(block.try_into().unwrap(), [1.0, 1.0], &mut b);
+                let peak = a.iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-3);
+                worst = worst.max(a.iter().zip(&b).map(|(p, q)| (p - q).abs()).fold(0f32, f32::max) / peak);
+            }
+            assert!(worst < 1e-4, "real {real}: worst relative difference {worst}");
         }
     }
 

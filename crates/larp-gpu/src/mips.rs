@@ -521,7 +521,7 @@ static BUFFERS: AtomicU64 = AtomicU64::new(0);
 pub(crate) enum Op {
     /// Detiled levels into a change's texture: per subresource, the
     /// footprint of its bytes in `buffer`.
-    Upload { into: Arc<Hosted>, buffer: ID3D12Resource, copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)> },
+    Upload { into: Arc<Hosted>, buffer: Arc<crate::host::uploadpool::PooledUpload>, copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)> },
     /// Levels a change keeps, from the texture the handle showed into the
     /// change's: (source subresource, destination subresource).
     Copy { from: Arc<Hosted>, into: Arc<Hosted>, subresources: Vec<(u32, u32)> },
@@ -1093,7 +1093,7 @@ pub fn landed(into: Destination, ok: bool) {
             let image = shifted_image(image);
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
             // `LARP_TEX_EARLY=1`: the texture its upload goes into is given to the one thread
-            // that makes them ahead of the drain (`crate::texearly`). Else `LARP_TEX_AHEAD=1`:
+            // that makes them ahead of the drain (`crate::texearly`). Else `LARP_TEX_AHEAD` (on by default):
             // it is made here, with no lock held, before the upload is queued, so the
             // submission's drain finds it made.
             if d.upload.is_some() && crate::texearly::on() {
@@ -2245,27 +2245,124 @@ pub(crate) fn kept_bytes_now() -> Option<u64> {
 }
 
 /// The store's look at the card's memory once a submission
-/// (`Host::mips_send`).
+/// (`Host::mips_send`); with `LARP_MIP_TRIM_FRAME=1` (larpcity/larp #3035,
+/// Anon0ne) at the first submission of each title frame only: the later
+/// ones of the frame skip the store's lock (the look itself does nothing a
+/// second time in a frame, [`Store::trim`]; one that found nothing kept
+/// waits for the next frame). New kept textures keep to the cap in
+/// [`Store::release`] either way.
 pub(crate) fn submission() {
-    with_mips(|m| m.store.trim());
+    use crate::cpuports::{MIP_TRIM, MT_LOOKED, MT_SKIPPED};
+    if !crate::cpuports::mip_trim_frame() {
+        with_mips(|m| m.store.trim());
+        return;
+    }
+    let looked = SUBMISSION_TRIMMED.load(Relaxed) <= crate::frame::current()
+        && trim_store_for_submission(&MIPS, &SUBMISSION_TRIMMED, crate::frame::current, Store::trim);
+    MIP_TRIM.add(if looked { MT_LOOKED } else { MT_SKIPPED }, 1);
 }
 
-/// `LARP_TEX_AHEAD=1` (off by default: held back after the 1.3 playtest's water reports; speed series 2
-/// 2026-12-09: 1% low 29.4 vs 26.0-26.5 fps, standing still): a mip handle's texture is made where
+/// [`submission`] with `LARP_MIP_TRIM_FRAME=1`: the latest title frame a
+/// submission looked in, plus one (0: none yet).
+static SUBMISSION_TRIMMED: AtomicU64 = AtomicU64::new(0);
+
+/// Has `trim` look at the store unless a submission did in this frame
+/// (`frame`, read under the store's lock: it may have moved on while this
+/// waited for it); whether it did.
+fn trim_store_for_submission(
+    mips: &Mutex<Option<Mips>>,
+    trimmed: &AtomicU64,
+    frame: impl FnOnce() -> u64,
+    trim: impl FnOnce(&mut Store),
+) -> bool {
+    let mut mips = mips.lock().unwrap_or_else(|e| e.into_inner());
+    let checked = frame() + 1;
+    if trimmed.load(Relaxed) >= checked {
+        return false;
+    }
+    trim(&mut mips.get_or_insert_with(Mips::default).store);
+    trimmed.store(checked, Relaxed);
+    true
+}
+
+#[test]
+fn mip_submissions_in_the_same_title_frame_skip_rechecking_the_store() {
+    let mips = Mutex::new(None);
+    let trimmed = AtomicU64::new(0);
+    let mut checks = 0;
+    for frame in [0, 0, 0, 1, 1, 3, 2, 3] {
+        trim_store_for_submission(&mips, &trimmed, || frame, |_| checks += 1);
+    }
+    assert_eq!(checks, 3);
+}
+
+#[test]
+fn concurrent_mip_submissions_recheck_under_the_store_lock() {
+    let mips = Mutex::new(None);
+    let trimmed = AtomicU64::new(0);
+    let frame = AtomicU64::new(0);
+    let checks = AtomicU64::new(0);
+    let ready = std::sync::Barrier::new(3);
+    let wait = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                // Both miss the quick look in frame zero.
+                assert!(trimmed.load(Relaxed) <= frame.load(Relaxed));
+                ready.wait();
+                wait.wait();
+                trim_store_for_submission(&mips, &trimmed, || frame.load(Relaxed), |_| {
+                    checks.fetch_add(1, Relaxed);
+                });
+            });
+        }
+        ready.wait();
+        frame.store(1, Relaxed);
+        wait.wait();
+    });
+    assert_eq!(checks.load(Relaxed), 1);
+    assert_eq!(trimmed.load(Relaxed), 2);
+}
+
+/// `LARP_TEX_AHEAD` (on by default since 1.3.3, `=0` turns it off; held back after the 1.3 playtest's
+/// water reports until then): a mip handle's texture is made where
 /// its read lands and is detiled ([`landed`], on the storage worker that
 /// served the read), before its upload is queued, in place of at the first
 /// submission that drains the upload (`Host::mips_send`, under the
 /// submission's lock). The same texture, made once (whoever comes first makes
-/// it). From dsvk/bandaid (GPL-3.0-or-later).
+/// it). From dsvk/bandaid (GPL-3.0-or-later). Live (`larp_core::live`): the texture is made once
+/// whoever makes it.
 fn tex_ahead() -> bool {
+    larp_core::live::TEX_AHEAD.on_or(tex_ahead_env)
+}
+
+fn tex_ahead_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_TEX_AHEAD").is_ok_and(|v| v.trim() == "1");
+        let on = tex_ahead_from(std::env::var_os("LARP_TEX_AHEAD").as_deref());
         if on {
-            tracing::info!("mip handles: textures are made where their reads land, ahead of the submission (LARP_TEX_AHEAD=1)");
+            tracing::info!(
+                "mip handles: textures are made where their reads land, ahead of the submission (LARP_TEX_AHEAD, on by \
+                 default, =0 turns it off)"
+            );
         }
         on
     })
+}
+
+/// [`tex_ahead`] from the variable's value (`None`: unset).
+fn tex_ahead_from(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::value_on_by_default("LARP_TEX_AHEAD", value)
+}
+
+#[cfg(test)]
+#[test]
+fn tex_ahead_on_by_default_and_zero_turns_it_off() {
+    use std::ffi::OsStr;
+    assert!(tex_ahead_from(None));
+    assert!(tex_ahead_from(Some(OsStr::new("1"))));
+    assert!(!tex_ahead_from(Some(OsStr::new("0"))));
+    assert!(!tex_ahead_from(Some(OsStr::new("off"))));
 }
 
 /// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
@@ -2359,7 +2456,7 @@ struct Loading {
 /// A loaded handle's upload memory, kept until its upload is on the queue.
 struct Unsent {
     /// Keeps the memory mapped.
-    _buffer: ID3D12Resource,
+    _buffer: Arc<crate::host::uploadpool::PooledUpload>,
     /// The mapping's start: the footprints' offsets are from there.
     base: *const u8,
     copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,

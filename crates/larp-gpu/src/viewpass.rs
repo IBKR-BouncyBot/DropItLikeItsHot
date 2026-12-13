@@ -123,6 +123,12 @@ const C_BUSY: usize = 6;
 const C_AT_PRESENT: usize = 7;
 const C_AGAIN: usize = 8;
 
+/// Whether [`STATS`] and [`CATCH`] count: while the log keeps its summaries
+/// (`larp_core::logging::summaries`; their lines are dropped in the world otherwise).
+fn counting() -> bool {
+    larp_core::logging::summaries()
+}
+
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -150,7 +156,7 @@ fn catch_up_on() -> bool {
 /// Counts `n` slots for the frame under way: caught up (added), or with the catch-up off seen
 /// waiting at an ask (the most).
 fn count_frame(n: usize, caught: bool) {
-    if n == 0 {
+    if n == 0 || !counting() {
         return;
     }
     if caught {
@@ -179,10 +185,14 @@ pub(crate) fn catch_up_at_record(
     match crate::draw::State::heap_catch_up(heap, host, list, false) {
         Some(n) => {
             count_frame(n, true);
-            CATCH[C_AT_RECORD].fetch_add(1, Relaxed);
+            if counting() {
+                CATCH[C_AT_RECORD].fetch_add(1, Relaxed);
+            }
         }
         None => {
-            CATCH[C_BUSY].fetch_add(1, Relaxed);
+            if counting() {
+                CATCH[C_BUSY].fetch_add(1, Relaxed);
+            }
         }
     }
 }
@@ -205,7 +215,9 @@ fn catch_up_at_submit(heap: usize, list: &Detached) {
     }
     if let Some(n) = crate::draw::State::heap_catch_up(heap, host, list.host(), true) {
         count_frame(n, true);
-        CATCH[C_AT_SUBMIT].fetch_add(1, Relaxed);
+        if counting() {
+            CATCH[C_AT_SUBMIT].fetch_add(1, Relaxed);
+        }
     }
 }
 
@@ -217,7 +229,9 @@ fn close(list: &Detached) {
 /// A pass's list that is not to be sent: closed and given back (counted).
 fn drop_unsent(list: Detached) {
     close(&list);
-    STATS[DROPPED].fetch_add(1, Relaxed);
+    if counting() {
+        STATS[DROPPED].fetch_add(1, Relaxed);
+    }
     crate::list::recycle(vec![list], &[]);
 }
 
@@ -342,12 +356,17 @@ fn serve() {
         let began = Instant::now();
         let made = make(heap as This);
         let_go(heap);
-        STATS[PASSES].fetch_add(1, Relaxed);
-        STATS[PASS_US].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        let count = counting();
+        if count {
+            STATS[PASSES].fetch_add(1, Relaxed);
+            STATS[PASS_US].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        }
         let stale = at_made(&mut state(), made);
         MADE.notify_all();
         if let Some(list) = stale {
-            CATCH[C_AGAIN].fetch_add(1, Relaxed);
+            if count {
+                CATCH[C_AGAIN].fetch_add(1, Relaxed);
+            }
             drop_unsent(list);
         }
     }
@@ -391,12 +410,16 @@ pub(crate) fn serves(heap: usize) -> bool {
         st.covered = false;
         drop(st);
         let_go(before);
-        STATS[INSIDE].fetch_add(1, Relaxed);
+        if counting() {
+            STATS[INSIDE].fetch_add(1, Relaxed);
+        }
         return false;
     }
     let covered = st.covered;
     drop(st);
-    STATS[if covered { SERVED } else { INSIDE }].fetch_add(1, Relaxed);
+    if counting() {
+        STATS[if covered { SERVED } else { INSIDE }].fetch_add(1, Relaxed);
+    }
     covered
 }
 
@@ -430,7 +453,8 @@ pub(crate) fn kick() {
         return;
     }
     // The ending frame's catch-up counts, and the slots written after its last look.
-    let frame = CATCH[C_FRAME].swap(0, Relaxed);
+    let count = counting();
+    let frame = if count { CATCH[C_FRAME].swap(0, Relaxed) } else { 0 };
     if frame > 0 {
         CATCH[C_SLOTS].fetch_add(frame, Relaxed);
         CATCH[C_FRAMES].fetch_add(1, Relaxed);
@@ -441,7 +465,8 @@ pub(crate) fn kick() {
         let mut st = state();
         let heap = hold(&st);
         // (Read under the lock, before the pass this present asks for can take them.)
-        if heap != 0
+        if count
+            && heap != 0
             && let Some(host) = crate::descriptor::heap(heap as This).host()
         {
             CATCH[C_AT_PRESENT].fetch_add(host.buffer_changes_len() as u64, Relaxed);
@@ -492,10 +517,12 @@ pub(crate) fn before_asked() -> Option<Detached> {
         while st.running || st.asked {
             st = MADE.wait_timeout(st, Duration::from_millis(20)).unwrap_or_else(|e| e.into_inner()).0;
         }
-        let us = began.elapsed().as_micros() as u64;
-        STATS[STOOD].fetch_add(1, Relaxed);
-        STATS[STOOD_US].fetch_add(us, Relaxed);
-        STATS[STOOD_MOST].fetch_max(us, Relaxed);
+        if counting() {
+            let us = began.elapsed().as_micros() as u64;
+            STATS[STOOD].fetch_add(1, Relaxed);
+            STATS[STOOD_US].fetch_add(us, Relaxed);
+            STATS[STOOD_MOST].fetch_max(us, Relaxed);
+        }
     }
     let list = st.ready.take();
     let failed = list.is_none() && std::mem::take(&mut st.failed);
@@ -514,7 +541,9 @@ pub(crate) fn before_asked() -> Option<Detached> {
     let_go(heap);
     if let Some(list) = &list {
         close(list);
-        STATS[SENT].fetch_add(1, Relaxed);
+        if counting() {
+            STATS[SENT].fetch_add(1, Relaxed);
+        }
     }
     list
 }

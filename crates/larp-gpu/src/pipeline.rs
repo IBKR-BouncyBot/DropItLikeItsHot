@@ -62,6 +62,9 @@ pub(crate) struct Shader {
     pub(crate) hash: String,
     container: Vec<u8>,
     translated: OnceLock<Option<Translated>>,
+    /// Its translation without a shader replacement, made only where the host refused a pipeline
+    /// made with the replacement (`LARP_REPLACE_FALLBACK`, [`Shader::unreplaced_translated`]).
+    unreplaced: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
     /// Part of the title's culling chain, by its program's name (`crate::cullfirst`).
@@ -126,6 +129,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 hash,
                 container: bytes.to_vec(),
                 translated: OnceLock::new(),
+                unreplaced: OnceLock::new(),
                 quad: OnceLock::new(),
                 cull: crate::cullfirst::of_container(stage, bytes),
                 ambient: crate::ambient::role_of(bytes),
@@ -277,6 +281,42 @@ impl Shader {
         )
     }
 
+    /// Its translation without its shader replacement, made on first use: for a pipeline the
+    /// host refused with the replacement (`LARP_REPLACE_FALLBACK`,
+    /// `host::HostPipeline::new`). None where it does not translate (its replacement was used
+    /// without a translation). Said once a program.
+    pub(crate) fn unreplaced_translated(&self) -> Option<&Translated> {
+        timed(&self.unreplaced, || {
+            if self.container.is_empty() {
+                return None;
+            }
+            let zone = larp_tracy::zone!("shader translation (without its replacement)", "{} {}", self.stage, self.hash);
+            let done = translate(&self.container, false);
+            drop(zone);
+            match done {
+                Ok(t) => {
+                    tracing::warn!(
+                        stage = self.stage,
+                        hash = %self.hash,
+                        "shader replacement: the host refused a pipeline made with it; the program's own translation \
+                         is used there (LARP_REPLACE_FALLBACK)"
+                    );
+                    Some(t)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        stage = self.stage,
+                        hash = %self.hash,
+                        error = %e,
+                        "shader replacement: the host refused a pipeline made with it, and the program does not \
+                         translate without it"
+                    );
+                    None
+                }
+            }
+        })
+    }
+
     /// A pixel program's quad mask variant, made on first use: its translation
     /// that begins by killing the pixels the draw's quad sample mask leaves out
     /// and is depth-tested after it runs
@@ -401,6 +441,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         hash: format!("{}-quad-mask", first.hash),
         container: Vec::new(),
         translated,
+        unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
         cull: first.cull,
         composite: first.composite,
@@ -942,9 +983,10 @@ pub(crate) extern "system" fn create_stream(
             break;
         };
         if let Some(stage) = stage {
-            // SAFETY: a shader subobject has its bytecode at +8.
-            let code = unsafe { &*desc.stream.add(at + 8).cast::<Bytecode>() };
-            shaders.extend(copy(stage, code));
+            // SAFETY: a shader subobject has its bytecode at +8, which a
+            // stream need not align to 8 (read unaligned; larp #5473).
+            let code = unsafe { desc.stream.add(at + 8).cast::<Bytecode>().read_unaligned() };
+            shaders.extend(copy(stage, &code));
         }
         // SAFETY: a whole subobject of this kind, `size` bytes, lies at `at`.
         unsafe {
@@ -976,12 +1018,15 @@ static FUNCTIONS: Table<24> = {
 
 mod blobs;
 mod chunks;
+/// `LARP_CUTSCENE_PIPELINES`: the shipped list made at creation and kept.
+mod cutscene;
 #[cfg(test)]
 mod keydump;
 pub(crate) use blobs::{WindowsIdentity, say_compiler_guard, set_windows_identity};
 mod created;
 pub(crate) mod host;
 mod make;
+mod manifest;
 pub(crate) use make::created_total;
 pub(crate) use chunks::release_note;
 pub mod precompile;

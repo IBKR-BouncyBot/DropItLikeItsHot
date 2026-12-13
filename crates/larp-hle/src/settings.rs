@@ -23,14 +23,29 @@
 //! (`larp_game::settings::Setting::at_launch`). The output size is read at the
 //! start from either ([`resolution`]).
 
+mod binds;
 mod coherent;
 mod controls;
 mod file;
+/// The F10 menu's hand-back of the input after it closes (nerr-kodachrome 6823f10).
+mod handback;
 mod menu;
 pub mod resolution;
 mod script;
 
 use std::path::{Path, PathBuf};
+
+/// Whether the settings menu (F10) is open and has the input (the map's mouse leaves it alone).
+pub fn is_open() -> bool {
+    crate::modules::gameinput::f10_open()
+}
+
+/// A window message, for F10's key capture: a key's or mouse button's press while it listens is
+/// kept, so a tap shorter than a poll is not missed (`binds::Taps`). Only noted: the message goes
+/// on to the window as before.
+pub(crate) fn note_window_message(message: u32, wparam: usize, lparam: isize) {
+    binds::TAPS.note(message, wparam, lparam);
+}
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
@@ -84,6 +99,10 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
+            // The density hooks are placed at the start only for a density under 100%.
+            When::Now if matches!(self.def.target, Target::World(World::CrowdDensity | World::TrafficDensity)) && !crate::population::tried() => {
+                When::Restart(crate::population::RESTART)
+            }
             When::Reset
                 if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale | Target::OwnScale) && !larp_gpu::dlss::live() =>
             {
@@ -109,12 +128,17 @@ impl Opt {
     }
 
     /// [`Opt::text`] with F10's mark beside a value no console runs by default
-    /// (`larp_game::settings::mark`: `medium (#244)`, `ultra+ (non-console)`); a value left at default is
-    /// the console's own and is not marked.
+    /// (`larp_game::settings::mark`: `medium (known issue)`, `ultra+ (non-console)`), or the console's
+    /// tag beside a console's own where the two consoles' differ (`larp_game::settings::console_tag`:
+    /// `low (Series S)`, `high (Series X)`); a value left at default is the console's own and is not
+    /// marked.
     fn shown(&self, pick: Pick) -> String {
         let text = self.text(pick);
-        match self.mark(pick) {
-            Some(m) => format!("{text} ({})", m.short()),
+        if let Some(m) = self.mark(pick) {
+            return format!("{text} ({})", m.short());
+        }
+        match pick.and_then(|i| larp_game::settings::console_tag(self.def.key, self.def.choices[i].value)) {
+            Some(tag) => format!("{text} ({tag})"),
             None => text,
         }
     }
@@ -268,7 +292,19 @@ fn world_value(s: &Setting, w: World, text: &str) -> Option<f64> {
                 .map(|c| c.value)
         }
         World::HideCursor => named(),
+        World::CrowdDensity | World::TrafficDensity => density(t),
     }
+}
+
+/// A density's variable: a choice's text (`50%`), a percent (`60`, `60%`) or a share (`0.6`), 25%
+/// to 100% (`larp_hle::population`); `off`, `game` or `default` for the game's own.
+fn density(t: &str) -> Option<f64> {
+    if ["off", "game", "the game's", "default"].iter().any(|g| t.eq_ignore_ascii_case(g)) {
+        return Some(1.0);
+    }
+    let number = t.strip_suffix('%').unwrap_or(t).trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
+    let share = if t.ends_with('%') || number > 1.0 { number / 100.0 } else { number };
+    (f64::from(crate::population::LOWEST)..=1.0).contains(&share).then_some(share)
 }
 
 #[cfg(test)]
@@ -299,6 +335,17 @@ fn world_options_take_skodars_spellings() {
     assert_eq!(of("weather", "off"), Some(0.0));
     assert_eq!(of("weather", "snow"), None);
     assert_eq!(of("season", "winter"), Some(1.0));
+    assert_eq!(of("crowd_density", "50%"), Some(0.5));
+    assert_eq!(of("crowd_density", "60"), Some(0.6));
+    assert_eq!(of("crowd_density", "0.6"), Some(0.6));
+    assert_eq!(of("traffic_density", " 25 % "), Some(0.25));
+    assert_eq!(of("traffic_density", "100%"), Some(1.0));
+    assert_eq!(of("traffic_density", "1"), Some(1.0));
+    assert_eq!(of("traffic_density", "game"), Some(1.0));
+    assert_eq!(of("traffic_density", "10%"), None);
+    assert_eq!(of("traffic_density", "150%"), None);
+    assert_eq!(of("traffic_density", "0"), None);
+    assert_eq!(of("traffic_density", "lots"), None);
 }
 
 /// The environment's value for `s`, if a variable fixes it.
@@ -374,8 +421,6 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if ["game", "title", "default", "off", "0"].iter().any(|w| t.eq_ignore_ascii_case(w)) => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (70.0..=120.0).contains(v)),
         },
-        // A multiplier from 0.1 to 5 (the launcher's rows, a script's own number).
-        Target::Extra(Extra::MouseSens(_)) => within(var, &text, 0.1, 5.0, false),
         Target::NvapiCvv
         | Target::Extra(Extra::ExitGame)
         | Target::MfgUnlock
@@ -392,6 +437,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         // What reads the pads' variables at the start takes their own spellings (`ps`, `#RRGGBB`, `2`):
         // any text goes, as one of the choices where it is one.
         Target::Pad(_) => Some(s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map_or(-1.0, |c| c.value)),
+        // Any locale tag: the language's reader (`crate::modules::language`) takes the variable itself.
+        Target::Extra(Extra::GameLanguage) => {
+            Some(s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map_or(-1.0, |c| c.value))
+        }
         // `primary`, a number, or (the variable's own) a device name, which `larp_gpu::monitor` reads itself.
         Target::Monitor => match text.trim() {
             t if t.eq_ignore_ascii_case("primary") => Some(0.0),
@@ -431,7 +480,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::RtTuning(RtKnob::Clarity) => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" => Some(0.0),
             "1" | "crisp" => Some(1.0),
-            "2" | "rr_passthrough" | "rr" => Some(2.0),
+            "2" | "raw" | "rr_passthrough" | "rr" => Some(2.0),
+            "3" | "gi" => Some(3.0),
+            "4" | "max" => Some(4.0),
+            "5" | "auto" => Some(5.0),
             _ => None,
         },
         Target::RtTuning(RtKnob::HighPlus) => match text.trim().to_ascii_lowercase().as_str() {
@@ -602,7 +654,6 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::Extra(Extra::FirstPersonFov) => crate::firstperson::set_fov(value.map(|v| v as f32)),
         Target::Pad(PadPart::FirstPersonHold) => crate::modules::gameinput::set_view_hold(value == Some(1.0)),
-        Target::Extra(Extra::MouseSens(kind)) => crate::modules::gameinput::set_mouse_sens(kind, value.map(|v| v as f32)),
         Target::Perf(part) => {
             use larp_gpu::overlay::perf;
             match part {
@@ -610,6 +661,8 @@ fn ours(target: Target, value: Option<f64>) {
                 Perf::Size => perf::ask_size(value.unwrap_or(100.0) as u32),
                 Perf::Layout => perf::ask_layout(value == Some(1.0)),
                 Perf::Background => perf::ask_background(value == Some(1.0)),
+                Perf::Theme => larp_gpu::overlay::theme::ask_theme(value.unwrap_or(0.0) as u32),
+                Perf::Accent => larp_gpu::overlay::theme::ask_accent(value.unwrap_or(0.0) as u32),
             }
         }
         // Read when the window is made; -1: the variable's device name, read there.
@@ -636,11 +689,18 @@ fn ours(target: Target, value: Option<f64>) {
             World::DayLength => crate::world::ask_day(value),
             World::FieldOfView => crate::world::ask_fov(value),
             World::HideCursor => crate::modules::gameinput::mnk::HIDE_CURSOR.store(value == Some(1.0), Ordering::Relaxed),
+            World::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
+            World::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         },
         Target::DualSense(knob) => crate::modules::gameinput::ds_knob(knob, value),
-        Target::RtTuning(RtKnob::Clarity) => crate::rt_clarity::set(crate::rt_clarity::Mode::from_u8(value.unwrap_or(0.0) as u8)),
+        // crisp by default since 1.4 (owner).
+        Target::RtTuning(RtKnob::Clarity) => crate::rt_clarity::set(crate::rt_clarity::Mode::from_u8(value.unwrap_or(1.0) as u8)),
         Target::RtTuning(RtKnob::HighPlus) => crate::rt_clarity::set_high_plus(value == Some(1.0)),
-        Target::Pad(_) | Target::Launcher | Target::Extra(Extra::ExitGame) | Target::Field { .. } | Target::OutputSize { .. } => {}
+        Target::Pad(_)
+        | Target::Launcher
+        | Target::Extra(Extra::ExitGame | Extra::GameLanguage)
+        | Target::Field { .. }
+        | Target::OutputSize { .. } => {}
     }
 }
 
@@ -667,6 +727,8 @@ fn ours_status(target: Target) -> String {
         Target::World(World::TimeOfDay) => crate::world::status(crate::world::Line::Time),
         Target::World(World::DayLength) => crate::world::status(crate::world::Line::Day),
         Target::World(World::FieldOfView) => crate::world::status(crate::world::Line::Fov),
+        Target::World(World::CrowdDensity) => crate::population::crowd_status(),
+        Target::World(World::TrafficDensity) => crate::population::traffic_status(),
         Target::MfgUnlock => larp_gpu::mfg_unlock::status(),
         Target::Monitor
         | Target::FrameCap
@@ -808,6 +870,7 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    themes_from_the_environment(&mut opts);
     for o in &mut opts {
         // The frame-rate cap set in the file (F10, the launcher) wins over `LARP_FRAME_RATE`
         // (a launcher's or script's), which holds only while the file says default.
@@ -889,9 +952,58 @@ pub fn load(path: PathBuf) {
     script::start();
 }
 
+/// The variables that give the in-game panels' theme at the start (the launcher's Theme and Accent colour
+/// rows, 1.4), by settings.ini's key. Unlike an option's own variable ([`env`]) they fix nothing: F10's
+/// Menu theme and Menu accent rows still change the theme, and save it to the file.
+const THEME_VARIABLES: [(&str, &str); 2] = [("ui_theme", "LARP_THEME"), ("ui_accent", "LARP_ACCENT")];
+
+/// [`THEME_VARIABLES`] over the file's values: a variable set to one of its option's values (`light`, `blue`)
+/// is where the run starts; any other text is said and left alone.
+fn themes_from_the_environment(opts: &mut [Opt]) {
+    for (key, var) in THEME_VARIABLES {
+        let Ok(text) = std::env::var(var) else { continue };
+        let Some(o) = opts.iter_mut().find(|o| o.def.key == key) else { continue };
+        match theme_pick(o.def, &text) {
+            Some(pick) => o.wanted = pick,
+            None => larp_core::sense::fixed(var, &text, &format!("not one of {}", file::values(o.def)), "settings.ini's"),
+        }
+    }
+}
+
+/// `text` (a variable's) as a pick of `def`: one of its values by name, case and spaces aside, or `default`.
+fn theme_pick(def: &Setting, text: &str) -> Option<Pick> {
+    let t = text.trim();
+    if t.eq_ignore_ascii_case("default") {
+        return Some(None);
+    }
+    def.choices.iter().position(|c| c.text.eq_ignore_ascii_case(t)).map(Some)
+}
+
+#[cfg(test)]
+#[test]
+fn the_theme_variables_name_the_overlays_themes_and_fix_nothing() {
+    use larp_gpu::overlay::theme::{ACCENTS, THEMES};
+    let def = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap();
+    let (theme, accent) = (def("ui_theme"), def("ui_accent"));
+    // The same names and order as the overlay's (and the launcher's rows).
+    assert_eq!(theme.choices.iter().map(|c| c.text).collect::<Vec<_>>(), THEMES.map(|t| t.name()));
+    assert_eq!(accent.choices.iter().map(|c| c.text).collect::<Vec<_>>(), ACCENTS.map(|a| a.name()));
+    assert!(theme.choices.iter().enumerate().all(|(i, c)| c.value == i as f64));
+    assert!(accent.choices.iter().enumerate().all(|(i, c)| c.value == i as f64));
+    // No variable of their own: F10 shows the rows and changes them whatever the launcher gave.
+    assert_eq!((theme.env, accent.env, theme.when, accent.when), (None, None, When::Now, When::Now));
+    assert!(!theme.experimental() && !accent.experimental() && !theme.at_launch());
+    assert_eq!(theme_pick(theme, " Light "), Some(Some(1)));
+    assert_eq!(theme_pick(theme, "OLED"), Some(Some(3)));
+    assert_eq!(theme_pick(theme, "default"), Some(None));
+    assert_eq!(theme_pick(theme, "sepia"), None);
+    assert_eq!(theme_pick(accent, "pink"), Some(Some(5)));
+    assert_eq!(THEME_VARIABLES.map(|(k, _)| k), ["ui_theme", "ui_accent"]);
+}
+
 /// `def` as this run offers it: in a developer's run (`LARP_DEV=1`, `larp_core::sense::locked`) with
 /// every value the title takes ([`whole`]), so settings.ini and F10 can ask for the values a player's
-/// run holds back (the ray-tracing structures and sun and lamp shadows above Low, 1.3.1 as in 1.3 RC4);
+/// run holds back (sun and lamp shadows above Low, 1.3.1 as in 1.3 RC4; the ray-tracing structures too until 1.4);
 /// else as it is, where settings.ini's other values make no sense and run the default.
 fn unlocked(def: &'static Setting) -> &'static Setting {
     if larp_core::sense::locked(def.key) { def } else { whole(def) }
@@ -1338,6 +1450,7 @@ pub unsafe fn applying(block: *mut u8) {
     // The title's own changes (its settings pages) to options the file leaves at default.
     let mut changed = Vec::new();
     let taa_off = bypass_game_taa() && larp_gpu::dlss::external_active();
+    let smooth = larp_gpu::framecap::smooth();
     for o in &mut s.opts {
         if o.def.key == "lod_scale" {
             lod_want(o.written());
@@ -1349,7 +1462,7 @@ pub unsafe fn applying(block: *mut u8) {
         if first {
             console_check(o.def.key, was);
         }
-        let floored = floor(o.def.key, bypass_taa(o.def.key, o.written(), was, taa_off), was);
+        let floored = paced(o.def.key, smooth, floor(o.def.key, bypass_taa(o.def.key, o.written(), was, taa_off), was));
         // The cap above 60 reaches the layer's clock; at default (0) the title's interval runs.
         if o.def.key == "frame_rate" {
             larp_gpu::frame::ask_frame_rate(floored.map_or(0, |v| v as u32));
@@ -1375,7 +1488,12 @@ pub unsafe fn applying(block: *mut u8) {
                         o.number(was)
                     ));
                 }
-                if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v {
+                if first && o.def.key == "frame_rate" && smooth {
+                    println!(
+                        "frame rate     smooth pacing: no frame-rate cap (the title's put at {}); frame_rate applies with frame_pacing = cap",
+                        larp_gpu::framecap::UNCAPPED_FPS
+                    );
+                } else if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v && !smooth {
                     println!(
                         "frame rate     the title's settings held a cap of {was} frames a second: made {v} (LARP_FRAME_RATE)"
                     );
@@ -1405,6 +1523,32 @@ pub unsafe fn applying(block: *mut u8) {
             }
         );
     }
+}
+
+/// What `key` is written as with frame pacing `smooth` or not, `floored` being what [`floor`] made
+/// of it: smooth pacing has no frame-rate cap (larp-dilih 1.4, owner: "smooth shouldn't be fps
+/// limited and cap should be"), so the title's `frame_rate` is the highest it takes
+/// (`larp_gpu::framecap::UNCAPPED_FPS`: its interval and its game clock's least step never hold
+/// the game; the layer's clock runs at it, `larp_gpu::frame`). With `cap` the file's (F10's, the
+/// launcher's, `LARP_FRAME_RATE`) cap runs as before.
+fn paced(key: &str, smooth: bool, floored: Option<f64>) -> Option<f64> {
+    if key == "frame_rate" && smooth { Some(f64::from(larp_gpu::framecap::UNCAPPED_FPS)) } else { floored }
+}
+
+#[cfg(test)]
+#[test]
+fn smooth_pacing_takes_the_frame_rate_cap_off() {
+    // Smooth: no cap, whatever the file says (or default, the title's own).
+    for written in [None, Some(30.0), Some(40.0), Some(60.0), Some(144.0)] {
+        assert_eq!(paced("frame_rate", true, written), Some(300.0), "{written:?}");
+    }
+    // Cap: the file's cap, or the title's own at default.
+    for written in [None, Some(30.0), Some(40.0), Some(60.0), Some(144.0)] {
+        assert_eq!(paced("frame_rate", false, written), written);
+    }
+    // Nothing else changes.
+    assert_eq!(paced("sync_interval", true, Some(2.0)), Some(2.0));
+    assert_eq!(paced("desired_fps", true, None), None);
 }
 
 /// `LARP_BYPASS_GAME_TAA=1` (off by default; DelusionFix v1.6.0, from CNF's larp source of
@@ -1437,7 +1581,7 @@ fn taa_goes_off_only_when_left_at_default_under_an_upscaler() {
 /// settings with console defaults, `larp_game::settings::CONSOLE_DEFAULTS`, too: F10 marks the values no
 /// console runs, and the session's line names them). Left at default the title's own runs, which for
 /// those is the console's chosen, but for larp's own defaults (`ConsoleDefault::larp`: the ray-tracing
-/// structures and soft shadows Low, owner 1.3) and the sync interval's below.
+/// soft shadows Low, owner 1.3; the structures Low too until 1.4) and the sync interval's below.
 fn floor(key: &str, written: Option<f64>, title: f64) -> Option<f64> {
     match key {
         // Sync interval left at default: 1 with variable refresh. The title's 2 is the console's 30
@@ -1476,7 +1620,7 @@ mod floor_tests {
     use super::floor;
     use larp_game::settings::{CONSOLE_DEFAULTS, SETTINGS, Setting};
 
-    /// `key`'s option as a player's run has it (the ray-tracing structures and sun and lamp shadows Low only).
+    /// `key`'s option as a player's run has it (sun and lamp shadows Low only).
     fn player(key: &str) -> &'static Setting {
         SETTINGS.iter().find(|d| d.key == key).unwrap()
     }
@@ -1526,9 +1670,10 @@ mod floor_tests {
                 assert_eq!(floor_dev(true, d.key, None, console), want, "{}", d.key);
             }
         }
-        // GI's Ultra is the title's again; the structures and soft shadows run at larp's Low (owner, 1.3).
+        // GI's Ultra is the title's again; soft shadows run at larp's Low (owner, 1.3); the structures run the
+        // console's own since 1.4 (owner 12-12: "use high bvh default").
         assert_eq!(floor("global_illumination_quality", None, 3.0), None);
-        assert_eq!(floor("bvh_quality", None, 2.0), Some(0.0), "Series X's High: larp's Low");
+        assert_eq!(floor("bvh_quality", None, 2.0), None, "Series X's own High");
         assert_eq!(floor("bvh_quality", None, 0.0), None, "Series S's own Low");
         assert_eq!(floor("shadow_soft_shadows", None, 2.0), Some(0.0), "the consoles' High: larp's Low");
         assert_eq!(floor("shadow_soft_shadows", Some(2.0), 0.0), Some(2.0), "High chosen: kept");
@@ -1544,14 +1689,15 @@ mod floor_tests {
     }
 
     #[test]
-    fn settings_ini_takes_the_titles_whole_list_but_low_alone_for_three_in_a_players_run() {
+    fn settings_ini_takes_the_titles_whole_list_but_low_alone_for_two_in_a_players_run() {
         larp_core::sense::dev_for_this_thread(Some(false));
         let value = |key: &str, text: &str| {
             let d = super::unlocked(player(key));
             super::parse(d, text).map(|p| p.map(|i| d.choices[i].value))
         };
-        // 1.3.1, as in 1.3 RC4: the ray-tracing structures and sun and lamp shadows take default and low alone.
-        for key in ["bvh_quality", "rt_directional_shadows", "rt_local_shadows"] {
+        // 1.3.1, as in 1.3 RC4: sun and lamp shadows take default and low alone (the ray-tracing structures
+        // too until 1.4).
+        for key in ["rt_directional_shadows", "rt_local_shadows"] {
             assert_eq!(value(key, "low"), Some(Some(0.0)), "{key}");
             assert_eq!(value(key, "default"), Some(None), "{key}");
             for text in ["medium", "high", "ultra", "1", "2"] {
@@ -1559,8 +1705,9 @@ mod floor_tests {
             }
             assert_eq!(super::file::values(super::unlocked(player(key))), "default, low", "{key}");
         }
-        assert_eq!(value("bvh_quality", "ultra+"), None);
-        // The others: the title's whole list.
+        // The others: the title's whole list (the structures' tier 4 included since 1.4).
+        assert_eq!(value("bvh_quality", "ultra+"), Some(Some(4.0)));
+        assert_eq!(value("bvh_quality", "high"), Some(Some(2.0)));
         assert_eq!(value("shadow_soft_shadows", "medium"), Some(Some(1.0)));
         assert_eq!(value("global_illumination_quality", "ultra"), Some(Some(3.0)));
         assert_eq!(value("rt_dynamic_shadows", "off"), Some(Some(0.0)));
@@ -1588,8 +1735,10 @@ mod floor_tests {
     #[test]
     fn an_older_files_medium_ray_tracing_is_refused_in_a_players_run_and_runs_the_default() {
         // Files of older builds often hold medium for these (1.3 took it: about 12% fps on the bench).
-        // Series X's own values: structures High, sun and lamp shadows Low.
-        assert_eq!(from_file(false, "bvh_quality", "medium", 2.0), (None, Some(0.0)), "larp's Low");
+        // Series X's own values: structures High, sun and lamp shadows Low. The structures take any value
+        // since 1.4 (owner 12-12).
+        assert_eq!(from_file(false, "bvh_quality", "medium", 2.0), (Some(1.0), Some(1.0)), "taken as written");
+        assert_eq!(from_file(false, "bvh_quality", "default", 2.0), (None, None), "the console's own High");
         assert_eq!(from_file(false, "rt_directional_shadows", "medium", 0.0), (None, None), "the console's own Low");
         assert_eq!(from_file(false, "rt_local_shadows", "medium", 0.0), (None, None), "the console's own Low");
         assert_eq!(from_file(false, "rt_local_shadows", "MEDIUM", 0.0), (None, None));
@@ -1619,8 +1768,9 @@ mod floor_tests {
         // Set: kept, as written (Low runs over a title's High too).
         assert_eq!(floor("rt_directional_shadows", read("rt_directional_shadows"), 2.0), Some(0.0));
         assert_eq!(floor("rt_local_shadows", read("rt_local_shadows"), 0.0), Some(0.0));
-        // `default` or not there: the default again (larp's Low structures and soft shadows, the console's Medium GI).
-        assert_eq!(floor("bvh_quality", read("bvh_quality"), 2.0), Some(0.0));
+        // `default` or not there: the default again (the console's own structures since 1.4, larp's Low soft
+        // shadows, the console's Medium GI).
+        assert_eq!(floor("bvh_quality", read("bvh_quality"), 2.0), None);
         assert_eq!(floor("shadow_soft_shadows", read("shadow_soft_shadows"), 2.0), Some(0.0));
         assert_eq!(floor("global_illumination_quality", read("global_illumination_quality"), 1.0), None);
     }
@@ -1628,8 +1778,10 @@ mod floor_tests {
     #[test]
     fn f10_shows_the_mark_beside_a_value_no_console_runs() {
         // A value of either console's: as before.
-        assert_eq!(opt("bvh_quality", Some("high"), None).shown(Some(2)), "high");
-        assert_eq!(opt("bvh_quality", Some("low"), None).shown(Some(0)), "low");
+        // (The structures: the consoles' defaults differ, so each console's is tagged.)
+        assert_eq!(opt("bvh_quality", Some("high"), None).shown(Some(2)), "high (Series X)");
+        assert_eq!(opt("bvh_quality", Some("low"), None).shown(Some(0)), "low (Series S)");
+        assert_eq!(opt("bvh_quality", None, Some(2.0)).shown(None), "title (high)", "default: untagged");
         assert_eq!(opt("shadow_soft_shadows", None, Some(2.0)).shown(None), "default (low)", "larp's default over the title's High");
         assert_eq!(opt("shadow_soft_shadows", None, None).shown(Some(0)), "low", "larp's default: no mark");
         assert_eq!(opt("shadow_soft_shadows", None, None).shown(Some(2)), "high", "the consoles' own: no mark");
@@ -1637,10 +1789,10 @@ mod floor_tests {
         assert_eq!(opt("rt_local_shadows", None, Some(2.0)).shown(None), "title (high)");
         // Neither console's: non-console, or the known issue.
         let local = opt("rt_local_shadows", Some("medium"), Some(0.0));
-        assert_eq!(local.shown(local.wanted), "medium (#244)");
+        assert_eq!(local.shown(local.wanted), "medium (known issue)");
         assert_eq!(local.text(local.wanted), "medium", "the file's and the log's text stays the choice's");
         assert_eq!(opt("bvh_quality", None, None).shown(Some(4)), "ultra+ (non-console)");
-        assert_eq!(opt("global_illumination_quality", None, None).shown(Some(3)), "ultra (PR #248)");
+        assert_eq!(opt("global_illumination_quality", None, None).shown(Some(3)), "ultra (known issue)");
         assert_eq!(opt("rt_directional_shadows", None, None).shown(Some(1)), "medium (known issue)");
         assert_eq!(opt("rt_dynamic_shadows", None, None).shown(Some(0)), "off (non-console)");
         // Other options have no marks.
@@ -1673,7 +1825,7 @@ mod floor_tests {
         let both = vec![opt("bvh_quality", None, Some(2.0)), opt("shadow_soft_shadows", None, Some(2.0))];
         assert_eq!(
             super::marked_line(&both, "Xbox Series X"),
-            "console defaults of Xbox Series X; larp's defaults: bvh_quality=low, shadow_soft_shadows=low; values neither console runs: none"
+            "console defaults of Xbox Series X; larp's defaults: shadow_soft_shadows=low; values neither console runs: none"
         );
     }
 
@@ -1681,7 +1833,7 @@ mod floor_tests {
     fn the_first_apply_checks_the_titles_own_against_the_consoles() {
         assert_eq!(super::console_differs("bvh_quality", 2.0, false), None);
         assert_eq!(super::console_differs("bvh_quality", 0.0, true), None);
-        assert_eq!(super::console_differs("bvh_quality", 2.0, true), Some(0.0));
+        assert_eq!(super::console_differs("bvh_quality", 2.0, true), Some(0.0), "Series S's own is Low");
         assert_eq!(super::console_differs("shadow_soft_shadows", 0.0, false), Some(2.0));
         // The title's own High (read before larp's Low goes in) is no difference: larp's default never warns.
         assert_eq!(super::console_differs("shadow_soft_shadows", 2.0, false), None);
@@ -1802,13 +1954,15 @@ pub unsafe fn asking(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let (mut given, mut same) = (Vec::new(), Vec::new());
+    let taa_off = bypass_game_taa() && larp_gpu::dlss::external_active();
+    let smooth = larp_gpu::framecap::smooth();
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) = pick.map(|i| o.def.choices[i].value).or_else(|| o.title.map(|t| at_default(o.def.key, t, taa_off, smooth)))
         {
             let said = format!("{}={}", o.def.key, o.number(v));
             // SAFETY: our copy, BLOCK_SIZE bytes.
@@ -1846,6 +2000,33 @@ pub unsafe fn asking(manager: usize) {
         }
     );
     drop(copy);
+}
+
+/// What a "default" pick of `key` gives the title while its own value is `title`: what [`applying`]
+/// writes for an option left at default (larp's own default where it has one, the sync interval's,
+/// smooth pacing's frame rate, TAA off under an upscaler), else the title's own. Up to 1.4 F10's
+/// default gave the title's own here, so a sync interval of 2 chosen before stayed 2 until the next
+/// start (issue #330).
+fn at_default(key: &str, title: f64, taa_off: bool, smooth: bool) -> f64 {
+    paced(key, smooth, floor(key, bypass_taa(key, None, title, taa_off), title)).unwrap_or(title)
+}
+
+#[cfg(test)]
+#[test]
+fn f10s_default_gives_larps_default_not_the_titles() {
+    // larp's own defaults over the title's (the consoles' High): Low.
+    assert_eq!(at_default("shadow_soft_shadows", 2.0, false, false), 0.0);
+    // The structures: the console's own since 1.4 (owner 12-12: "use high bvh default").
+    assert_eq!(at_default("bvh_quality", 2.0, false, false), 2.0);
+    // The console's own where larp has none.
+    assert_eq!(at_default("global_illumination_quality", 1.0, false, false), 1.0);
+    assert_eq!(at_default("sync_interval", 1.0, false, false), 1.0);
+    // TAA off under an upscaler, the title's without one.
+    assert_eq!(at_default("taa", 2.0, true, false), 0.0);
+    assert_eq!(at_default("taa", 2.0, false, false), 2.0);
+    // Smooth pacing: no cap; with the cap the title's own.
+    assert_eq!(at_default("frame_rate", 30.0, false, true), f64::from(larp_gpu::framecap::UNCAPPED_FPS));
+    assert_eq!(at_default("frame_rate", 30.0, false, false), 30.0);
 }
 
 /// The calling thread, for the log.

@@ -1,0 +1,50 @@
+dilih-stable 1.4 - mods and autosave
+====================================
+
+dilih-stable comes with VISE, a script extender and mod loader by letilav0 (github.com/letilav0/VISE, MIT
+licence; not part of larp). It is in bin\vise\ and on by default, so the autosave script works out of the
+box.
+
+
+Autosave
+--------
+bin\vise\scripts\autosave.luau saves the game by itself:
+- the first save 2 minutes after the game has loaded, then one every 5 minutes;
+- real time: it keeps counting while the game is paused;
+- if the game refuses (a menu, a mission moment) or a save is already running, it tries again 20 seconds
+  later.
+It uses the game's own save, so the saves land in your normal save slots, in your user folder
+(%LOCALAPPDATA%\dilih-stable\data). VISE's log (bin\vise\vise.log) has a line for each save.
+
+To turn autosave off, any one of these:
+- the launcher's Add-ons tab > VISE > Load with the game: Off (VISE does not start at all);
+- rename bin\vise\scripts\autosave.luau to autosave.luau.off (VISE only runs files ending in .luau);
+- delete bin\vise\scripts\autosave.luau.
+"Update to X.Y" keeps your scripts folder as it is, so a removed or renamed autosave stays off.
+
+To change the timing, open autosave.luau in a text editor and change interval_s (seconds between saves)
+or first_delay_s near the top. Save the file; VISE picks up the change while the game runs.
+
+
+VISE
+----
+- F4 or Insert opens VISE's menu in the game.
+- Your own scripts go in bin\vise\scripts\ (only the .luau files there run; the examples\ and lib\
+  folders hold VISE's examples and libraries and do nothing by themselves).
+- C++ plugins go in bin\vise\plugins\, file replacements in bin\vise\mods\.
+- VISE's own keyboard-and-mouse plugin is in plugins\disabled\: larp's keyboard and mouse stay in charge.
+- Settings: bin\vise\vise.ini. Log: bin\vise\vise.log.
+
+The launcher's Add-ons tab shows the VISE version included. Update gets a newer VISE when there is one
+(checked against its release's checksums); Verify checks VISE's files; Remove deletes them. Your
+vise.ini, scripts and mods are always kept.
+
+Coming from an older version where you installed VISE yourself: "Bring over from an older version..."
+(Settings > Game & Folders) brings your own scripts, mods and plugins, and your vise.ini if it differs.
+
+
+If something goes wrong
+-----------------------
+VISE is someone else's program. If the game misbehaves with it, turn it off (Add-ons > VISE > Load with
+the game: Off) and see whether the problem goes away; say so in your bug report. If VISE is missing or
+fails to start, the game runs without it and larp's log says why.

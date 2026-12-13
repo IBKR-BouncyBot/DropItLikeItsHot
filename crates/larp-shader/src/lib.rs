@@ -45,7 +45,9 @@ pub enum ShaderError {
 /// rules by hash (`emit/by_hash/*.rs` and `emit/sites/table.rs`, the
 /// tables read by the code of `emit::by_hash` and `emit::sites`): each
 /// translation is kept by what of them applies to its program instead
-/// ([`emit::rules_for`]).
+/// ([`emit::rules_for`]). The test-only modules `emit/approx_survey.rs`,
+/// `emit/f16host_tests.rs` and `emit/user_zero_tests.rs` are left out too;
+/// `tests/sources.rs` fails when any other file of `src/` is missing here.
 pub fn sources() -> &'static [&'static str] {
     &[
         include_str!("bvh.rs"),
@@ -64,6 +66,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/host.rs"),
         include_str!("emit/interphigh.rs"),
         include_str!("emit/intersect.rs"),
+        include_str!("emit/lanes.rs"),
         include_str!("emit/levers.rs"),
         include_str!("emit/lower.rs"),
         include_str!("emit/lower/perm.rs"),
@@ -111,12 +114,17 @@ pub const SWITCHES: &[&str] = &[
     "LARP_DXIL_EXACT",
     "LARP_DXIL_OPT",
     "LARP_DXIL_SALT",
+    "LARP_EXCHANGE_OPT",
     "LARP_EXEC_LOAD_SKIPS",
+    "LARP_F16_HOST_ROUND",
     "LARP_F16_NATIVE",
+    "LARP_FMA_SPLIT",
+    "LARP_HEAP_FIRST_LANE",
     "LARP_I64_COMPARE_DWORDS",
     "LARP_INTERP_HIGH_HALF",
     "LARP_ISA_EXACT",
     "LARP_JOIN_EDGES",
+    "LARP_LDS_ONE_HALF",
     "LARP_LEGACY_FINITE",
     "LARP_LEGACY_MUL",
     "LARP_LEGACY_NEUTRAL",
@@ -137,6 +145,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_SHADER_FLAGS_EXACT",
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
+    "LARP_SMEM_VEC",
     "LARP_TILED_GUARD",
     "LARP_TILE_ALLOC_PATCH",
     "LARP_TILE_BALANCE_CAP",

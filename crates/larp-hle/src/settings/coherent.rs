@@ -127,6 +127,12 @@ pub(super) fn idle(key: &str, asked: &dyn Fn(&str) -> Option<f64>, hdr: Hdr) -> 
             "only with upscaler off",
             "Only with Upscaler off: while DLSS or FSR upscales, Upscaler mode sets the render size.",
         ),
+        // Smooth pacing (the default) has no frame-rate cap (1.4): the title's is put at the highest
+        // (`larp_gpu::framecap::UNCAPPED_FPS`), the value chosen kept for `cap`.
+        "frame_rate" if asked("frame_pacing") != Some(0.0) => idle_as(
+            "only with pacing = cap",
+            "Frame-rate cap: only with Frame pacing at cap. Smooth pacing (the default) has no frame-rate cap: the game runs as fast as it can.",
+        ),
         "motion_blur_limit" | "motion_blur_scale" if off("motion_blur") => idle_as("needs motion blur", "Needs Motion blur on."),
         "first_person_fov" if asked("first_person") != Some(1.0) => {
             idle_as("needs first person", "Needs First-person view on (F7 switches it).")
@@ -315,6 +321,20 @@ mod tests {
     }
 
     #[test]
+    fn the_frame_rate_cap_is_only_for_cap_pacing() {
+        // Smooth, the default, by the file or by LARP_FRAME_PACING (any text but cap): no cap.
+        assert_eq!(idle_with("frame_rate", &[]), Some("only with pacing = cap"));
+        assert_eq!(idle_with("frame_rate", &[("frame_pacing", 1.0)]), Some("only with pacing = cap"));
+        assert_eq!(idle_with("frame_rate", &[("frame_pacing", -1.0)]), Some("only with pacing = cap"));
+        assert_eq!(idle_with("frame_rate", &[("frame_pacing", 0.0), ("frame_rate", 30.0)]), None);
+        // The pacing itself and the pictures-shown cap work with either.
+        for pacing in [0.0, 1.0] {
+            assert_eq!(idle_with("frame_pacing", &[("frame_pacing", pacing)]), None);
+            assert_eq!(idle_with("frame_cap", &[("frame_pacing", pacing)]), None);
+        }
+    }
+
+    #[test]
     fn every_key_a_rule_names_is_an_option() {
         use larp_game::settings::SETTINGS;
         // Every rule's row and the row it waits on are options of the table, so a renamed key
@@ -339,7 +359,8 @@ mod tests {
             "upscaler_mode", "upscaler_sharpening", "frame_generation", "frame_generator", "scaling_mode", "hdr_peak_nits",
             "hdr_vignette", "motion_blur_limit", "motion_blur_scale", "first_person_fov", "gi_high_plus", "season",
             "weather_hold", "ds_bt_haptics", "ds_turbulence", "ds_motor_rumble", "ds_rumble_boost", "ds_trigger_strength",
-            "ds_triggers_on_foot", "ds_speed_limiter", "ds_brake_click", "ds_debug_pictures", "hdr_tonemap",
+            "ds_triggers_on_foot", "ds_speed_limiter", "ds_brake_click", "ds_debug_pictures", "hdr_tonemap", "frame_rate",
+            "frame_pacing",
         ]
         .into_iter()
         .chain(TONE_MAPPER_ROWS)
