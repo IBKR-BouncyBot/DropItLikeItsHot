@@ -14,10 +14,13 @@
 //! `frame_pacing` (`LARP_FRAME_PACING`), 1.4 (owner: "smooth shouldn't be fps
 //! limited and cap should be"):
 //!
+//! - `off` (the default since dilih-stable 1.4.1, owner): no frame-rate cap and
+//!   no smoothing. The title's cap is put at [`UNCAPPED_FPS`] as with smooth,
+//!   and each frame is presented as soon as it is ready.
 //! - `cap`: the game's frames are held to the frame-rate cap (`frame_rate`:
 //!   the title's own interval and the layer's frame clock, `crate::frame`, at
 //!   even steps of it). What the benches run.
-//! - `smooth` (the default): no frame-rate cap. The title's cap is put at the
+//! - `smooth` (the default from the 1.3 playtest to 1.4): no frame-rate cap. The title's cap is put at the
 //!   highest it takes (`larp_hle::settings`, [`UNCAPPED_FPS`]), so the game
 //!   runs as fast as it can, and only a frame that comes out clearly quicker
 //!   than the game's last ones is held a little before its present
@@ -84,17 +87,40 @@ fn parse_cap(text: &str) -> Result<Option<Option<f64>>, ()> {
 /// The settings file's choices (`larp_hle::settings`), given at its load,
 /// before the first present; the variables win.
 static ASKED_CAP: Mutex<Option<String>> = Mutex::new(None);
-/// Smooth by default since the 1.3 playtest (owner: "frametime pacing should be on by default").
-static ASKED_SMOOTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// The file's `frame_pacing`: off by default since dilih-stable 1.4.1 (owner; smooth from the
+/// 1.3 playtest to 1.4).
+static ASKED_PACING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Pacing::Off as u8);
+
+/// What `frame_pacing` asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pacing {
+    /// The game's frames held to the frame-rate cap.
+    Cap,
+    /// No frame-rate cap; a frame clearly quicker than the last ones held a little.
+    Smooth,
+    /// No frame-rate cap and no smoothing.
+    Off,
+}
+
+impl Pacing {
+    /// `LARP_FRAME_PACING`'s text: `cap`, `off`, else smooth (any other text was smooth up to 1.4).
+    fn of_env(text: &str) -> Pacing {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "cap" => Pacing::Cap,
+            "off" => Pacing::Off,
+            _ => Pacing::Smooth,
+        }
+    }
+}
 
 /// The settings file's `frame_cap`, as its text (`None`: off).
 pub fn ask_cap(text: Option<String>) {
     *ASKED_CAP.lock().unwrap_or_else(|e| e.into_inner()) = text;
 }
 
-/// The settings file's `frame_pacing`: smooth or not (smooth unless the file says `cap`).
-pub fn ask_smooth(on: bool) {
-    ASKED_SMOOTH.store(on, Relaxed);
+/// The settings file's `frame_pacing`.
+pub fn ask_pacing(pacing: Pacing) {
+    ASKED_PACING.store(pacing as u8, Relaxed);
 }
 
 /// The cap in pictures shown a second (0: none), found once.
@@ -130,27 +156,37 @@ fn cap_fps() -> f64 {
     })
 }
 
-/// The frame-rate cap the title is given with smooth pacing (`larp_hle::settings`): the highest
+/// The frame-rate cap the title is given with smooth or no pacing (`larp_hle::settings`): the highest
 /// `frame_rate` takes, so its frame clock never holds the game (`crate::frame`: 3.3 ms steps).
 pub const UNCAPPED_FPS: u32 = 300;
 
-/// Whether smooth pacing is asked for (`LARP_FRAME_PACING`: anything but
-/// `cap`; else the file's), read once: then the title's frame-rate cap is not
-/// used ([`UNCAPPED_FPS`]).
-pub fn smooth() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = match std::env::var("LARP_FRAME_PACING") {
-            Ok(v) => !v.trim().eq_ignore_ascii_case("cap"),
-            Err(_) => ASKED_SMOOTH.load(Relaxed),
+/// The frame pacing asked for (`LARP_FRAME_PACING`, else the file's), read once.
+pub fn pacing() -> Pacing {
+    static PACING: OnceLock<Pacing> = OnceLock::new();
+    *PACING.get_or_init(|| {
+        let pacing = match std::env::var("LARP_FRAME_PACING") {
+            Ok(v) => Pacing::of_env(&v),
+            Err(_) => match ASKED_PACING.load(Relaxed) {
+                0 => Pacing::Cap,
+                1 => Pacing::Smooth,
+                _ => Pacing::Off,
+            },
         };
-        if on {
-            tracing::info!("frame pacing: smooth, no frame-rate cap; a frame clearly quicker than the last ones is held a little");
-        } else {
-            tracing::info!("frame pacing: cap, the game's frames held to the frame-rate cap");
+        match pacing {
+            Pacing::Off => tracing::info!("frame pacing: off, no frame-rate cap and no smoothing"),
+            Pacing::Smooth => {
+                tracing::info!("frame pacing: smooth, no frame-rate cap; a frame clearly quicker than the last ones is held a little")
+            }
+            Pacing::Cap => tracing::info!("frame pacing: cap, the game's frames held to the frame-rate cap"),
         }
-        on
+        pacing
     })
+}
+
+/// Whether the title's frame-rate cap is left unused (pacing off or smooth): then it is put at
+/// [`UNCAPPED_FPS`] (`larp_hle::settings`).
+pub fn uncapped() -> bool {
+    pacing() != Pacing::Cap
 }
 
 /// The pictures the screen shows for each of the game's frames now.
@@ -263,7 +299,7 @@ fn wait(due: Instant, now: Instant) {
 /// picture. `game_frame`: the present ends one of the game's frames (the
 /// layer's own present of it, not a generated picture's).
 pub(crate) fn pace(all_pictures: bool, game_frame: bool) {
-    let smooth = game_frame && smooth();
+    let smooth = game_frame && pacing() == Pacing::Smooth;
     let cap = cap_fps();
     if cap <= 0.0 && !smooth {
         return;
@@ -307,6 +343,15 @@ mod tests {
         assert!((under_refresh(144.0) - 138.24).abs() < 1e-9);
         assert!((under_refresh(120.0) - 116.0).abs() < 1e-9);
         assert!((under_refresh(60.0) - 59.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pacing_texts() {
+        assert_eq!(Pacing::of_env("cap"), Pacing::Cap);
+        assert_eq!(Pacing::of_env(" Off "), Pacing::Off);
+        assert_eq!(Pacing::of_env("smooth"), Pacing::Smooth);
+        assert_eq!(Pacing::of_env("1"), Pacing::Smooth, "any other text: smooth, as up to 1.4");
+        assert_eq!(ASKED_PACING.load(Relaxed), Pacing::Off as u8, "off by default");
     }
 
     #[test]

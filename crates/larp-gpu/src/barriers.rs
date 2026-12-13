@@ -88,11 +88,20 @@ use windows::core::Interface;
 
 use crate::host::HostList;
 
+mod clampwait;
+mod copybatch;
+mod deep;
+pub(crate) use clampwait::narrow_indirect;
+mod drainmap;
 mod loom;
+mod rtpar;
+pub(crate) use copybatch::report as copy_batch_report;
 pub(crate) use loom::ListState as LoomState;
 pub(crate) use loom::{
-    dispatch as loom_dispatch, flush as loom_flush, on as loom_on, opened as loom_opened, second as loom_second, work as loom_work,
+    dispatch as loom_dispatch, flush as loom_flush, layer as loom_layer, on as loom_on, opened as loom_opened,
+    second as loom_second, work as loom_work,
 };
+pub(crate) use rtpar::{Prep as RtPrep, defer as rt_defer, on as rt_parallel, prepare as rt_prepare, settle as rt_settle};
 
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
@@ -890,6 +899,7 @@ impl Read {
         }
         #[cfg(feature = "diagnostics")]
         stats::add(stats::ANY_ACCESS, u64::from(self.any_access));
+        crate::drains::add(crate::drains::BARRIERS_ANY_ACCESS, u64::from(self.any_access));
     }
 
     /// One texture entry of a group, as a barrier on the texture's host
@@ -1055,6 +1065,9 @@ pub(crate) enum Wait {
     /// After the clamp's dispatch, before the executions read its scratch
     /// (`crate::indirect`).
     ClampAfter,
+    /// Before the clamp's dispatch, with `LARP_NARROW_INDIRECT=1` (`clampwait`): its read of the record
+    /// after the work before.
+    ClampBefore,
     /// Before a copy on the card that involves a texture (`crate::list`
     /// `read_back`): everything before.
     CopyBefore,
@@ -1120,6 +1133,7 @@ impl Wait {
                 sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT],
                 access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT],
             },
+            Wait::ClampBefore => clampwait::clamp_before(),
             Wait::BufferCopyBefore if scoped => Global {
                 sync: [buffer_sync, SYNC_COPY],
                 access: [buffer_access, ACCESS_COPY_SOURCE | ACCESS_COPY_DEST],
@@ -1144,6 +1158,7 @@ impl Wait {
     fn name(self) -> &'static str {
         match self {
             Wait::ClampAfter => "after a clamp",
+            Wait::ClampBefore => "before a clamp",
             Wait::CopyBefore => "before a copy on the card",
             Wait::BufferCopyBefore => "before a buffer copy on the card",
             Wait::CopyBetween => "between the copies through a list buffer",
@@ -1156,7 +1171,7 @@ impl Wait {
     #[cfg(feature = "diagnostics")]
     fn site(self) -> usize {
         match self {
-            Wait::ClampAfter => stats::SITE_CLAMP_AFTER,
+            Wait::ClampAfter | Wait::ClampBefore => stats::SITE_CLAMP_AFTER,
             Wait::CopyBefore | Wait::BufferCopyBefore => stats::SITE_COPY_BEFORE,
             Wait::CopyBetween => stats::SITE_COPY_BETWEEN,
             Wait::CopyAfter | Wait::BufferCopyAfter => stats::SITE_COPY_AFTER,
@@ -1203,8 +1218,23 @@ fn subsume_on() -> bool {
 /// Records the wait `wait` of the layer's own into `list`: its global
 /// barrier ([`Wait::global`]).
 pub(crate) fn wait(list: &HostList, wait: Wait) {
-    loom::work(list);
+    let batch = copybatch::on();
+    if batch && matches!(wait, Wait::CopyBefore | Wait::BufferCopyBefore) && loom::copy_before(list) {
+        // (`LARP_COPY_BATCH_BARRIERS`: the held wait after the last copy and this one, as one)
+        list.noted_barrier();
+        copybatch::joined();
+        drainmap::joined(list, copybatch::BETWEEN);
+        record(&list.list7, &[copybatch::BETWEEN], &[]);
+        return;
+    }
+    if clampwait::before_dispatch(wait) {
+        // (`LARP_SYNC_AFTER_COPY`: the clamp is a dispatch; buffered barriers flush as before one)
+        loom::dispatch(list);
+    } else {
+        loom::work(list);
+    }
     list.noted_barrier();
+    drainmap::own_wait(list, wait, wait.global()); // `LARP_DRAIN_COUNT` (off: one load)
     #[cfg(feature = "diagnostics")]
     {
         let line = || format!("wait (ours, {}): global {}", wait.name(), wait.global().text());
@@ -1218,6 +1248,11 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     }
     #[cfg(feature = "diagnostics")]
     crate::passes::by(wait.site());
+    if batch && matches!(wait, Wait::CopyAfter | Wait::BufferCopyAfter) && loom::hold_copy_after(list, wait.global()) {
+        // (`LARP_COPY_BATCH_BARRIERS`: held, see `copybatch`)
+        copybatch::held();
+        return;
+    }
     record(&list.list7, &[wait.global()], &[]);
 }
 
@@ -1262,7 +1297,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
     }
     READ.with_borrow_mut(|read| {
         self::read(count, groups, read);
-        read.widen();
+        if !narrow_indirect() {
+            read.widen();
+        }
         read.host_access();
         let (same, subsumed) = (dedup_on(), subsume_on());
         if same || subsumed {
@@ -1295,6 +1332,10 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         for (_, at, twin, sub) in read.twins.iter().filter(|t| !t.0) {
             list.twin_out(&read.copies[*at], twin, *sub);
         }
+        if deep::on() && !read.textures.is_empty() {
+            // (`LARP_DEEP_BARRIERS`: read-to-read left out, target and depth waits narrowed)
+            deep::refine_textures(&mut read.textures);
+        }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             list.noted_barrier();
             #[cfg(feature = "diagnostics")]
@@ -1303,6 +1344,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             if !loom::title(list, &mut read.kept, &mut read.textures, !read.twins.is_empty()) {
                 record(&list.list7, &read.kept, &read.textures);
             }
+            drainmap::title_call(list, count, groups, read); // `LARP_DRAIN_COUNT` (off: one load)
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
         }
@@ -1447,6 +1489,7 @@ mod transition_run_tests {
 pub(crate) fn sync_wait(list: &HostList) {
     loom::work(list);
     list.noted_barrier();
+    drainmap::full_wait(list); // `LARP_DRAIN_COUNT` (off: one load)
     #[cfg(feature = "diagnostics")]
     crate::passes::by(stats::SITE_SYNC);
     record(&list.list7, &[FULL], &[]);

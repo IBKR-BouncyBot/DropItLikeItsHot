@@ -10,4 +10,10 @@
     // code per lane but for a lane count and a uniform first-lane read. Is it a clean-up pass?
     // (community patch, nullpaste.org/rAgI_uV_eEkj)
     (0xf0c91b4d2578f5bf, 0),
+    // CS_UpdateSkinnedAttachMeshTreeParticles (a particle compute pass): AMD's `amdxc64` faults
+    // making its pipeline (`+0x861b9f`, read 0x8; RX 9070 XT, driver 32.0.32029.2010) and the
+    // pipeline is left out. LarpCity #1723: a buffer's size query and its loads on one
+    // view-heap index, which 4, 16 and 64 can make of the two the lowering gives them. 43: every
+    // default pass but those three (what `LARP_SHADER_OPT=43` gives every program).
+    (0xc1eee35dbc50a9ef, 43),
 ]

@@ -23,6 +23,7 @@ namespace Larp
         public string Go = "OK";         // the action's own name ("Set shader heap")
         public string Stay = "Cancel";
         public bool Warning;     // a risky action: the button is not the default (Enter keeps)
+        public int Cancel = -1;  // the button Esc presses (Choose's index; -1: the last one, a Question's Stay)
 
         // What changes, a bullet a line.
         public List<string> ChangeList()
@@ -79,10 +80,13 @@ namespace Larp
             using (AskForm f = new AskForm(q, new string[] { "OK" })) f.ShowDialog(owner);
         }
 
-        // A question with buttons of its own: the index of the one pressed (-1: closed). The first is the default.
-        public static int Choose(IWin32Window owner, string title, string text, params string[] buttons)
+        // A question with buttons of its own: the index of the one pressed (-1: closed). The first is the default; Esc
+        // presses the last (or Choose's `cancel`).
+        public static int Choose(IWin32Window owner, string title, string text, params string[] buttons) { return Choose(owner, title, text, -1, buttons); }
+
+        public static int Choose(IWin32Window owner, string title, string text, int cancel, params string[] buttons)
         {
-            Question q = new Question { Title = title, Does = text, Go = buttons[0] };
+            Question q = new Question { Title = title, Does = text, Go = buttons[0], Cancel = cancel };
             Last = q;
             if (Answer != null) return Answer(q) ? 0 : -1;
             using (AskForm f = new AskForm(q, buttons))
@@ -100,13 +104,14 @@ namespace Larp
     {
         public int Answer = -1;
         readonly Label head, does, why, changesHead, changes, facts, details;
-        readonly Label more;
+        readonly Button more;
         readonly List<Button> buttons = new List<Button>();
         bool open;
 
         public AskForm(Question q, string[] names)
         {
             Text = q.Title;
+            AccessibleName = q.Title; AccessibleDescription = q.Does;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
@@ -124,8 +129,7 @@ namespace Larp
             details = Theme.Label(q.Details ?? "", Theme.Mono, Theme.Dim);
             details.BackColor = Theme.Deep;
             details.Padding = new Padding(Theme.S(8));
-            more = Theme.Label("Details ▸", Theme.Small, Theme.Dim);
-            more.Cursor = Cursors.Hand;
+            more = Theme.FoldButton("Details");
             more.Click += delegate { open = !open; Arrange(); };
             for (int n = 0; n < names.Length; n++)
             {
@@ -138,7 +142,11 @@ namespace Larp
             Controls.AddRange(new Control[] { head, does, why, changesHead, changes, facts, more, details });
             // The action's button rightmost: the buttons are laid out right to left from the first.
             foreach (Button b in buttons) Controls.Add(b);
-            if (buttons.Count > 0) { AcceptButton = q.Warning && buttons.Count > 1 ? buttons[1] : buttons[0]; CancelButton = buttons[buttons.Count - 1]; }
+            if (buttons.Count > 0) { AcceptButton = q.Warning && buttons.Count > 1 ? buttons[1] : buttons[0]; CancelButton = q.Cancel >= 0 && q.Cancel < buttons.Count ? buttons[q.Cancel] : buttons[buttons.Count - 1]; }
+            // The answer's buttons first in the Tab order and in focus (Enter presses the default, not Details).
+            for (int n = 0; n < buttons.Count; n++) buttons[n].TabIndex = n;
+            more.TabIndex = buttons.Count;
+            if (AcceptButton != null) ActiveControl = (Control)AcceptButton;
             Arrange();
         }
 
@@ -184,8 +192,8 @@ namespace Larp
             }
             bool folded = details.Text.Length > 0;
             more.Visible = folded;
-            more.Text = open ? "Details ▾" : "Details ▸";
-            more.Location = new Point(pad + Theme.S(4), y + (bh - more.PreferredHeight) / 2);
+            Theme.Fold(more, open ? "Details ▾" : "Details ▸", open);
+            more.Location = new Point(pad - Theme.S(4), y + (bh - more.Height) / 2);
             y += bh + Theme.S(12);
             bool unfolded = open && folded;
             details.Visible = unfolded;

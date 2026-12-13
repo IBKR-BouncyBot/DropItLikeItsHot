@@ -36,21 +36,57 @@ mod eta;
 use eta::{Eta, Learned, Sample, Work};
 
 /// Beside the list: what the last whole precompile was made for.
-const STAMP: &str = "precompiled.txt";
+pub(super) const STAMP: &str = "precompiled.txt";
 
 /// Progress as lines on stdout (`progress <done>/<total> <phase> <seconds left>`,
 /// the seconds those of the whole precompile, `?` while not known: [`eta`])
 /// in place of the console bar: for the launcher's window (`--progress`).
 pub static PROGRESS_LINES: AtomicBool = AtomicBool::new(false);
 
+/// The threads a precompile runs on: `asked` (`--jobs`), else every logical
+/// processor; without `--jobs` (and unless `LARP_PRECOMPILE_MEMORY_CAP=0`),
+/// held to the game's cap for its pipeline workers
+/// (`crate::cpus::memory_cap` of the installed memory: 4 on 16 GB, 6 on 24, 12
+/// on 32, 16 on 64): each compile holds some 400-600 MB, and 16 or 32 at once
+/// ran a 16 GB PC out of memory in the game (vodka PR #209); the precompile
+/// had no cap. Says the cap once when it lowers the count.
+pub fn jobs(asked: Option<usize>) -> usize {
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let ram_gib = crate::cpus::total_ram_gib();
+    let jobs = jobs_for(asked, logical, larp_core::switch::on_by_default("LARP_PRECOMPILE_MEMORY_CAP"), ram_gib);
+    if asked.is_none() && jobs < logical {
+        tracing::info!(
+            jobs,
+            logical,
+            ram_gib = ?ram_gib,
+            "precompile: workers held to the installed memory's cap (LARP_PRECOMPILE_MEMORY_CAP)"
+        );
+    }
+    jobs
+}
+
+/// [`jobs`]' rule: `asked` wins; else `logical`, held to the memory cap when `cap` is on.
+fn jobs_for(asked: Option<usize>, logical: usize, cap: bool, ram_gib: Option<u64>) -> usize {
+    match asked {
+        Some(n) => n.max(1),
+        None if cap => logical.min(crate::cpus::memory_cap(ram_gib)).max(1),
+        None => logical.max(1),
+    }
+}
+
 /// Whether the last whole precompile made every listed pipeline's blob
 /// (its stamp's `mode all`), not the used ones' alone. Read once.
 pub(crate) fn covers_all() -> bool {
     static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ALL.get_or_init(|| {
-        super::blobs::dir()
-            .and_then(|dir| std::fs::read_to_string(dir.join(STAMP)).ok())
-            .is_some_and(|stamp| stamp.lines().any(|l| l.trim() == "mode all"))
+        super::blobs::dir().and_then(|dir| std::fs::read_to_string(dir.join(STAMP)).ok()).is_some_and(|stamp| {
+            stamp.lines().any(|l| l.trim() == "mode all")
+                // `LARP_CACHE_LISTS_ON_UPDATE=trim`: only a stamp of this translator and blob folder.
+                && (!super::listkey::trim() || {
+                    let folder = super::blobs::folder().and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()));
+                    super::listkey::stamp_current(&stamp, &crate::shader_cache::key_hex(), folder.as_deref())
+                })
+        })
     })
 }
 
@@ -216,9 +252,16 @@ pub fn pipelines(
     let list = super::created::list();
     let used = super::created::keys(super::created::USED);
     let with_variant = super::created::keys(super::created::QUAD);
+    let old = std::fs::read_to_string(dir.join(STAMP)).ok();
+    // `LARP_CACHE_LISTS_ON_UPDATE=trim`: after a translator change the used ones and compute first.
+    let record = if super::listkey::trim() { super::listkey::read_record(dir) } else { None };
+    let trimmed = if_needed
+        && !used_only
+        && super::listkey::trim()
+        && super::listkey::used_first(old.as_deref(), record.as_deref(), &key, !list.is_empty());
+    let used_only = used_only || trimmed;
     let stamp = stamp(&key, &larp_build(), files, &folder, [list.len(), used.len(), with_variant.len()], used_only);
     eprintln!("precompile: translation key {key}\nprecompile: blobs into {}", dir.join(&folder).display());
-    let old = std::fs::read_to_string(dir.join(STAMP)).ok();
     let need = need(old.as_deref(), &stamp, if_needed);
     if need == Need::Nothing {
         return Ok(Done { pipelines: 0, compiled: 0, cached: 0, seconds: 0.0, up_to_date: true });
@@ -231,6 +274,10 @@ pub fn pipelines(
         eprintln!("precompile: {} pipelines of the cutscene list made with the used ones", shipped.len());
     }
     let order = ordered(&list, &used_or_shipped, used_only);
+    if trimmed {
+        let counts = super::listkey::Counts { listed: list.len(), used: used.len(), quad: with_variant.len() };
+        tracing::info!("{}", super::listkey::precompile_line(old.as_deref(), record.as_deref(), &key, counts, order.len()));
+    }
     let learned = std::fs::read_to_string(dir.join(eta::TIMES)).ok().and_then(|t| Learned::parse(&t));
     let mut timing = Timing {
         eta: Eta::new(learned.as_ref(), jobs, fresh(old.as_deref(), &stamp)),
@@ -250,8 +297,9 @@ pub fn pipelines(
             let compute = order.iter().filter(|&&i| computes(&list[i])).count();
             let later = timing.eta.pipelines_seconds(compute, ((order.len() - compute) as f64 * timing.per) as usize);
             timing.eta.phase(timing.now(), Work::Shaders(containers.len()), later, 0);
+            let translating = Instant::now();
             let ok = translate(&containers, jobs, &mut timing);
-            eprintln!("precompile: {ok} of them translate");
+            eprintln!("precompile: {ok} of them translate ({:.0} s)", translating.elapsed().as_secs_f64());
         }
     } else {
         eprintln!("precompile: only the list grew; the game's files are as at the last precompile");
@@ -333,6 +381,9 @@ pub fn pipelines(
     let [made, loaded, passed] = counts();
     if let Err(e) = std::fs::write(dir.join(STAMP), stamp) {
         eprintln!("precompile: {STAMP} not written: {e}");
+    }
+    if super::listkey::trim() {
+        super::listkey::write_record(dir, &key);
     }
     // Whole: no point to go on from.
     timing.reached = None;
@@ -482,6 +533,16 @@ fn line(what: &str, n: usize, total: usize, rate: f64, left: Option<f64>, extra:
 #[cfg(test)]
 mod tests {
     use super::{Need, Targets, fresh, line, need, progress_line, stamp, variant_targets};
+
+    #[test]
+    fn the_memory_cap_holds_the_workers_only_when_asked_for() {
+        use super::jobs_for;
+        assert_eq!(jobs_for(None, 16, false, Some(15)), 16, "off: every processor");
+        assert_eq!(jobs_for(None, 16, true, Some(15)), 4, "16 GB: 4");
+        assert_eq!(jobs_for(None, 32, true, Some(31)), 12);
+        assert_eq!(jobs_for(None, 8, true, Some(63)), 8, "never more than the processors");
+        assert_eq!(jobs_for(Some(20), 16, true, Some(15)), 20, "--jobs wins");
+    }
 
     #[test]
     fn the_progress_line_reads() {

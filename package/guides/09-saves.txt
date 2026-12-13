@@ -1,8 +1,8 @@
 dilih-stable 1.4 - saves
 ========================
 
-Your saves live in your user folder, %LOCALAPPDATA%\dilih-stable\data\7952987A\saves, shared by every
-version of dilih-stable. The launcher's Saves tab manages them. Nothing there is ever deleted outright:
+Your saves live in the install folder, data\7952987A\saves (or the Data folder you chose on Settings >
+Game & Folders). The launcher's Saves tab manages them. Nothing there is ever deleted outright:
 every change first makes a backup of all your saves in %LOCALAPPDATA%\dilih-stable\backups, and what is
 taken away is moved there. None of it works while the game runs (close the game first).
 
@@ -24,6 +24,11 @@ Export...
 
 Duplicate
   A copy of the slot in the first free slot (0 to 14; slot 15 is the game's autosave).
+
+Copy from another folder...
+  Save slots from another folder: an older dilih-stable or larp-dilih folder, its data folder, a
+  backup or a save set. Tick the slots you want; each goes into a free slot here, so none of your saves
+  is replaced. Nothing in the other folder changes, and your saves are backed up first.
 
 Delete...
   Moves the slot into the backups folder. "Restore a backup" (the one named "deleted SARC....") puts it
@@ -65,5 +70,5 @@ Backups
 
 Autosave
 --------
-VISE's autosave script saves into your normal slots every 5 minutes (08-mods-and-autosave.txt). Its saves
+VISE's autosave script, once you install it, saves into your normal slots every 5 minutes (08-mods-and-autosave.txt). Its saves
 show here like any other.

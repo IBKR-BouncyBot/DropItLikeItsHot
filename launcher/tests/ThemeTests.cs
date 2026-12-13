@@ -29,38 +29,48 @@ namespace Larp
 
         static void ThemeTests(Opt[] opts, string repo)
         {
-            Same("theme: the WCAG ratio", Ratio(Color.Black, Color.White).ToString("0.00") + " " + Ratio(Color.FromArgb(0x76, 0x76, 0x76), Color.White).ToString("0.00"), "21.00 4.54");
+            // Invariant: a PC with a decimal comma printed "21,00 4,54" and failed.
+            Same("theme: the WCAG ratio", Ratio(Color.Black, Color.White).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " "
+                + Ratio(Color.FromArgb(0x76, 0x76, 0x76), Color.White).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), "21.00 4.54");
 
-            // Dark with orange: the colours of 1.4's launcher before themes.
+            // Dark with orange: the colours of 1.4's launcher before themes, but Faint (106,106,110 then) and the new Edge
+            // (the 1.4 layout pass's contrast fixes).
             Theme.Colours("dark", "orange", false);
             Same("theme: dark is the look before themes",
                 string.Join(" ", new string[] { Rgb(Theme.Back), Rgb(Theme.Base), Rgb(Theme.Surface), Rgb(Theme.Panel), Rgb(Theme.Deep), Rgb(Theme.Raised), Rgb(Theme.Border),
                     Rgb(Theme.BorderHot), Rgb(Theme.Line), Rgb(Theme.Text), Rgb(Theme.Dim), Rgb(Theme.Faint), Rgb(Theme.Accent), Rgb(Theme.OnAccent),
                     Rgb(Theme.PickedTop), Rgb(Theme.PickedBottom), Rgb(Theme.PickedEdge), Rgb(Theme.Good), Rgb(Theme.Warn), Rgb(Theme.Bad), Rgb(Theme.Lift) })
                 + " " + Theme.HighContrast + " " + Theme.Light,
-                "14,14,15 18,18,19 24,24,25 18,18,19 10,10,11 36,36,38 40,40,42 72,72,75 31,31,33 236,236,237 160,160,163 106,106,110 244,138,46 28,17,6 44,44,46 32,32,34 56,56,59 96,200,128 236,196,72 240,96,88 255,255,255 False False");
+                "14,14,15 18,18,19 24,24,25 18,18,19 10,10,11 36,36,38 40,40,42 72,72,75 31,31,33 236,236,237 160,160,163 147,147,151 244,138,46 28,17,6 44,44,46 32,32,34 56,56,59 96,200,128 236,196,72 240,96,88 255,255,255 False False");
+            Same("theme: dark's control outline", Rgb(Theme.Edge), "110,110,113");
 
             // Every preset and accent: text and hints (Text, Dim) on every ground they are drawn on, the OK / Warning / Problem
             // colours on the page and the cards, the text on the accent (Play), and the accent itself on the page (the focus
-            // ring, the bar under the page shown: 3:1, WCAG's for such marks). Faint (disabled, figures) is left out: Dark's
-            // is 1.3's 3.3:1.
+            // ring, the bar under the page shown: 3:1, WCAG's for such marks). Faint (figures, tags in lists, disabled text)
+            // 4.5:1 on every ground too, and the outline of controls (Edge) 3:1 on the page, the cards and the fields (1.4
+            // layout pass; Faint was 2.6:1 and the outlines Border's 1.2:1 in Dark).
             foreach (string preset in Theme.Presets)
                 foreach (string accent in Theme.Accents)
                 {
                     Theme.Colours(preset, accent, false);
-                    double worstText = 99, worstDim = 99, worstSignal = 99;
+                    double worstText = 99, worstDim = 99, worstSignal = 99, worstFaint = 99, worstEdge = 99;
                     foreach (Color ground in new Color[] { Theme.Back, Theme.Base, Theme.Surface, Theme.Panel, Theme.Deep, Theme.Raised, Theme.PickedTop, Theme.PickedBottom })
                     {
                         worstText = Math.Min(worstText, Ratio(Theme.Text, ground));
                         worstDim = Math.Min(worstDim, Ratio(Theme.Dim, ground));
+                        worstFaint = Math.Min(worstFaint, Ratio(Theme.Faint, ground));
                     }
+                    foreach (Color ground in new Color[] { Theme.Back, Theme.Base, Theme.Surface, Theme.Panel, Theme.Raised })
+                        worstEdge = Math.Min(worstEdge, Ratio(Theme.Edge, ground));
                     foreach (Color ground in new Color[] { Theme.Base, Theme.Surface })
                         foreach (Color signal in new Color[] { Theme.Good, Theme.Warn, Theme.Bad })
                             worstSignal = Math.Min(worstSignal, Ratio(signal, ground));
                     double onAccent = Ratio(Theme.OnAccent, Theme.Accent), accentOnPage = Math.Min(Ratio(Theme.Accent, Theme.Base), Ratio(Theme.Accent, Theme.Surface));
                     string name = "theme " + preset + " " + accent;
-                    Console.WriteLine(string.Format("{0,-24} text {1:0.00}  dim {2:0.00}  ok/warn/problem {3:0.00}  on accent {4:0.00}  accent {5:0.00}  (faint {6:0.00})",
-                        name + ":", worstText, worstDim, worstSignal, onAccent, accentOnPage, Ratio(Theme.Faint, Theme.Base)));
+                    Console.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0,-24} text {1:0.00}  dim {2:0.00}  ok/warn/problem {3:0.00}  on accent {4:0.00}  accent {5:0.00}  faint {6:0.00}  outline {7:0.00}",
+                        name + ":", worstText, worstDim, worstSignal, onAccent, accentOnPage, worstFaint, worstEdge));
+                    Same(name + ": figures and tags (Faint) 4.5:1", (worstFaint >= 4.5).ToString(), "True");
+                    Same(name + ": control outlines 3:1", (worstEdge >= 3).ToString(), "True");
                     Same(name + ": body text 4.5:1", (worstText >= 4.5 && worstDim >= 4.5).ToString(), "True");
                     Same(name + ": OK, Warning, Problem 4.5:1", (worstSignal >= 4.5).ToString(), "True");
                     Same(name + ": Play's text 4.5:1", (onAccent >= 4.5).ToString(), "True");

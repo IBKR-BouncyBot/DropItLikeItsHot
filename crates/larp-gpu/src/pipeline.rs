@@ -1025,6 +1025,10 @@ mod keydump;
 pub(crate) use blobs::{WindowsIdentity, say_compiler_guard, set_windows_identity};
 mod created;
 pub(crate) mod host;
+/// `LARP_CACHE_LISTS_ON_UPDATE`: the pipeline lists after a translator change.
+mod listkey;
+/// `LARP_ROOT_SIG_DEDUP` (Atlas Loom C59A/C59C): root signatures of the same bytes shared.
+pub(crate) mod rootsigs;
 mod make;
 mod manifest;
 pub(crate) use make::created_total;

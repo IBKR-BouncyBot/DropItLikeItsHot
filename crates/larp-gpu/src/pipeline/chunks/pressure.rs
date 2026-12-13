@@ -20,7 +20,8 @@
 //! pipeline's blob load is fractions of a millisecond to a few, where a
 //! skipped draw shows (a pop). The first such asks are logged, and all are
 //! counted ("asked again"), with the time waited; one asked for again before
-//! it was made ahead joins the general pipelines (kept from then on).
+//! it was made ahead joins the general pipelines (kept from then on; with
+//! `LARP_PIPELINES_REASK=1` it does not, `super::reask`).
 //!
 //! Memory pressure, from the memory watch's last look (`crate::memwatch`, a
 //! minute apart; with `LARP_MEM_WATCH=0` there is none and only `=always`
@@ -48,8 +49,13 @@ use std::time::{Duration, Instant};
 const IDLE_SECS: f64 = 300.0;
 /// Kept while one of its cells is this near (past the far ring: 100 m on
 /// foot, 150 m in a vehicle).
-const KEEP_FOOT_M: f32 = 150.0;
-const KEEP_CAR_M: f32 = 250.0;
+pub(super) const KEEP_FOOT_M: f32 = 150.0;
+pub(super) const KEEP_CAR_M: f32 = 250.0;
+// Past the far ring (100 m / 150 m: made ahead again before the player is
+// there) and within the out-of-range release's keep (300 m / 400 m).
+const _: () = assert!(
+    KEEP_FOOT_M > 100.0 && KEEP_CAR_M > 150.0 && KEEP_FOOT_M <= super::RELEASE_FOOT_M && KEEP_CAR_M <= super::RELEASE_CAR_M
+);
 /// Most released per pass, and the passes' spacing.
 const BATCH: usize = 256;
 const EVERY_SECS: u64 = 30;
@@ -338,6 +344,17 @@ mod tests {
         assert_eq!(short_of_memory(false, 67, 0, 0, 100), None);
         assert_eq!(short_of_memory(true, 67, 0, 0, 100), Some("private bytes"));
         assert_eq!(short_of_memory(true, 64, 0, 0, 100), None);
+    }
+
+    #[test]
+    fn nothing_with_a_cell_within_the_keep_radius_is_released() {
+        let p = [-2351.5, -5530.0, 6.0];
+        // The cell whose middle is about `d` m east of the player.
+        let cell = |d: f32| super::super::cell_of([p[0] + d, p[1], p[2]]);
+        assert!(super::super::within(&[cell(120.0)], p, KEEP_FOOT_M));
+        assert!(!super::super::within(&[cell(190.0)], p, KEEP_FOOT_M));
+        assert!(super::super::within(&[cell(190.0)], p, KEEP_CAR_M), "in a vehicle: 250 m");
+        assert!(super::super::within(&[cell(500.0), cell(10.0)], p, KEEP_FOOT_M), "any cell near keeps it");
     }
 
     #[test]

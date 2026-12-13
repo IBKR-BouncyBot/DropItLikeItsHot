@@ -2,7 +2,7 @@
 # Its layout since 1.4 (scripts\package-layout.ps1, owner: "remove all the fat"): dilih-stable.exe (the launcher),
 # README.txt (package\README.txt), CHANGELOG.md, CREDITS.md and LICENSE at the top; guides\ (package\guides: the user
 # guides); data\7952987A\settings.ini (package\data: the default settings a new user folder is made from; no saves);
-# bin\ with larp.exe, larp-v3.exe (the same larp for processors with AVX2, x86-64-v3; the launcher picks) and its runtime, bindings.ini (mouse and keyboard's keys since 1.4: the default layout), BUILD.txt
+# bin\ with larp.exe, larp-avx2.exe (the same larp for processors with AVX2, x86-64-v3; the launcher picks) and its runtime, bindings.ini (mouse and keyboard's keys since 1.4: the default layout), BUILD.txt
 # (commit, date, what is in it), SOURCE-OFFER.txt (GPL-3.0 section 6(b): no source in the package) and licenses\
 # (package\bin\licenses: the runtime's licence texts, SOURCES.txt says from where). The saves, settings and cache live in
 # %LOCALAPPDATA%\dilih-stable, never in the package. CNF's no-launcher scripts (configure.cmd, series-x.cmd, series-s.cmd,
@@ -41,14 +41,6 @@
 #   -BuildDir       the checkout and its cargo target (default C:\build\larp-dilih); removed at the end
 #   -KeepBuild      leave it
 #   -Out <folder>   where the package goes (default %USERPROFILE%\larp-packages)
-#   -ViseVersion, -ViseSha
-#                   VISE (github.com/letilav0/VISE, MIT), bundled since 1.4 (owner 2026-12-11: "we should ship with
-#                   VISE", for the autosave script): the release pinned here (0.4.0, the newest on 2026-12-11) and its
-#                   Windows runner bundle's SHA-256. To move to a newer release: set both from that release's
-#                   SHA256SUMS.txt (VISE-Runner-Bundle-<version>-windows-x64.zip) after a look at its notes.
-#   -ViseCache <folder>
-#                   where the bundle and its SHA256SUMS.txt are kept (default %USERPROFILE%\larp-play\vise, beside the
-#                   runtime, never in git); downloaded there from the release when missing, checked every time.
 #
 # Never in the package: ray-tracing position fetch's preview runtime (D3D12-sm610, shader-replace-610; it is
 # off by default), game files, saves, caches, logs. The last step lists every file against an allowlist.
@@ -63,15 +55,12 @@ param(
     [string]$Contact = 'Request the complete corresponding source of this build in the channel or server where you obtained this package.',
     [string]$BuildDir = 'C:\build\larp-dilih',
     [switch]$KeepBuild,
-    [string]$Out = (Join-Path $env:USERPROFILE 'larp-packages'),
-    [string]$ViseVersion = '0.4.0',
-    [string]$ViseSha = '63FF34F61F2B126630FC43480197D867B86408A5A78D6C2753C1D1D8A7E20E6E',
-    [string]$ViseCache = (Join-Path $env:USERPROFILE 'larp-play\vise')
+    [string]$Out = (Join-Path $env:USERPROFILE 'larp-packages')
 )
 $ErrorActionPreference = 'Stop'
 $here = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'package-layout.ps1')
-if (Get-Process larp, larp-v3, larp-cnf, dilih -ErrorAction SilentlyContinue) { throw 'larp.exe (or dilih.exe) runs: package when the game is closed' }
+if (Get-Process larp, larp-avx2, larp-v3, larp-cnf, dilih -ErrorAction SilentlyContinue) { throw 'larp.exe (or dilih.exe) runs: package when the game is closed' }
 $Out = [IO.Path]::GetFullPath($Out)
 $BuildDir = [IO.Path]::GetFullPath($BuildDir)
 if ($Out.StartsWith($here, [StringComparison]::OrdinalIgnoreCase)) { throw "-Out must be outside the repository: $Out" }
@@ -123,10 +112,10 @@ if (-not $VcRedist) {
 # larp.exe and the launcher, built in the checkout (larp's build also compiles the replacement shaders into
 # <checkout>\target\shader-replace, and makes the icon the launcher's build takes, target\icon\larp.ico).
 # Source paths in the program's messages: the checkout's as '.', the cargo registry's as '~'.
-# Two programs of one commit (1.4): larp.exe for every x86-64 processor (target\), then larp-v3.exe, the same built
-# with -C target-cpu=x86-64-v3 into its own target folder (target-v3\); the launcher starts larp-v3.exe where the
+# Two programs of one commit (1.4): larp.exe for every x86-64 processor (target\), then larp-avx2.exe, the same built
+# with -C target-cpu=x86-64-v3 into its own target folder (target-v3\); the launcher starts larp-avx2.exe where the
 # processor has AVX2 (launcher\CpuLevel.cs). One after the other: both builds write target\shader-replace and
-# target\icon, and larp-v3.exe must not be older than larp.exe (the launcher takes an older one as left over).
+# target\icon, and larp-avx2.exe must not be older than larp.exe (the launcher takes an older one as left over).
 $remap = "--remap-path-prefix=$($env:USERPROFILE)=~ --remap-path-prefix=$BuildDir=."
 $env:LARP_ATLAS_DIR = $AtlasDir   # (crates\larp-gpu\build.rs: the build fails if the tables are not there)
 Push-Location $BuildDir
@@ -143,9 +132,16 @@ finally { Pop-Location; Remove-Item Env:RUSTFLAGS, Env:LARP_ATLAS_DIR; $ErrorAct
 if ($built -ne 0) { throw 'larp did not build' }
 if ($builtV3 -ne 0) { throw 'larp (x86-64-v3) did not build' }
 $larp = Join-Path $BuildDir 'target\release\larp.exe'
-$larpV3 = Join-Path $BuildDir 'target-v3\release\larp-v3.exe'
+$larpV3 = Join-Path $BuildDir 'target-v3\release\larp-avx2.exe'
 Copy-Item (Join-Path $BuildDir 'target-v3\release\larp.exe') $larpV3 -Force
-& (Join-Path $BuildDir 'scripts\build-launcher.ps1')
+# The two programs' SHA-256, built into the launcher: it starts them as administrator (the NVIDIA shader heap,
+# Windows Developer Mode) only when the file in bin\ still has it (launcher\AdminRun.cs, 1.4 security review).
+$programs = Join-Path $BuildDir 'target\launcher-programs.sha256'
+(@($larp, $larpV3) | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path $_ -Leaf)" }) -join "`n" |
+    Set-Content -NoNewline -Encoding ascii $programs
+$buildLauncher = Join-Path $BuildDir 'scripts\build-launcher.ps1'
+if ((Get-Command $buildLauncher).Parameters.ContainsKey('Programs')) { & $buildLauncher -Programs $programs }
+else { Write-Warning "$buildLauncher has no -Programs (a branch before it): its launcher checks nothing before an administrator start"; & $buildLauncher }
 $launcher = Join-Path $BuildDir 'target\launcher\dilih-stable.exe'
 
 # No path of this PC's user in either program, as 8-bit or UTF-16 text (the strings check).
@@ -210,34 +206,13 @@ foreach ($f in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') { Copy-
 if (-not (Test-Path (Join-Path $Runtime 'SDL3.dll'))) { throw "no SDL3.dll in $Runtime (the official SDL3 win32-x64 release)" }
 Copy-Item (Join-Path $Runtime 'SDL3.dll') $bin
 
-# VISE in bin\vise\, on by default (larp's LARP_VISE, the launcher's Add-ons > VISE): the pinned release's Windows runner
-# bundle, checked against -ViseSha and the release's own SHA256SUMS.txt. The files the launcher's VISE button takes
-# (launcher\Vise.cs, Target and Place): vise_core.dll, vise.ini, profiles\*.json, plugins\*.asi (vise-mnk.asi, VISE's own
-# keyboard and mouse, in plugins\disabled\: larp's stay in charge), licenses\*.txt, scripts\**.luau (its examples and
-# libraries: VISE runs only scripts\*.luau, so they stay idle) and the mods\ notes. Never its xinput1_4.dll (larp starts
-# the core itself), installer, tools or SDK. package\bin\vise\scripts\autosave.luau (ours) is already there.
-$viseZipName = "VISE-Runner-Bundle-$ViseVersion-windows-x64.zip"
-New-Item -ItemType Directory -Force $ViseCache | Out-Null
-$viseZip = Join-Path $ViseCache $viseZipName
-$viseSums = Join-Path $ViseCache "VISE-$ViseVersion-SHA256SUMS.txt"
-$viseUrl = "https://github.com/letilav0/VISE/releases/download/v$ViseVersion/"
-foreach ($pair in @(@($viseSums, 'SHA256SUMS.txt'), @($viseZip, $viseZipName))) {
-    if (-not (Test-Path $pair[0])) { Invoke-WebRequest -UseBasicParsing -UserAgent 'package-script' -Uri ($viseUrl + $pair[1]) -OutFile $pair[0] }
-}
-$viseListed = Get-Content $viseSums | ForEach-Object { if ($_ -match ('^([0-9a-fA-F]{64}) [ *]?' + [regex]::Escape($viseZipName) + '\s*$')) { $Matches[1].ToUpperInvariant() } } | Select-Object -First 1
-$viseHave = (Get-FileHash $viseZip -Algorithm SHA256).Hash
-if (-not $viseListed) { throw "$viseSums does not list $viseZipName" }
-if ($viseHave -ne $viseListed -or $viseHave -ne $ViseSha.ToUpperInvariant()) { throw "$viseZip is not VISE $ViseVersion's bundle (SHA-256 $viseHave; SHA256SUMS.txt $viseListed; pinned $ViseSha)" }
-$vise = Join-Path $bin 'vise'
-Copy-ViseBundle $viseZip $vise
-# VISE's licence (MIT) and Luau's (MIT, built into its plugin) with the others in bin\licenses\vise\ too.
-New-Item -ItemType Directory -Force (Join-Path $bin 'licenses\vise') | Out-Null
-Copy-Item (Join-Path $vise 'licenses\VISE.txt') (Join-Path $bin 'licenses\vise\LICENSE.txt')
-if (Test-Path (Join-Path $vise 'licenses\Luau.txt')) { Copy-Item (Join-Path $vise 'licenses\Luau.txt') (Join-Path $bin 'licenses\vise\Luau-LICENSE.txt') }
+# VISE is not in the package (owner 12-12): the launcher's Add-ons > VISE > Install downloads the newest release when
+# the player asks (launcher\Vise.cs). Our autosave script ships in bin\vise-scripts\ (package\bin\vise-scripts), outside
+# VISE's folder, so installing or removing VISE never touches it; the launcher copies it into VISE's scripts\ on request.
 
 # Licences: the runtime's come with package\bin\licenses; ours (compiled into larp.exe) from the checkout.
 $lic = Join-Path $bin 'licenses'
-foreach ($part in 'D3D12', 'dlss', 'fsr', 'vcruntime', 'sdl', 'streamline', 'fonts', 'fontdue', 'libdeflate', 'vise') {
+foreach ($part in 'D3D12', 'dlss', 'fsr', 'vcruntime', 'sdl', 'streamline', 'fonts', 'fontdue', 'libdeflate') {
     if (-not (Get-ChildItem -File (Join-Path $lic $part) -ErrorAction SilentlyContinue)) { throw "no licence text in package\bin\licenses\$part" }
 }
 New-Item -ItemType Directory -Force (Join-Path $lic 'd3d12ma'), (Join-Path $lic 'nis'), (Join-Path $lic 'native-truekeys') | Out-Null
@@ -266,8 +241,10 @@ if ($Shaders -eq 'include') {
     # replace-atlas (the local-shadow atlas layout, on by default) and replace-novig (Vignette Off), beside the
     # plain programs: <hash>.<stage>.<variant>.dxil. Without them the package ran unlike the tested build.
     # 1.4: replace-lamp (the lamp shadow fix) and replace-leaf (the sun shadows' alpha test), both on by default.
+    # 1.4.1: replace-vodka (VODKA's replacements, LARP_VODKA_SHADERS, on by default, =0 turns it off) and
+    # replace-fast (the twins without `precise`, LARP_FAST_REPLACE=1, off by default); only their compiled .dxil ship.
     $variantCount = 0
-    foreach ($v in 'replace-hdr', 'replace-atlas', 'replace-novig', 'replace-lamp', 'replace-leaf') {
+    foreach ($v in 'replace-hdr', 'replace-atlas', 'replace-novig', 'replace-lamp', 'replace-leaf', 'replace-vodka', 'replace-fast') {
         $vsrc = Join-Path $env:LARP_SHADERS_DIR $v
         if (-not (Test-Path $vsrc)) { continue }
         foreach ($src in Get-ChildItem -File (Join-Path $vsrc '*.hlsl')) {
@@ -286,7 +263,7 @@ $today = Get-Date
     ''
     "This package holds dilih-stable $version, built $($today.ToString('yyyy-MM-dd')) from commit $full ($Branch). It is"
     'larp by CNF (GPL-3.0) with changes by DropItLikeItsHot; CREDITS.md names every project it'
-    'comes from. bin\larp.exe, bin\larp-v3.exe and dilih-stable.exe are licensed under the GNU General Public License, version 3'
+    'comes from. bin\larp.exe, bin\larp-avx2.exe and dilih-stable.exe are licensed under the GNU General Public License, version 3'
     'or (at your option) any later version; the full text is in LICENSE.'
     ''
     'The source code is not included in this package. For at least three years from'
@@ -304,7 +281,7 @@ $today = Get-Date
     'WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the'
     'GNU General Public License for more details: LICENSE, or https://www.gnu.org/licenses/.'
     ''
-    'The third-party files in bin\ (Microsoft, NVIDIA, AMD, and VISE in bin\vise) are not covered by the GPL; their own licences are'
+    'The third-party files in bin\ (Microsoft, NVIDIA, AMD) are not covered by the GPL; their own licences are'
     'in bin\licenses\.'
 ) | Set-Content -Path (Join-Path $bin 'SOURCE-OFFER.txt') -Encoding ASCII
 
@@ -314,9 +291,9 @@ function Get-Version([string]$file) { (Get-Item (Join-Path $bin $file)).VersionI
     "Built $($today.ToString('yyyy-MM-dd HH:mm')) from branch $Branch, commit $full ($commitDate), in a clean checkout."
     "Packaged by scripts\package-testers.ps1 of commit $scriptCommit."
     "Replacement shaders: $(if ($Shaders -eq 'include') { "included ($shaderCount in bin\shader-replace, plus $variantCount HDR / shadow-atlas / no-vignette / lamp / leaf variants)" } else { 'not included (bin\shader-replace is empty: the translator''s output runs for those programs)' })"
-    'Programs: bin\larp.exe for every x86-64 processor; bin\larp-v3.exe the same, built with -C target-cpu=x86-64-v3 (AVX2), which the launcher starts where the processor has it (Settings > Advanced > CPU build).'
+    'Programs: bin\larp.exe for every x86-64 processor; bin\larp-avx2.exe the same, built with -C target-cpu=x86-64-v3 (AVX2), which the launcher starts where the processor has it (Settings > Advanced > CPU build).'
     'Ray-tracing position fetch: off, and its preview runtime is not in the package.'
-    "VISE $ViseVersion (github.com/letilav0/VISE, MIT; $viseZipName, SHA-256 $viseHave) in bin\vise, on by default (LARP_VISE), with the autosave script."
+    'VISE: not included; Add-ons > VISE > Install downloads the newest release (github.com/letilav0/VISE, MIT) when asked. The autosave script is in bin\vise-scripts.'
     "Runtime: Agility SDK D3D12Core $coreVersion, DLSS $(Get-Version 'dlss\nvngx_dlss.dll'), FSR upscaler $(Get-Version 'fsr\amd_fidelityfx_upscaler_dx12.dll'), Visual C++ runtime $(Get-Version 'vcruntime140.dll')."
     'Licences: LICENSE (GPL-3.0-or-later), bin\licenses\ (SOURCES.txt says where each comes from). Source: bin\SOURCE-OFFER.txt.'
 ) | Set-Content -Path (Join-Path $bin 'BUILD.txt') -Encoding ASCII

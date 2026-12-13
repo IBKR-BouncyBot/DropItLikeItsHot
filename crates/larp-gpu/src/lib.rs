@@ -16,8 +16,11 @@
 //! `present` (swap chain).
 
 mod submitahead;
+pub mod hooks;
 mod submitzones;
 mod hitch;
+/// The drive bench's place and frame record (`LARP_DRIVE_BENCH`, `larp_hle::benchfly`).
+pub mod abplace;
 /// The heartbeat line every 5 minutes and the shader cache's counts (1.3).
 pub mod heartbeat;
 pub mod framewaits;
@@ -72,6 +75,8 @@ mod texlinks;
 mod texplaces;
 mod texatlas;
 mod place;
+/// `LARP_DRAIN_COUNT=1` (off): what may drain the card, counted (C15-C31 from 1.2).
+mod drains;
 mod bufobj;
 /// The title's freed view slots, held back from its pool while lists in flight can name them.
 pub mod slotfree;
@@ -228,6 +233,10 @@ pub use host::{alt_enter, cursor_free, dred_mark_folder, on_every_report, on_fai
 pub use output_mode::set_present_size;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
+/// Draws run on the host so far (the moving benchmark's "world reached" test, `larp_hle::benchfly`).
+pub fn draws_so_far() -> u64 {
+    draw::drawn()
+}
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
 /// that maps (`unmap` false) or takes away (true) a view of title memory,
 /// timed with our own memory-map calls in diagnostics builds.

@@ -1112,6 +1112,9 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
+    if !this.is_null() {
+        crate::drains::tag_title_fence_signal(queue(this).kind, fence as usize, value);
+    }
     // `LARP_SUBMIT_AHEAD`: behind the title's calls the layer's thread has not run yet.
     if crate::submitahead::busy() {
         let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
@@ -1150,6 +1153,9 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
+    if !this.is_null() {
+        crate::drains::tag_title_fence_wait(queue(this).kind, fence as usize, value);
+    }
     if !this.is_null() && crate::submitahead::busy() {
         // `LARP_SUBMIT_AHEAD`: behind the title's calls the layer's thread has not run yet.
         let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
@@ -1356,6 +1362,7 @@ extern "system" fn present(
     // `LARP_SUBMIT_AHEAD`: the frame's calls have run before it is shown.
     crate::submitahead::drain(crate::submitahead::Drain::Present);
     crate::cardzones::title_called();
+    crate::drains::tag_present();
     // `LARP_VIEW_PASS_AHEAD`: the pass over the heap's buffer views for the frame that begins.
     crate::viewpass::kick();
     #[cfg(feature = "diagnostics")]

@@ -71,12 +71,52 @@ fn sync_after_compute() -> bool {
     *ON.get_or_init(|| crate::switch_on("LARP_SYNC_AFTER_COMPUTE"))
 }
 
+/// `LARP_COPY_BATCH_BARRIERS`: the wait `g` after a copy of the layer's is
+/// held in `list`'s buffer (after [`work`]) instead of recorded, so a wait
+/// before the next copy right after it can become one copy-to-copy barrier
+/// ([`copy_before`]); anything else records it first. False: buffering is
+/// off, the caller records it.
+pub(super) fn hold_copy_after(list: &HostList, g: Global) -> bool {
+    if !on() || !(barrier_coalesce() || sync_after_compute()) {
+        return false;
+    }
+    let s = &list.loom;
+    let mut p = s.pending.lock().unwrap_or_else(|e| e.into_inner());
+    if p.calls != 0 || p.owed.is_some() {
+        return false;
+    }
+    p.push(&[g], &[]);
+    p.copy_after = true;
+    s.has_pending.store(true, Relaxed);
+    true
+}
+
+/// `LARP_COPY_BATCH_BARRIERS`: a wait before a copy of the layer's. True when
+/// the buffer held only the wait after the copy before (nothing recorded or
+/// buffered since): it is dropped, and the caller records a copy-to-copy
+/// barrier for both.
+pub(super) fn copy_before(list: &HostList) -> bool {
+    if !on() || !list.loom.has_pending.load(Relaxed) {
+        return false;
+    }
+    let s = &list.loom;
+    let mut p = s.pending.lock().unwrap_or_else(|e| e.into_inner());
+    if !(p.copy_after && p.calls == 1 && p.textures.is_empty() && p.owed.is_none()) {
+        return false;
+    }
+    p.clear_pending();
+    s.has_pending.store(false, Relaxed);
+    true
+}
+
 /// Whether any of the four is on (read once; logged once).
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = compute_chain() || compute_chain_tex() || barrier_coalesce() || sync_after_compute();
-        if on {
+        let loom = compute_chain() || compute_chain_tex() || barrier_coalesce() || sync_after_compute();
+        // (`LARP_RT_PARALLEL_BUILDS=1` holds a barrier on the list: the same hooks record it)
+        let on = loom || super::rtpar::on();
+        if loom {
             tracing::info!(
                 compute_chain = compute_chain(),
                 compute_chain_tex = compute_chain_tex(),
@@ -107,6 +147,8 @@ pub(crate) struct ListState {
     has_pending: AtomicBool,
     /// A graphics-side wait is owed before the next work that is not a dispatch.
     has_deferred_gfx: AtomicBool,
+    /// `LARP_RT_PARALLEL_BUILDS`: the barrier after builds held on the list.
+    pub(super) rt: super::rtpar::RtState,
 }
 
 /// Title barrier entries buffered on a host list until its next command.
@@ -119,6 +161,9 @@ struct PendingBarriers {
     /// their accesses after, `None` for none owed, `Some(ACCESS_COMMON)` when
     /// one of them names any access.
     owed: Option<u32>,
+    /// `LARP_COPY_BATCH_BARRIERS`: the buffer holds the wait after a copy of
+    /// the layer's (its only entry while `calls` is 1).
+    copy_after: bool,
 }
 
 // SAFETY: the textures named are held by the list until its reset
@@ -130,6 +175,7 @@ impl PendingBarriers {
         self.globals.clear();
         self.textures.clear();
         self.calls = 0;
+        self.copy_after = false;
     }
 
     /// Whether any of `incoming` names a texture already buffered.
@@ -139,8 +185,12 @@ impl PendingBarriers {
 
     /// Appends `globals` (identical ones once) and `textures`.
     fn push(&mut self, globals: &[Global], textures: &[Texture]) {
+        let deep = super::deep::on();
         for &g in globals {
-            if !self.globals.iter().any(|p| p.sync == g.sync && p.access == g.access) {
+            if deep {
+                // (`LARP_DEEP_BARRIERS`: covered ones left out)
+                super::deep::push(&mut self.globals, g);
+            } else if !self.globals.iter().any(|p| p.sync == g.sync && p.access == g.access) {
                 self.globals.push(g);
             }
         }
@@ -150,10 +200,15 @@ impl PendingBarriers {
 
     /// Records what is buffered into `list` (counted).
     fn record(&mut self, list: &HostList) {
+        if super::deep::on() {
+            // (`LARP_DEEP_BARRIERS`: after the owed wait or a narrowing, again)
+            super::deep::subsume(&mut self.globals);
+        }
         if !self.globals.is_empty() || !self.textures.is_empty() {
             super::record(&list.list7, &self.globals, &self.textures);
             if self.calls > 1 {
                 count(C_COALESCED, u64::from(self.calls - 1));
+                crate::drains::add(crate::drains::BARRIERS_COALESCED, u64::from(self.calls - 1));
             }
         }
         self.clear_pending();
@@ -182,6 +237,7 @@ pub(crate) fn opened(list: &HostList) {
     if !on() {
         return;
     }
+    super::rtpar::opened(list);
     let s = &list.loom;
     s.chain.store(0, Relaxed);
     s.has_pending.store(false, Relaxed);
@@ -203,6 +259,23 @@ pub(crate) fn work(list: &HostList) {
     flush(list);
 }
 
+/// The layer's ray-tracing work is about to be recorded in the middle of
+/// `list` (`crate::list::with_recording`): as [`work`], but a barrier held
+/// after builds (`LARP_RT_PARALLEL_BUILDS`) stays held unless title barriers
+/// or an owed wait are recorded now (they come after it).
+#[inline]
+pub(crate) fn layer(list: &HostList) {
+    if !on() {
+        return;
+    }
+    let s = &list.loom;
+    s.chain.store(0, Relaxed);
+    if s.has_pending.load(Relaxed) || s.has_deferred_gfx.load(Relaxed) {
+        super::rtpar::settle(list);
+        flush_slow(list);
+    }
+}
+
 /// Buffered barriers and an owed graphics-side wait are recorded now (the
 /// chain stays): before a barrier of the layer's own in the same call.
 #[inline]
@@ -210,6 +283,7 @@ pub(crate) fn flush(list: &HostList) {
     if !on() {
         return;
     }
+    super::rtpar::settle(list);
     let s = &list.loom;
     if !s.has_pending.load(Relaxed) && !s.has_deferred_gfx.load(Relaxed) {
         return;
@@ -222,7 +296,11 @@ pub(crate) fn flush(list: &HostList) {
 /// `LARP_SYNC_AFTER_COMPUTE=1`.
 #[inline]
 pub(crate) fn dispatch(list: &HostList) {
-    if !on() || !list.loom.has_pending.load(Relaxed) {
+    if !on() {
+        return;
+    }
+    super::rtpar::settle(list);
+    if !list.loom.has_pending.load(Relaxed) {
         return;
     }
     flush_dispatch_slow(list);
@@ -260,6 +338,7 @@ fn flush_dispatch_slow(list: &HostList) {
         let (n, deferred) = narrow_sync_after_for_dispatch(&mut pb.globals, &mut pb.textures);
         if n > 0 {
             count(C_SYNC_AFTER, u64::from(n));
+            crate::drains::add(crate::drains::SYNC_AFTER_NARROWED, u64::from(n));
             // A compute list has no graphics stages: no graphics-side wait is owed there
             // (nor may one be recorded).
             // SAFETY: an open list of ours.
@@ -288,6 +367,8 @@ pub(crate) fn title(list: &HostList, kept: &mut [Global], textures: &mut [Textur
     if !on() {
         return false;
     }
+    // (a title barrier comes after builds whose barrier is held)
+    super::rtpar::settle(list);
     count(C_TITLE_CALLS, 1);
     if twins {
         // Copies are recorded around this call: ordered as they come.
@@ -308,6 +389,8 @@ pub(crate) fn title(list: &HostList, kept: &mut [Global], textures: &mut [Textur
             }
             count(C_CHAIN_CALLS, u64::from(n > 0));
             count(C_CHAIN_ENTRIES, u64::from(n));
+            crate::drains::add(crate::drains::CHAIN_NARROWED_CALLS, u64::from(n > 0));
+            crate::drains::add(crate::drains::CHAIN_NARROWED_ENTRIES, u64::from(n));
         }
         if !textures.is_empty() && !(chain_tex && all_compute_tex) {
             // A texture leaves a layout compute does not use (a target, depth): the chain ends,
@@ -403,11 +486,24 @@ fn narrow_sync_after_for_dispatch(globals: &mut [Global], textures: &mut [Textur
             && (access == ACCESS_COMMON || access & !ACCESS_COMPUTE == 0)
     };
     let (mut n, mut deferred, mut any) = (0u32, 0u32, false);
+    // (`LARP_SYNC_AFTER_COPY`, 1.2's C67B: shading and copy after, by compute or copy reads; the copy kept)
+    let narrows_copy = |after: u32, access: u32| {
+        super::clampwait::sync_after_copy()
+            && after & SYNC_HAS_COMPUTE != 0
+            && after & !(SYNC_SHADING | SYNC_COPY) == 0
+            && after & SYNC_SHADING & !SYNC_COMPUTE_SHADING != 0
+            && access != ACCESS_COMMON
+            && access & !(ACCESS_COMPUTE | super::ACCESS_COPY_SOURCE) == 0
+    };
     for g in globals.iter_mut() {
         if narrows(g.sync[1], g.access[1]) {
             g.sync[1] = SYNC_COMPUTE_SHADING;
             deferred |= g.access[1];
             any |= g.access[1] == ACCESS_COMMON;
+            n += 1;
+        } else if narrows_copy(g.sync[1], g.access[1]) {
+            g.sync[1] = SYNC_COMPUTE_SHADING | (g.sync[1] & SYNC_COPY);
+            deferred |= g.access[1] & !super::ACCESS_COPY_SOURCE;
             n += 1;
         }
     }
@@ -416,6 +512,12 @@ fn narrow_sync_after_for_dispatch(globals: &mut [Global], textures: &mut [Textur
             t.sync[1] = SYNC_COMPUTE_SHADING;
             deferred |= t.access[1];
             any |= t.access[1] == ACCESS_COMMON;
+            n += 1;
+        } else if super::deep::on()
+            && let Some(owed) = super::deep::narrow_generic_read(t, SYNC_SHADING, SYNC_HAS_COMPUTE, ACCESS_COMPUTE)
+        {
+            // (`LARP_DEEP_BARRIERS`: GENERIC_READ with the host's copy stage)
+            deferred |= owed;
             n += 1;
         }
     }
@@ -443,6 +545,7 @@ pub(crate) fn second(frames: f64) {
         *t = std::time::Instant::now();
     }
     *FRAMES.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
+    super::rtpar::report(total);
     let per = |i: usize| C[i].swap(0, Relaxed) as f64 / total.max(1.0);
     let [calls, chain_calls, chain_entries, coalesced, sync_after, deferred] =
         [C_TITLE_CALLS, C_CHAIN_CALLS, C_CHAIN_ENTRIES, C_COALESCED, C_SYNC_AFTER, C_DEFERRED].map(per);

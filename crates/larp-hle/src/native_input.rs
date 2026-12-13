@@ -1,6 +1,6 @@
 //! From native-truekeys (Night6767's native keyboard and mouse, MIT; github.com/Night6767/native-truekeys),
 //! in larp frontier the mouse and keyboard (the launcher's Controls tab writes `bindings.ini`). Its
-//! research keys (F7 dump, F8 press log) only with `LARP_NATIVE_DIAG=1`: F7 is the first-person toggle.
+//! research keys (F5 dump, F8 press log) only with `LARP_NATIVE_DIAG=1` (F5: F7 is the first-person toggle).
 //!
 //! Native keyboard and mouse (`LARP_NATIVE_INPUT=1`): the game's own input
 //! system reads keys and mouse buttons as what they are, not as a pretend
@@ -82,11 +82,11 @@ unsafe extern "C" fn input_update(_regs: *mut larp_loader::callhook::Regs) {
         feed_menu_scroll();
         weapon_slots::tick();
         press_log();
-        // F7: the read-only binding report (`dump`).
-        static F7: AtomicBool = AtomicBool::new(false);
+        // F5: the read-only binding report (`dump`).
+        static F5: AtomicBool = AtomicBool::new(false);
         // SAFETY: a plain query.
-        let f7 = diag_keys() && our_window_in_front() && unsafe { GetAsyncKeyState(0x76) } < 0;
-        if f7 && !F7.swap(true, Ordering::Relaxed) {
+        let f5 = diag_keys() && our_window_in_front() && unsafe { GetAsyncKeyState(0x74) } < 0;
+        if f5 && !F5.swap(true, Ordering::Relaxed) {
             dump();
             name_scan_start();
             hover_dump_ask();
@@ -94,8 +94,8 @@ unsafe extern "C" fn input_update(_regs: *mut larp_loader::callhook::Regs) {
                 camera_dump();
                 weapon_slots::dump_inventory();
             }
-        } else if !f7 {
-            F7.store(false, Ordering::Relaxed);
+        } else if !f5 {
+            F5.store(false, Ordering::Relaxed);
         }
         if BIND_FRAME.fetch_add(1, Ordering::Relaxed) % 10 == 0 {
             bind_keyboard();
@@ -103,7 +103,7 @@ unsafe extern "C" fn input_update(_regs: *mut larp_loader::callhook::Regs) {
     }
 }
 
-/// The research keys (F7 dump, F8 press log): `LARP_NATIVE_DIAG=1` only, so F7 stays the
+/// The research keys (F5 dump, F8 press log): `LARP_NATIVE_DIAG=1` only, so F7 stays the
 /// first-person toggle and F8 free.
 fn diag_keys() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -336,7 +336,7 @@ fn axis_bindings() -> &'static [(u32, u32, u32, u32)] {
         let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut out: Vec<(u32, u32, u32, u32)> = Vec::new();
-        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        let mut pairs: Vec<(u32, u32, bool)> = Vec::new();
         for line in text.lines() {
             let line = line.split(['#', ';']).next().unwrap_or("").trim();
             let Some((name, keys)) = line.split_once('=') else { continue };
@@ -358,8 +358,12 @@ fn axis_bindings() -> &'static [(u32, u32, u32, u32)] {
                 tracing::warn!(line, "native input: axis line needs two keys (plus, minus); skipped");
                 continue;
             }
-            let n = pairs.iter().position(|p| *p == (plus, minus)).unwrap_or_else(|| {
-                pairs.push((plus, minus));
+            // A line with "Mouse" (a minigame's stick) gets a source of its own: the pad stick it takes
+            // over (`AXIS_STICK`) is that action's, not another line's with the same keys (1.4.1: the
+            // single-stick lock-pick and the hot-wire ring both on the arrows).
+            let own = keys.split(',').any(|k| k.trim().eq_ignore_ascii_case("mouse"));
+            let n = pairs.iter().position(|p| !own && *p == (plus, minus, false)).unwrap_or_else(|| {
+                pairs.push((plus, minus, own));
                 pairs.len() - 1
             });
             if n >= AXIS_MAX {
@@ -963,7 +967,7 @@ pub fn prompt_keys() -> Option<Vec<(larp_core::pad::PadControl, Vec<u8>)>> {
     Some(out)
 }
 
-/// F7: a read-only report of the bindings, to %APPDATA%\larp-native\logs\native-dump.txt
+/// F5: a read-only report of the bindings, to %APPDATA%\larp-native\logs\native-dump.txt
 /// (copies through `ReadProcessMemory`: nothing can fault, nothing is written).
 /// For the sources below: every control with a mapping that holds one (control
 /// id, mapping, active flag, state, entries), and each source's record (value
@@ -1049,8 +1053,8 @@ fn dump() {
     let path = dir.join(format!("native-dump-{}.txt", DUMPS.fetch_add(1, Ordering::Relaxed) + 1));
     let _ = std::fs::create_dir_all(&dir);
     match std::fs::write(&path, out) {
-        Ok(()) => tracing::info!(path = %path.display(), "native input: F7 dump written"),
-        Err(e) => tracing::warn!(error = %e, "native input: F7 dump not written"),
+        Ok(()) => tracing::info!(path = %path.display(), "native input: F5 dump written"),
+        Err(e) => tracing::warn!(error = %e, "native input: F5 dump not written"),
     }
 }
 
@@ -1073,7 +1077,7 @@ fn note_skipped(m: u64) {
             return;
         }
         if held == 0 && slot.compare_exchange(0, m, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
-            tracing::info!(mapping = format_args!("{m:#x}"), "native input: a mapping of an unknown layout left alone (see the F7 dump)");
+            tracing::info!(mapping = format_args!("{m:#x}"), "native input: a mapping of an unknown layout left alone (see the F5 dump)");
             return;
         }
     }
@@ -1639,7 +1643,7 @@ fn action_stream_tick() {
 }
 
 // ---------------------------------------------------------------------------
-// 22n NAME SCAN (F7, read only, background thread): every committed readable page of this
+// 22n NAME SCAN (F5, read only, background thread): every committed readable page of this
 // process (the game's heap: text tables, UI strings, metadata) is copied in 4 MB pieces and
 // searched for "INPUT_<A-Z0-9_>" in ASCII and UTF-16; each distinct name is hashed (joaat) and
 // matched against the controls' +0x128. Output logs\input-names-scan-N.txt: matched names (with
@@ -1663,7 +1667,7 @@ fn name_scan_start() {
             })
         })
         .unwrap_or_default();
-    timeline_mark("name scan started (F7)");
+    timeline_mark("name scan started (F5)");
     let spawned = std::thread::Builder::new().name("larp-name-scan".into()).spawn(move || {
         name_scan(&ctls);
         NAME_SCAN_RUNNING.store(false, Ordering::Release);
@@ -3225,7 +3229,7 @@ fn mapping_candidates_of(base: u64, c: &[u8], count: usize, all_sources: bool) -
 }
 
 // ---------------------------------------------------------------------------
-// Input atlas (F7) and "what fired" (F8): names, contexts, live states.
+// Input atlas (F5) and "what fired" (F8): names, contexts, live states.
 // ---------------------------------------------------------------------------
 
 /// GTA V's INPUT_ names (GTA VI keeps the scheme: names hash to a control's
@@ -3362,7 +3366,7 @@ fn mapping_line(base: u64, c: &[u8], count: usize, m: u64) -> Option<(u64, bool,
     Some((rd_u64(&mb, 8), active, format!("{:<28} ctl {ctl:#05x} {kind:<6} {} st {} : {ents}", action_name(hash), if active { "ACTIVE" } else { "off   " }, rd_u32(&mb, 0x1c))))
 }
 
-/// F7 atlas: every mapping (controls' lists and every source record's lists),
+/// F5 atlas: every mapping (controls' lists and every source record's lists),
 /// grouped by its owner (the input context), active contexts first.
 fn dump_atlas(out: &mut String, base: u64) {
     use std::fmt::Write;
@@ -3510,7 +3514,7 @@ fn start_timeline() {
                     if down != held[vk as usize] {
                         held[vk as usize] = down;
                         let note = match (vk, down) {
-                            (0x76, true) => "   <- F7 dump",
+                            (0x74, true) => "   <- F5 dump",
                             _ => "",
                         };
                         let _ = writeln!(file, "{}  {:<4} {}{note}", utc_ms(), if down { "down" } else { "up" }, vk_name(vk));
@@ -3929,7 +3933,7 @@ fn sf_sent(movie: u64, sent: (f32, f32, u32), stored: (f32, f32, u32)) {
     ));
 }
 
-/// Dumps (F7 / F8): every movie seen by the Scaleform pointer, read only.
+/// Dumps (F5 / F8): every movie seen by the Scaleform pointer, read only.
 fn dump_scaleform(out: &mut String, base: u64) {
     use std::fmt::Write;
     if !scaleform_pointer_enabled() {
@@ -4409,6 +4413,15 @@ fn cursor_in_client() -> Option<(f32, f32)> {
 //    screen was being built);
 //  - every structure read is a safe copy; the game's helpers are only called on
 //    objects whose vtable lies in the game image.
+// 1.4.1 (players crashed opening the pause menu, Options or F10 with keyboard and mouse;
+// the launcher no longer turns hover on, LARP_MENU_POINTER=hover opts in): no walk while
+// our F10 menu is open or for HOVER_F10_SETTLE_MS after it opens or closes; the screens'
+// signature covers each screen's top node and root widget (their children's arrays and
+// counts) and must hold for HOVER_STEADY_MS, and again after the walk before any focus
+// setter runs; an object is trusted only with an 8-aligned vtable in the image whose
+// first entry and the entry the game's helper calls are in the image too; the tree dump
+// at each new steady menu is LARP_NATIVE_DIAG=1 only (it called the game's helpers on
+// every node of every screen and wrote a file from the game's UI thread).
 // ---------------------------------------------------------------------------
 
 const HOVER_PAD_LOOP: usize = 0x583_fe50;
@@ -4435,7 +4448,13 @@ const HOVER_HELPERS: [(usize, [u8; 8]); 9] = [
     (FWUI_MGR_PROCESS_FOCUS, [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53]),
     (FWUI_MGR_SET_TARGET, [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57]),
 ];
-const HOVER_MIN_OPEN_MS: u64 = 150;
+const HOVER_MIN_OPEN_MS: u64 = 400;
+/// After our F10 menu opens or closes, the walk waits this long (1.4.1).
+const HOVER_F10_SETTLE_MS: u64 = 1000;
+/// When the F10 menu was last seen open or opening ([`f10_quiet`]); 0 never.
+static HOVER_F10_SEEN_MS: AtomicU64 = AtomicU64::new(0);
+/// The span of the title's image the hover trusts vtables and code in.
+const HOVER_IMAGE_SPAN: u64 = 0x0c00_0000;
 static HOVER_FREE_SINCE: AtomicU64 = AtomicU64::new(0);
 static HOVER_WALKS: AtomicU64 = AtomicU64::new(0);
 
@@ -4509,9 +4528,86 @@ fn hptr(at: u64) -> bool {
 }
 /// An object the game's helpers may be called on: readable, vtable in the game image.
 fn hobj(base: u64, at: u64) -> bool {
-    hptr(at) && {
-        let vt = h64(at);
-        vt >= base && vt < base + 0x0c00_0000
+    obj_ok(base, at, 0, h64)
+}
+/// [`hobj`], and the vtable's entry at `slot` (the virtual a game helper calls on it) is code
+/// in the image too.
+fn hobj_calls(base: u64, at: u64, slot: u64) -> bool {
+    obj_ok(base, at, slot, h64)
+}
+/// Whether `at` looks like an object of the title (1.4.1): 8-aligned, its vtable 8-aligned in
+/// the image, the vtable's first entry and its entry at `slot` in the image. `read` is a safe
+/// read (0 where the memory is not there).
+fn obj_ok(base: u64, at: u64, slot: u64, read: impl Fn(u64) -> u64) -> bool {
+    if !hptr(at) || at % 8 != 0 {
+        return false;
+    }
+    let in_image = |v: u64| v >= base && v < base + HOVER_IMAGE_SPAN;
+    let vt = read(at);
+    in_image(vt) && vt % 8 == 0 && in_image(read(vt)) && (slot == 0 || in_image(read(vt + slot)))
+}
+/// Whether the walk waits for our F10 menu (1.4.1): it is open (or its key is down), or it
+/// opened or closed less than [`HOVER_F10_SETTLE_MS`] ago. `seen` keeps when it was last open.
+fn f10_quiet(open: bool, now: u64, seen: &AtomicU64) -> bool {
+    if open {
+        seen.store(now.max(1), Ordering::Relaxed);
+        return true;
+    }
+    let s = seen.load(Ordering::Relaxed);
+    s != 0 && now.saturating_sub(s) < HOVER_F10_SETTLE_MS
+}
+
+#[cfg(test)]
+mod hover_guard_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    const BASE: u64 = 0x1_4000_0000;
+
+    fn reader(mem: &HashMap<u64, u64>) -> impl Fn(u64) -> u64 + '_ {
+        |at| mem.get(&at).copied().unwrap_or(0)
+    }
+
+    /// An object is trusted only with an aligned vtable in the image whose first entry, and the
+    /// entry a game helper calls, are in the image (1.4.1: the menu hover crash).
+    #[test]
+    fn an_object_needs_its_vtable_and_its_called_entry_in_the_image() {
+        let (obj, vt) = (0x2_0000_1000, BASE + 0x61a_0f90);
+        let mut mem = HashMap::from([(obj, vt), (vt, BASE + 0x108_abf0), (vt + 0x18, BASE + 0x232_f250)]);
+        assert!(obj_ok(BASE, obj, 0, reader(&mem)));
+        assert!(obj_ok(BASE, obj, 0x18, reader(&mem)));
+        // Not a pointer, or not 8-aligned.
+        assert!(!obj_ok(BASE, 0, 0, reader(&mem)));
+        assert!(!obj_ok(BASE, 0x8000, 0, reader(&mem)));
+        assert!(!obj_ok(BASE, obj + 4, 0, reader(&mem)));
+        // The called entry outside the image (a freed object's vtable reused as data).
+        mem.insert(vt + 0x18, 0x7ff0_dead_0000);
+        assert!(obj_ok(BASE, obj, 0, reader(&mem)));
+        assert!(!obj_ok(BASE, obj, 0x18, reader(&mem)));
+        // The first entry not code of the image.
+        mem.insert(vt, 0x1234);
+        assert!(!obj_ok(BASE, obj, 0, reader(&mem)));
+        // The vtable outside the image, past its end, or not aligned.
+        for bad in [0x2_0000_2000, BASE + HOVER_IMAGE_SPAN, BASE - 8, vt + 4] {
+            mem.insert(obj, bad);
+            mem.insert(bad, BASE + 0x1000);
+            assert!(!obj_ok(BASE, obj, 0, reader(&mem)), "{bad:#x}");
+        }
+        // Memory that is not there reads 0.
+        assert!(!obj_ok(BASE, 0x3_0000_0000, 0, reader(&mem)));
+    }
+
+    /// No walk while F10 is open or opening, nor for a second after it opens or closes.
+    #[test]
+    fn the_walk_waits_for_the_f10_menu() {
+        let seen = AtomicU64::new(0);
+        assert!(!f10_quiet(false, 5_000, &seen), "never opened");
+        assert!(f10_quiet(true, 10_000, &seen));
+        assert!(f10_quiet(true, 12_000, &seen));
+        assert!(f10_quiet(false, 12_000 + HOVER_F10_SETTLE_MS - 1, &seen), "just closed");
+        assert!(!f10_quiet(false, 12_000 + HOVER_F10_SETTLE_MS, &seen));
+        assert!(f10_quiet(true, 0, &seen), "open at the clock's start still counts");
+        assert!(f10_quiet(false, 1, &seen));
     }
 }
 
@@ -4558,7 +4654,7 @@ struct HoverTarget {
 /// chain (+0x70) calling each parent's vtable +0x18 (0x108ac70 -> 0x108acd0) until one
 /// answers; a parent with a garbage vtable crashed the 21f tree dump (0x108acf4).
 fn h_bounds_safe(base: u64, w: u64) -> bool {
-    if !hobj(base, w) {
+    if !hobj_calls(base, w, 0x18) {
         return false;
     }
     let mut p = h64(w + 0x70);
@@ -4566,7 +4662,7 @@ fn h_bounds_safe(base: u64, w: u64) -> bool {
         if p == 0 {
             return true;
         }
-        if !hobj(base, p) {
+        if !hobj_calls(base, p, 0x18) {
             return false;
         }
         let next = h64(p + 0x70);
@@ -4684,7 +4780,7 @@ fn h_focusable_safe(base: u64, node: u64) -> bool {
     }
     (0..count).all(|i| {
         let e = h64(entries + i * 8);
-        e == 0 || hobj(base, e)
+        e == 0 || hobj_calls(base, e, 0x18)
     })
 }
 
@@ -4968,31 +5064,62 @@ struct HoverUi {
     calls_since_ms: u64,
 }
 static HOVER_UIS: std::sync::Mutex<Vec<HoverUi>> = std::sync::Mutex::new(Vec::new());
-const HOVER_STEADY_MS: u64 = 120;
+const HOVER_STEADY_MS: u64 = 250;
 static HOVER_RATE_LOGS: AtomicU32 = AtomicU32::new(0);
 /// 22ak: true when the cursor is currently over a selectable menu widget; gates LMB clicks in menus
 /// so clicking empty space never accidentally activates a focused item.
 static HOVER_ON_ITEM: AtomicBool = AtomicBool::new(false);
 static HOVER_MENU_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// The screens' signature: every stack entry's count, array, first wrapper and its object,
+/// and (1.4.1) each screen's shape ([`screen_shape`]).
+fn hover_sig(entries: &[(u64, u64)]) -> (u64, u64, u64, u64) {
+    entries.iter().fold((0u64, 0u64, 0u64, 0u64), |a, &(c, sc)| {
+        let first = if c > 0 && hptr(sc) { h64(sc) } else { 0 };
+        let obj = if hptr(first) { h64(first) } else { 0 };
+        let shape = if hptr(sc) { (0..c.min(64)).fold(0u64, |s, i| s.wrapping_mul(31) ^ screen_shape(h64(sc + i * 8))) } else { 0 };
+        (a.0.wrapping_mul(31) ^ c, a.1.wrapping_mul(31) ^ sc, a.2.wrapping_mul(31) ^ first, a.3.wrapping_mul(31) ^ obj ^ shape.rotate_left(17))
+    })
+}
+
+/// One screen's shape (1.4.1): its wrapper, kind and object, the object's children array and
+/// count, its root widget and the root widget's children array and count. A screen being built
+/// or torn down changes it.
+fn screen_shape(wrapper: u64) -> u64 {
+    if !hptr(wrapper) {
+        return 0;
+    }
+    let kind = h8(wrapper + 8);
+    let obj = h64(wrapper);
+    if !hptr(obj) {
+        return wrapper ^ u64::from(kind);
+    }
+    let (kids_at, count_at) = if kind == 1 { (0x58, 0x60) } else { (0x60, 0x68) };
+    let holder = h64(obj + 0x30);
+    let w = if hptr(holder) { h64(holder + 0x10) } else { 0 };
+    let (wc, wa) = if hptr(w) { (u64::from(h32(w + 0x16c)), h64(w + 0x170)) } else { (0, 0) };
+    [wrapper, u64::from(kind), obj, h64(obj + kids_at), u64::from(h16(obj + count_at)), holder, w, wc, wa]
+        .iter()
+        .fold(0u64, |s, v| s.rotate_left(9).wrapping_mul(0x100_0000_01b3) ^ v)
+}
+
 fn hover_walk(base: u64, ui: u64, entries: &[(u64, u64)]) {
     let count: u64 = entries.iter().map(|e| e.0).sum();
     let free = our_window_in_front() && !crate::native::mouse_captured();
-    if !free {
+    let now = sf_now_ms();
+    // 1.4.1: never while our F10 menu is open, opening (its key down) or just closed.
+    // SAFETY: a plain query.
+    let f10 = crate::modules::gameinput::f10_open() || unsafe { GetAsyncKeyState(0x79) } < 0;
+    if !free || f10_quiet(f10, now, &HOVER_F10_SEEN_MS) {
         HOVER_FREE_SINCE.store(0, Ordering::Relaxed);
         HOVER_ON_ITEM.store(false, Ordering::Relaxed);
         HOVER_MENU_ACTIVE.store(false, Ordering::Relaxed);
         return;
     }
-    let now = sf_now_ms();
     let _ = HOVER_FREE_SINCE.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
     // The screens must hold still (every stack entry: count, array, first wrapper, its
-    // object) for 500 ms.
-    let sig = entries.iter().fold((0u64, 0u64, 0u64, 0u64), |a, &(c, sc)| {
-        let first = if c > 0 && hptr(sc) { h64(sc) } else { 0 };
-        let obj = if hptr(first) { h64(first) } else { 0 };
-        (a.0.wrapping_mul(31) ^ c, a.1.wrapping_mul(31) ^ sc, a.2.wrapping_mul(31) ^ first, a.3.wrapping_mul(31) ^ obj)
-    });
+    // object, each screen's shape) for HOVER_STEADY_MS.
+    let sig = hover_sig(entries);
     let cursor = cursor_in_client();
     let key = cursor.map_or(u64::MAX, |(x, y)| (u64::from(x.to_bits()) << 32) | u64::from(y.to_bits()));
     let (steady, moved) = {
@@ -5033,10 +5160,10 @@ fn hover_walk(base: u64, ui: u64, entries: &[(u64, u64)]) {
         return;
     }
     HOVER_MENU_ACTIVE.store(true, Ordering::Relaxed);
-    // The full tree dump: once per steady menu (per UI system and screens), and on F7.
+    // The full tree dump: once per steady menu (per UI system and screens), and on F5.
     {
         let sig_hash = sig.0 ^ sig.1.rotate_left(13) ^ sig.2.rotate_left(29) ^ sig.3.rotate_left(41);
-        let f7 = {
+        let f5 = {
             let generation = HOVER_DUMP_GEN.load(Ordering::Relaxed);
             let mut done = HOVER_DUMP_DONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match done.iter_mut().find(|d| d.0 == ui) {
@@ -5049,7 +5176,7 @@ fn hover_walk(base: u64, ui: u64, entries: &[(u64, u64)]) {
                     if done.len() >= 64 {
                         done.remove(0);
                     }
-                    // First sight: no F7 owed for presses before this UI system existed.
+                    // First sight: no F5 owed for presses before this UI system existed.
                     done.push((ui, generation));
                     false
                 }
@@ -5067,9 +5194,10 @@ fn hover_walk(base: u64, ui: u64, entries: &[(u64, u64)]) {
                 true
             }
         };
-        if f7 || first_time {
+        // 1.4.1: the dump at each new steady menu is research (LARP_NATIVE_DIAG=1) only.
+        if f5 || (first_time && diag_keys()) {
             let (nx, ny) = cursor.unwrap_or((0.5, 0.5));
-            hover_dump(base, ui, entries, nx, ny, if f7 { "F7" } else { "menu steady" });
+            hover_dump(base, ui, entries, nx, ny, if f5 { "F5" } else { "menu steady" });
         }
     }
     if !moved {
@@ -5114,6 +5242,14 @@ fn hover_walk(base: u64, ui: u64, entries: &[(u64, u64)]) {
         }
     }
     }
+    // 1.4.1: the screens changed while the walk ran: none of the game's setters on what it found.
+    if hover_sig(entries) != sig {
+        HOVER_ON_ITEM.store(false, Ordering::Relaxed);
+        if log_this {
+            tracing::info!(nx, ny, walk, "native input: menu hover: the screens changed during the walk; nothing focused");
+        }
+        return;
+    }
     let Some(HoverPick { act, clipped, .. }) = best else {
         HOVER_ON_ITEM.store(false, Ordering::Relaxed);
         if log_this {
@@ -5122,6 +5258,15 @@ fn hover_walk(base: u64, ui: u64, entries: &[(u64, u64)]) {
         timeline_line(format_args!("hover {nx:.3},{ny:.3}: nothing focusable"));
         return;
     };
+    // 1.4.1: what the setters are called on is still an object of the title.
+    let alive = match act {
+        HoverAct::Widget { root, widget, .. } => hobj(base, root) && hobj(base, widget),
+        HoverAct::Item { root, list, list_widget, .. } => hobj(base, root) && hobj(base, list) && hobj(base, list_widget),
+    };
+    if !alive {
+        HOVER_ON_ITEM.store(false, Ordering::Relaxed);
+        return;
+    }
     HOVER_ON_ITEM.store(true, Ordering::Relaxed);
     // 22al: if hovering a partially-clipped edge card (like ANIMALS [3] in Progress), lock hover
     // at (nx, ny) so the carousel smoothly brings it into view and STOPS instead of chaining to the end.
@@ -5336,12 +5481,12 @@ fn install_frame_probe(base: usize) {
 // ---------------------------------------------------------------------------
 // Hover tree dump (build 21f): the whole focus tree of every screen of every
 // stack entry of a UI system, to hover-tree-N.txt in the logs folder - written
-// from the per-frame job (0xcab350 entry), once per steady menu and on F7.
+// from the per-frame job (0xcab350 entry), once per steady menu and on F5.
 // Read-only apart from the game's own bounds / list-id / is_focusable calls
 // (is_focusable only when h_focusable_safe).
 // ---------------------------------------------------------------------------
 
-/// F7 generation: every UI system dumps once per F7 (21k; before, the first UI system
+/// F5 generation: every UI system dumps once per F5 (21k; before, the first UI system
 /// to walk took the request - always the hidden pause menu while Settings was up).
 static HOVER_DUMP_GEN: AtomicU32 = AtomicU32::new(0);
 static HOVER_DUMP_DONE: std::sync::Mutex<Vec<(u64, u32)>> = std::sync::Mutex::new(Vec::new());
@@ -5349,7 +5494,7 @@ static HOVER_DUMPED: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(V
 static HOVER_DUMPS: AtomicU32 = AtomicU32::new(0);
 const HOVER_DUMP_LINES: usize = 6000;
 
-/// F7 in a menu asks for a hover tree dump (taken by the next walk).
+/// F5 in a menu asks for a hover tree dump (taken by the next walk).
 pub fn hover_dump_ask() {
     if menu_hover_enabled() {
         HOVER_DUMP_GEN.fetch_add(1, Ordering::Relaxed);
@@ -5453,7 +5598,7 @@ fn hd_node(base: u64, node: u64, mgr: bool, px: f32, py: f32, depth: usize, out:
     }
 }
 
-/// Dumps visible header/tab-bar widgets (y + h <= 360) under `top root` up to depth 8 so F7
+/// Dumps visible header/tab-bar widgets (y + h <= 360) under `top root` up to depth 8 so F5
 /// captures Settings/Pause horizontal Tab/Q bars that live outside the active list controller.
 fn hd_top_bar(base: u64, w: u64, px: f32, py: f32, depth: usize, out: &mut Vec<String>) {
     if depth > 8 || out.len() >= HOVER_DUMP_LINES || !hobj(base, w) {
@@ -5856,7 +6001,7 @@ fn native_camera_xref(dx: i32, dy: i32, fed: [f32; 2]) {
 }
 
 // ---------------------------------------------------------------------------
-// Camera dump (build 22c; F7 in play): the live look block the look function
+// Camera dump (build 22c; F5 in play): the live look block the look function
 // (0xe4e3d0) last filled, and its signal-graph nodes - to find the look
 // threshold and smoothing parameters. Read only (safe copies), no game calls.
 // ---------------------------------------------------------------------------
@@ -6493,7 +6638,7 @@ mod weapon_slots {
         }
     }
 
-    /// F7: read-only dump of comp 0x26 (player inventory) and comp 0x19 (CPedEquippedWeapons)
+    /// F5: read-only dump of comp 0x26 (player inventory) and comp 0x19 (CPedEquippedWeapons)
     /// plus every equippable item discovered by our SwissTable walker to logs\inventory-dump.txt.
     pub fn dump_inventory() {
         let base = BASE.load(Ordering::Relaxed) as u64;

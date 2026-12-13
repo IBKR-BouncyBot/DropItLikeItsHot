@@ -1138,7 +1138,8 @@ impl Hub {
         }
         // The pad's View button held for first person (`pad_first_person_hold`), before the keys' stand-in presses.
         let (pad, view_hold) = viewhold::poll(merged(&pads));
-        let (pad, keys) = held_at_menu(menu_input(pad, perf_key(keys), view_hold));
+        let (mut pad, keys) = held_at_menu(menu_input(pad, perf_key(keys), view_hold));
+        crate::benchfly::pad_hold(&mut pad.buttons, &mut pad.left_y, A); // LARP_DRIVE_BENCH's presses (off: one load)
         // `LARP_KEY_QUARANTINE`: keys held as a menu closes wait to be let go (`keyhold`).
         let keys = keyhold::filter(keys);
         let read = pads.iter().flatten().fold(0.0, |m: f32, p| m.max(stick_peak(p)));
@@ -1201,10 +1202,12 @@ impl State {
         };
         // Native keyboard and mouse (`crate::native`): the game reads the keys and the mouse as
         // themselves, through its own keyboard device and controls; the stand-in pad presses
-        // nothing (the sample above still holds and lets go of the mouse, menus and the map).
+        // nothing (the sample above still holds and lets go of the mouse, menus and the map) but, on
+        // the title's menus, the shoulders while their keys are held (`mnk::menu_shoulders`: the
+        // wardrobe's tabs read the pad itself).
         let native = crate::native::enabled() && mnk::enabled();
         let keys_typed = typed.pressed() || (native && !keys.is_empty());
-        let typed = if native { PadState::default() } else { typed };
+        let typed = if native { PadState { buttons: mnk::menu_shoulders(), ..PadState::default() } } else { typed };
         // A tap shorter than a title frame stays pressed until the title reads it (`taps`).
         let typed = self.taps.poll(typed, mnk::enabled(), now);
         // The input used last, for the button prompts (larp-frontier's rule): a host pad pressing

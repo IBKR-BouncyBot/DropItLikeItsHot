@@ -117,13 +117,14 @@ namespace Larp
         List<SystemChecks.Check> shownChecks;
         SystemChecks.Facts lastFacts;
         bool checksFull, checking;
+        int reads;   // which ReadChecks is the latest (a part of an older one is not shown)
 
         partial void PageSystem()
         {
             shownChecks = null;
             Label summary = Theme.Label("Checking…", Theme.Strong, Theme.Text);
             Button again = Do("Check again", delegate { ReadChecks(true); },
-                "Reads the checks again: the driver, the game's files, the replacement shaders, GPU scheduling, the graphics larp runs on, RAM, the page file, free space and overlays. Nothing is changed.");
+                "Reads the checks again: the driver, the game's files, the replacement shaders, GPU scheduling, the graphics larp runs on, RAM, the page file, free space, overlays and controller remappers. Nothing is changed.");
             Button all = Do("Apply all recommended", ApplyAll, "Every fix below that changes a Windows setting, in one go, after one question (administrator rights asked once where Windows needs them).");
             ButtonRow top = Buttons(again, all);
             top.Same = false;
@@ -136,17 +137,23 @@ namespace Larp
             CardStack list = new CardStack();
             list.Gap = 14;
             AddTab("System", "What on this PC can make the game slow or crash, and what to do about it.", false,
-                delegate { return checks == null ? "" : SystemChecks.Summary(checks) == "All good" ? "OK" : SystemChecks.Summary(checks).Split(' ')[0] + " to fix"; },
-                delegate { if (checks == null && !checking) ReadChecks(true); },
+                delegate
+                {
+                    if (checks == null) return "";
+                    int n = checks.FindAll(c => c.Level == SystemChecks.Warning || c.Level == SystemChecks.Problem).Count;
+                    return n > 0 ? n + " to fix" : checks.Exists(c => c.Pending) ? "…" : "OK";
+                },
+                delegate { if (checks == null && !checking) ReadChecks(true); else Rejudge(); },
                 head, list);
 
             refreshers.Add(delegate
             {
                 again.Enabled = !checking;
+                all.Enabled = !checking && !busy && checks != null;   // nothing to apply until the results are in
                 if (checks == null) { summary.Text = checking ? "Checking…" : ""; return; }
                 string sum = SystemChecks.Summary(checks);
                 summary.Text = sum;
-                summary.ForeColor = sum == "All good" ? Theme.Good : Theme.Warn;
+                summary.ForeColor = sum == "All good" ? Theme.Good : sum == "checking…" ? Theme.Dim : Theme.Warn;
                 top.Show(all, checks.Exists(c => c.Fix == SystemChecks.FixHags || c.Fix == SystemChecks.FixGpu || c.Fix == SystemChecks.FixPageFile));
                 if (lastFacts != null)
                 {
@@ -186,7 +193,7 @@ namespace Larp
             bool admin = false;
             foreach (SystemChecks.Check c in todo)
             {
-                what.Add(c.Fix == SystemChecks.FixHags ? "Hardware-accelerated GPU scheduling → On" : c.Fix == SystemChecks.FixGpu ? "Windows graphics preference for larp.exe → High performance" : "Page file size → Managed by Windows");
+                what.Add(c.Fix == SystemChecks.FixHags ? "Hardware-accelerated GPU scheduling → On" : c.Fix == SystemChecks.FixGpu ? "Windows graphics preference for larp.exe and larp-avx2.exe → High performance" : "Page file size → Managed by Windows");
                 admin |= c.Fix != SystemChecks.FixGpu;
             }
             if (!Ask.Show(this, new Question
@@ -227,20 +234,21 @@ namespace Larp
             ThreadPool.QueueUserWorkItem(delegate
             {
                 int code = -1;
+                string refused = null;
                 try
                 {
                     ProcessStartInfo i = new ProcessStartInfo(larp, "windows-dev-mode");
                     i.UseShellExecute = true; i.CreateNoWindow = true; i.WindowStyle = ProcessWindowStyle.Hidden;
                     i.WorkingDirectory = Path.GetDirectoryName(larp);
-                    i.Verb = "runas";
-                    using (Process p = Process.Start(i)) { if (p != null) code = p.WaitForExit(60000) ? p.ExitCode : -2; }
+                    code = AdminRun.Start(i, 60000, out refused);   // only the program this version came with
                 }
-                catch (Exception) { }   // Win32Exception 1223: the rights were refused; any other: not started
+                catch (Exception ex) { Store.Warn("larp windows-dev-mode was not started (the rights refused, or it failed)", ex); }   // Win32Exception 1223: the rights were refused; any other: not started
                 try
                 {
                     BeginInvoke((MethodInvoker)delegate
                     {
                         Busy(false);
+                        if (refused != null) Ask.Tell(this, "Windows Developer Mode", refused + "\n\nUnpack this version's package again into its folder (your data\\ and cache\\ stay), then try again.");
                         bool on = WinDevMode.On() == true;
                         Say(WinDevMode.Said(on ? 0 : code), !on);
                         ReadChecks(true);
@@ -257,11 +265,28 @@ namespace Larp
             try
             {
                 ProcessStartInfo i = new ProcessStartInfo(Application.ExecutablePath, "--fix " + fixes);
-                i.UseShellExecute = true; i.Verb = "runas"; i.WindowStyle = ProcessWindowStyle.Hidden;
-                using (Process p = Process.Start(i)) { if (p != null && p.WaitForExit(30000)) code = p.ExitCode; }
+                i.WindowStyle = ProcessWindowStyle.Hidden;
+                // Only the launcher's file as it started (AdminRun).
+                string refused;
+                code = AdminRun.Start(i, 30000, out refused);
+                if (code == -2) code = -1;
+                if (refused != null) Ask.Tell(this, "System", refused + "\n\nStart dilih-stable again, then try again.");
             }
-            catch (Exception) { }   // the rights were refused
+            catch (Exception ex) { Store.Warn("the launcher's --fix was not started (the rights refused, or it failed)", ex); }   // the rights were refused
             return code;
+        }
+
+        // The checks judged again from what was read, with the settings as they are now (Texture detail changed on
+        // Settings since): no read of this PC.
+        void Rejudge()
+        {
+            if (checking || lastFacts == null || checks == null) return;
+            string now = store.Get("textures", "full");
+            if (now == lastFacts.Textures) return;
+            lastFacts.Textures = now;
+            checks = SystemChecks.Judge(lastFacts);
+            shownChecks = null;
+            Fill();
         }
 
         // The checks read off the window's thread, then shown.
@@ -271,22 +296,31 @@ namespace Larp
             checking = true;
             Fill();
             string larp = Settings.LarpExe(), cache = larp == null ? null : Settings.Environment_(store, opts, larp)["LARP_CACHE_DIR"];
+            int read = ++reads;
+            // Each part shown as it comes in (SystemChecks.Read: the parts read at once, each at most 8 seconds).
+            Action<SystemChecks.Facts> arrived = delegate(SystemChecks.Facts part)
+            {
+                Ui.Post(delegate
+                {
+                    if (read != reads || !checking) return;
+                    checks = SystemChecks.Judge(part); checksFull = full; lastFacts = part;
+                    Fill();
+                });
+            };
             ThreadPool.QueueUserWorkItem(delegate
             {
                 List<SystemChecks.Check> got = null;
                 SystemChecks.Facts facts = null;
-                try { facts = SystemChecks.Read(store, larp, cache, full); got = SystemChecks.Judge(facts); }
-                catch (Exception) { }
-                try
+                try { facts = SystemChecks.Read(store, larp, cache, full, arrived); got = SystemChecks.Judge(facts); }
+                catch (Exception ex) { Store.Warn("the System checks could not be read", ex); }
+                // Kept until the window has a handle: the start's read can be back before it (it was dropped, 1.4 test).
+                Ui.Post(delegate
                 {
-                    BeginInvoke((MethodInvoker)delegate
-                    {
-                        checking = false;
-                        if (got != null) { checks = got; checksFull = full; lastFacts = facts; }
-                        Fill();
-                    });
-                }
-                catch (InvalidOperationException) { }
+                    if (read != reads) return;   // a newer read is out
+                    checking = false;
+                    if (got != null) { checks = got; checksFull = full; lastFacts = facts; }
+                    Fill();
+                });
             });
         }
 
@@ -307,13 +341,22 @@ namespace Larp
                     TurnOnWinDevMode(larp);
                     return;
                 case SystemChecks.FixClean: ShowTab("Settings"); ShowSettings("Folders"); return;
+                case SystemChecks.FixTextures:
+                {
+                    // Only shows the row and its help: the player picks the value.
+                    ShowTab("Settings"); ShowSettings("Graphics");
+                    Opt t = Array.Find(opts, x => x.Key == "textures");
+                    if (t != null) help.Row(t, store);
+                    Relayout();
+                    return;
+                }
                 case SystemChecks.FixGpu:
                     if (larp == null) return;
-                    if (!Ask.Show(this, new Question { Title = "Graphics for larp", Does = "Windows runs larp.exe on your graphics card, not the graphics built into the processor.",
-                        Why = "On a PC with two graphics, Windows may pick the slower one for the game.", Changes = "Windows graphics preference for larp.exe → High performance",
+                    if (!Ask.Show(this, new Question { Title = "Graphics for larp", Does = "Windows runs larp.exe and larp-avx2.exe (Play starts either) on your graphics card, not the graphics built into the processor.",
+                        Why = "On a PC with two graphics, Windows may pick the slower one for the game.", Changes = "Windows graphics preference for larp.exe and larp-avx2.exe → High performance",
                         Undo = "Settings > System > Display > Graphics", Go = "Set high performance", Stay = "Cancel",
-                        Details = @"HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences" + "\n" + larp + " = GpuPreference=2;" })) return;
-                    try { SystemChecks.UseCard(larp); Say("larp.exe runs on the graphics card from its next start."); }
+                        Details = @"HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences" + "\n" + string.Join(" = GpuPreference=2;\n", CpuLevel.Programs(larp).ToArray()) + " = GpuPreference=2;" })) return;
+                    try { SystemChecks.UseCard(larp); Say("larp.exe and larp-avx2.exe run on the graphics card from their next start."); }
                     catch (Exception e) { Say("Windows' graphics setting could not be written: " + e.Message, true); }
                     ReadChecks(true);
                     return;

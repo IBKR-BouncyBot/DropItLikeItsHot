@@ -1156,6 +1156,9 @@ static LIVE: Mutex<Option<(u64, Arc<Live>)>> = Mutex::new(None);
 /// since, else made here (the map is locked for the reading of its entries only).
 fn live() -> Arc<Live> {
     let mut kept = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    if lean() {
+        return live_lean(&mut kept);
+    }
     #[allow(clippy::type_complexity)]
     let (at, live): (u64, Vec<(u64, u64, ID3D12Resource, Option<Arc<Range>>, Option<Arc<Lease>>, Option<Arc<Span>>)>) = {
         let m = map_read();
@@ -1191,6 +1194,156 @@ fn live() -> Arc<Live> {
     TABLES.fetch_add(1, Ordering::Relaxed);
     *kept = Some((at, live.clone()));
     live
+}
+
+/// `LARP_RT_LEAN` (on by default since 1.4.1, `=0` turns it off; after LarpCeption 7dbdce8's
+/// `LARP_OPT_RT_LIVE_LEAN` and a521335's `LARP_RT_TRANSIENT_POOL`): [`live`] makes its table in one pass under the map's lock, each
+/// buffer the bottom levels lie in taken once (not every entry's, then sorted and deduplicated)
+/// and each range, lease and span once (not twice); and the call's decoded inputs, instance
+/// arrays and build scratch come from a pool of buffers lists gave back ([`transient`]) instead
+/// of a new buffer each. Read once.
+fn lean() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = lean_from(std::env::var_os("LARP_RT_LEAN").as_deref());
+        if on {
+            tracing::info!(
+                "LARP_RT_LEAN (on by default, =0 turns it off): the bottom levels' table holds each buffer once, made in one pass; the builds' \
+                 decoded inputs, instance arrays and scratch reuse pooled buffers"
+            );
+        }
+        on
+    })
+}
+
+/// [`lean`] from the switch's value (`None`: unset, on).
+fn lean_from(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::value_on_by_default("LARP_RT_LEAN", value)
+}
+
+#[test]
+fn lean_is_on_unless_turned_off() {
+    let on = |v: Option<&str>| lean_from(v.map(std::ffi::OsStr::new));
+    assert!(on(None) && on(Some("1")) && on(Some(" on ")));
+    assert!(!on(Some("0")) && !on(Some(" 0 ")) && !on(Some("off")));
+}
+
+/// [`live`] with [`lean`]: the same table, offsets, ranges and holds (the buffers sorted by
+/// address, each once), with no clone of an entry it does not keep.
+fn live_lean(kept: &mut Option<(u64, Arc<Live>)>) -> Arc<Live> {
+    use windows::core::Interface;
+    let m = map_read();
+    let at = BOTTOMS.load(Ordering::Relaxed);
+    if let Some((made_at, live)) = kept.as_ref()
+        && *made_at == at
+    {
+        return live.clone();
+    }
+    let n = kept.as_ref().map_or(0, |k| k.1.offsets.len() + 64);
+    let (mut table, mut offsets, mut ranges) = (Vec::with_capacity(2 * n), Vec::with_capacity(n), Vec::with_capacity(n));
+    let (mut leases, mut spans, mut buffers) = (Vec::new(), Vec::new(), Vec::<ID3D12Resource>::new());
+    let mut seen = std::collections::HashSet::new();
+    let mut last = 0usize;
+    for (&a, s) in m.iter().flat_map(|m| m.iter()).filter(|(_, s)| !s.top) {
+        table.extend([a, s.gpu]);
+        offsets.push(s.range.as_ref().map_or(NONE, |r| r.at as u32));
+        ranges.extend(s.range.clone());
+        leases.extend(s.lease.clone());
+        spans.extend(s.span.clone());
+        let raw = s.resource.as_raw() as usize;
+        if raw != last && seen.insert(raw) {
+            buffers.push(s.resource.clone());
+        }
+        last = raw;
+    }
+    drop(m);
+    buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
+    let live = Arc::new(Live { table, offsets, ranges: Arc::new(ranges), holds: Arc::new(Holds { buffers, leases, spans }) });
+    TABLES.fetch_add(1, Ordering::Relaxed);
+    *kept = Some((at, live.clone()));
+    live
+}
+
+/// A buffer of [`transient`]'s pool, given back when the list holding it is reset.
+struct Pooled {
+    resource: Option<ID3D12Resource>,
+    bytes: u64,
+}
+// SAFETY: D3D12 objects are free-threaded; it goes back to the pool only once the list that
+// used it is reset (it has run, or never will).
+unsafe impl Send for Pooled {}
+
+/// [`transient`]'s spare buffers (all made in unordered access; a buffer's state decays to
+/// common once its list has run) and their bytes.
+static SPARES: Mutex<(Vec<(ID3D12Resource, u64)>, u64)> = Mutex::new((Vec::new(), 0));
+/// The most spares, and their most bytes, kept.
+const SPARES_MOST: usize = 32;
+const SPARES_MOST_BYTES: u64 = 64 << 20;
+/// The largest buffer pooled; a larger one is made and released as without [`lean`].
+const POOLED_MOST: u64 = 32 << 20;
+
+impl Drop for Pooled {
+    fn drop(&mut self) {
+        let Some(resource) = self.resource.take() else { return };
+        let mut spares = SPARES.lock().unwrap_or_else(|e| e.into_inner());
+        if spares.0.len() < SPARES_MOST && spares.1 + self.bytes <= SPARES_MOST_BYTES {
+            spares.1 += self.bytes;
+            spares.0.push((resource, self.bytes));
+        } else {
+            drop(spares);
+            drop(resource);
+        }
+    }
+}
+
+/// The smallest spare of [`SPARES`] of at least `need` bytes and at most four times that
+/// (at least 256 KiB), its index.
+fn spare_for<T>(spares: &[(T, u64)], need: u64) -> Option<usize> {
+    let most = need.saturating_mul(4).max(256 << 10);
+    spares.iter().enumerate().filter(|(_, s)| (need..=most).contains(&s.1)).min_by_key(|(_, s)| s.1).map(|(i, _)| i)
+}
+
+#[test]
+fn a_pooled_buffer_is_the_smallest_spare_that_fits_and_not_too_large() {
+    let spares = [((), 1 << 20), ((), 64 << 10), ((), 256 << 10), ((), 8 << 20)];
+    assert_eq!(spare_for(&spares, 60 << 10), Some(1));
+    assert_eq!(spare_for(&spares, 65 << 10), Some(2));
+    // (1 MiB fits 300 KiB within four times it; 8 MiB is too large for 1 MiB)
+    assert_eq!(spare_for(&spares, 300 << 10), Some(0));
+    assert_eq!(spare_for(&spares, 2 << 20), Some(3));
+    assert_eq!(spare_for(&spares, 9 << 20), None);
+    assert_eq!(spare_for(&spares[..1], 16 << 10), None);
+}
+
+/// A buffer shaders may write of at least `size` bytes, for a call's decoded inputs, instance
+/// arrays or build scratch recorded on `l` alone: without [`lean`] a new one in unordered access
+/// (`buffer`); with it one of the pool or a new one, which `l` holds and gives back to the pool
+/// when it is reset. A buffer taken again starts in the common state (it decays there when its
+/// list has run) and is promoted to unordered access by its first write, as buffers are.
+#[track_caller]
+fn transient(l: &HostList, size: u64, what: &'static str) -> Option<ID3D12Resource> {
+    if !lean() {
+        return buffer(size, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, what);
+    }
+    let need = size.max(256).next_multiple_of(256);
+    let reused = {
+        let mut spares = SPARES.lock().unwrap_or_else(|e| e.into_inner());
+        spare_for(&spares.0, need).map(|i| {
+            let s = spares.0.swap_remove(i);
+            spares.1 -= s.1;
+            s
+        })
+    };
+    let (resource, bytes) = match reused {
+        Some(s) => s,
+        None if need > POOLED_MOST => return buffer(need, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, what),
+        None => {
+            let bytes = need.next_power_of_two().max(64 << 10);
+            (buffer(bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, what)?, bytes)
+        }
+    };
+    l.hold(Box::new(Pooled { resource: Some(resource.clone()), bytes }));
+    Some(resource)
 }
 
 /// What a top level holds of the bottom levels alive when it was built ([`Live`]): the buffers
@@ -2442,6 +2595,8 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         return;
     };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
+        // (`LARP_RT_PARALLEL_BUILDS`: a structure copy reads what held builds write)
+        crate::barriers::rt_settle(l);
         l.uses_structures();
         let mut m = map();
         let m = m.get_or_insert_with(BTreeMap::new);
@@ -3227,6 +3382,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let l4 = &l.list7;
     // (`LARP_RT_REHYDRATE_SLIM`: once a frame, the compactions of rehydrates built earlier)
     if slim::slim().compact {
+        // (`LARP_RT_PARALLEL_BUILDS`: the copies read what held builds write)
+        crate::barriers::rt_settle(l);
         slim::compact_waiting(l);
     }
     place_transforms(l, &mut jobs);
@@ -3246,7 +3403,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut passes = false;
     let mut written: Vec<ID3D12Resource> = Vec::new();
     if decoded > 0
-        && let Some(out) = buffer(decoded, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing decoded inputs")
+        && let Some(out) = transient(l, decoded, "ray tracing decoded inputs")
     {
         // SAFETY: a live buffer.
         let base = unsafe { out.GetGPUVirtualAddress() };
@@ -3320,7 +3477,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // No room for its instance array: the top level gets no host structure.
             continue;
         };
-        let Some(out) = buffer(u64::from(job.count) * 64, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing instances")
+        let Some(out) = transient(l, u64::from(job.count) * 64, "ray tracing instances")
         else {
             continue;
         };
@@ -3423,6 +3580,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // Each build's scratch: the title's (a host address) or a range of the layer's buffer (an
     // offset in it, for a rehydrate).
     let mut scratch_at: Vec<Result<u64, u64>> = Vec::new();
+    // Each build's scratch bytes and structure bytes (`LARP_RT_PARALLEL_BUILDS`' ranges).
+    let mut extents: Vec<(u64, u64)> = Vec::new();
     let mut scratch_len = 0u64;
     // The bottom levels' copies to write (job, range).
     let mut writes: Vec<(usize, Arc<Range>)> = Vec::new();
@@ -3695,6 +3854,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 at,
                 kind,
             ));
+            extents.push((need.max(1).next_multiple_of(256), size.max(1)));
             if async_mode().is_some() && !job.top && !updating {
                 same_inputs(job);
             }
@@ -3753,7 +3913,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let scratch = if scratch_len == 0 {
         None
     } else {
-        let Some(scratch) = buffer(scratch_len, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing scratch") else {
+        let Some(scratch) = transient(l, scratch_len, "ray tracing scratch") else {
             // The structures stay mapped but unbuilt this time: they are taken out.
             let mut m = map();
             for (_, k, ..) in &descs {
@@ -3771,7 +3931,15 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // top levels alone whose inputs the global barrier after the instance passes made ready.)
     let mut before = Vec::with_capacity(2);
     let bottoms = descs.iter().any(|(_, k, ..)| !jobs[*k].top);
-    if before_builds_barrier(fewer_barriers(), narrow_barriers(), !written.is_empty(), !writes.is_empty(), bottoms) {
+    // `LARP_RT_PARALLEL_BUILDS=1` (Loom C50A/C65A/C66/C67A): a call of one level whose sizes no
+    // copy reads on the card holds its barrier after the builds, and leaves out its barrier
+    // before them when it follows such a call of its level with disjoint ranges.
+    let parallel = parallel_builds(&jobs, &descs, post.is_some(), !tops.is_empty() && !bottoms, bottoms);
+    let ranges = parallel.map(|_| build_ranges(&descs, &scratch_at, &extents, base)).unwrap_or_default();
+    let overlap = parallel.is_some_and(|top| crate::barriers::rt_prepare(l, &ranges, top) == crate::barriers::RtPrep::Overlap);
+    if overlap {
+        // (the builds of the call before run beside these: no barrier between)
+    } else if before_builds_barrier(fewer_barriers(), narrow_barriers(), !written.is_empty(), !writes.is_empty(), bottoms) {
         if enhanced_barriers() {
             // (`LARP_RT_ENHANCED_BARRIERS=1`: compute and earlier builds before, the builds and
             // compute after; graphics work is not waited for)
@@ -3796,7 +3964,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             before.push(uav_barrier());
         }
     }
-    if let Some(p) = &post {
+    if let Some(p) = &post
+        && parallel.is_none()
+    {
+        // (`LARP_RT_PARALLEL_BUILDS`: none; the new buffer is promoted from the common state at
+        // the builds' write, and no copy reads it on the card)
         before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     }
     if !before.is_empty() {
@@ -3836,16 +4008,18 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
         // (`LARP_RT_NARROW_BARRIERS=1`: on what the builds, the position copies and the
         // post-build information wrote alone; `LARP_RT_ENHANCED_BARRIERS=1`: one global barrier
-        // from the builds to compute, builds and copies)
-        if enhanced_barriers() {
+        // from the builds to compute, builds and copies, [`post_build_syncs`];
+        // `LARP_RT_PARALLEL_BUILDS=1`: that one held on the list until anything else is
+        // recorded, with the same syncs)
+        if let Some(top) = parallel {
+            let compute_list = post_build_sync() && l.list.GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+            let syncs = post_build_syncs(post_build_sync(), compute_list).map(|s| s.0 as u32);
+            crate::barriers::rt_defer(l, &ranges, top, syncs);
+        } else if enhanced_barriers() {
+            let compute_list = post_build_sync() && l.list.GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE;
             rt_global_barrier(
                 l,
-                [
-                    D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_BARRIER_SYNC_COMPUTE_SHADING
-                        | D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE
-                        | D3D12_BARRIER_SYNC_COPY,
-                ],
+                post_build_syncs(post_build_sync(), compute_list),
                 [
                     D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
                     D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
@@ -3876,7 +4050,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         shown_built(l, *dest, resource, *gpu, span, holds);
     }
     let descs: Vec<_> = descs.into_iter().map(|(d, k, at, _)| (d, k, at)).collect();
-    give_sizes(l, post.as_ref(), &jobs, &descs);
+    give_sizes(l, post.as_ref(), &jobs, &descs, parallel.is_some());
     if let Some(scratch) = &scratch {
         l.keep(scratch);
     }
@@ -4039,19 +4213,24 @@ fn give_sizes(
     post: Option<&Arc<PostBuild>>,
     jobs: &[Job],
     descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>)],
+    held: bool,
 ) {
     let fewer = fewer_barriers() || enhanced_barriers();
     if let Some(post) = post {
-        let to_copy =
-            transition(&post.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        // SAFETY: an open list; the buffer was written by this list's builds. (Under
-        // `LARP_RT_FEWER_BARRIERS=1` the transition alone: the barrier after the builds
-        // ([`record_jobs`]) ordered their writes already.)
-        unsafe {
-            if fewer {
-                l.list.ResourceBarrier(&[to_copy]);
-            } else {
-                l.list.ResourceBarrier(&[to_copy, uav_barrier()]);
+        // (`held`, `LARP_RT_PARALLEL_BUILDS`: the builds' barrier is held and no size is
+        // copied on the card, so the buffer stays as the builds left it: no transition)
+        if !held {
+            let to_copy =
+                transition(&post.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            // SAFETY: an open list; the buffer was written by this list's builds. (Under
+            // `LARP_RT_FEWER_BARRIERS=1` the transition alone: the barrier after the builds
+            // ([`record_jobs`]) ordered their writes already.)
+            unsafe {
+                if fewer {
+                    l.list.ResourceBarrier(&[to_copy]);
+                } else {
+                    l.list.ResourceBarrier(&[to_copy, uav_barrier()]);
+                }
             }
         }
         l.keep(&post.resource);
@@ -4091,6 +4270,15 @@ fn give_sizes(
                 C[C_POST_NO_COPY].fetch_add(1, Ordering::Relaxed);
                 continue;
             };
+            if held && !copied {
+                // (not expected: [`parallel_builds`] holds no call with a size copied on the
+                // card; should one come, the builds' barrier and the transition first)
+                crate::barriers::rt_settle(l);
+                let to_copy =
+                    transition(&post.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                // SAFETY: an open list; the builds' writes are ordered by the barrier just recorded.
+                unsafe { l.list.ResourceBarrier(&[to_copy]) };
+            }
             copy.refresh(l, dest, 8, Ask::sized(Who::RtRange, 8));
             copy.gpu_writes(l, dest, 8);
             // SAFETY: an open list; both buffers live while the list holds them (the copy is
@@ -4144,6 +4332,66 @@ fn enhanced_barriers() -> bool {
     })
 }
 
+/// `LARP_RT_POST_BUILD_SYNC` (on by default since 1.4.1, `=0` turns it off; after LarpCeption a521335's
+/// `rt_post_global(is_compute_list)`):
+/// with [`enhanced_barriers`], the global barrier after the builds ([`post_build_syncs`]) also
+/// waits for the position copies' compute writes, and on a direct list orders every shader
+/// stage after it (pixel and vertex shaders that read a structure or the positions pool), not
+/// compute alone. The legacy barrier it stands for waited for all. Read once.
+fn post_build_sync() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = post_build_sync_from(std::env::var_os("LARP_RT_POST_BUILD_SYNC").as_deref());
+        if on {
+            tracing::info!(
+                "LARP_RT_POST_BUILD_SYNC (on by default, =0 turns it off): the barrier after the ray-tracing builds waits for the position copies too and \
+                 orders every shader stage after it on direct lists"
+            );
+        }
+        on
+    })
+}
+
+/// [`post_build_sync`] from the switch's value (`None`: unset, on).
+fn post_build_sync_from(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::value_on_by_default("LARP_RT_POST_BUILD_SYNC", value)
+}
+
+#[test]
+fn post_build_sync_is_on_unless_turned_off() {
+    let on = |v: Option<&str>| post_build_sync_from(v.map(std::ffi::OsStr::new));
+    assert!(on(None) && on(Some("1")) && on(Some(" on ")));
+    assert!(!on(Some("0")) && !on(Some(" 0 ")) && !on(Some("off")));
+}
+
+/// The syncs (before, after) of the enhanced barrier after the builds: the builds' writes to
+/// compute, builds and copies; with `fixed` ([`post_build_sync`]) the position copies' compute
+/// writes before too, and after it every shader stage unless on a compute list.
+fn post_build_syncs(fixed: bool, compute_list: bool) -> [D3D12_BARRIER_SYNC; 2] {
+    let build = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
+    let after = D3D12_BARRIER_SYNC_COMPUTE_SHADING | build | D3D12_BARRIER_SYNC_COPY;
+    if !fixed {
+        return [build, after];
+    }
+    let shading = if compute_list { D3D12_BARRIER_SYNC_COMPUTE_SHADING } else { D3D12_BARRIER_SYNC_ALL_SHADING };
+    [build | D3D12_BARRIER_SYNC_COMPUTE_SHADING, after | shading]
+}
+
+#[test]
+fn the_post_build_barrier_orders_graphics_shaders_with_the_fix_only() {
+    let compute = D3D12_BARRIER_SYNC_COMPUTE_SHADING;
+    let build = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
+    let off = [build, compute | build | D3D12_BARRIER_SYNC_COPY];
+    // Off: 1.4's barrier, whatever the list.
+    assert_eq!(post_build_syncs(false, false), off);
+    assert_eq!(post_build_syncs(false, true), off);
+    let direct = post_build_syncs(true, false);
+    assert_eq!(direct[0], build | compute);
+    assert_eq!(direct[1], off[1] | D3D12_BARRIER_SYNC_ALL_SHADING);
+    // (no graphics stage on a compute list: D3D12 refuses one there)
+    assert_eq!(post_build_syncs(true, true), [build | compute, off[1]]);
+}
+
 /// One global enhanced barrier into `l`: syncs and accesses before and after.
 ///
 /// # Safety
@@ -4181,6 +4429,51 @@ fn fewer_barriers() -> bool {
 /// level built again in place, and its scratch.
 fn before_builds_barrier(fewer: bool, narrow: bool, written: bool, writes: bool, bottoms: bool) -> bool {
     !fewer || narrow || !written || writes || bottoms
+}
+
+/// `LARP_RT_PARALLEL_BUILDS=1`: whether a call's barrier after its builds is held on the list
+/// (`crate::barriers` `rtpar`), and the level held (`true`: top levels). Only with
+/// [`enhanced_barriers`], for a call of one level (`tops_only` or `bottoms` alone), and not when
+/// a compacted size is copied on the card after the builds (`post`: the call has a post-build
+/// buffer; a size answered into the title's staging slot or a piece is read on the CPU).
+fn parallel_builds(
+    jobs: &[Job],
+    descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>, crate::rtbuilds::Kind)],
+    post: bool,
+    tops_only: bool,
+    bottoms: bool,
+) -> Option<bool> {
+    if !crate::barriers::rt_parallel() || !enhanced_barriers() || tops_only == bottoms {
+        return None;
+    }
+    let copied_on_card = post
+        && descs.iter().any(|(_, k, slot, _)| {
+            slot.is_some()
+                && jobs[*k].posts.iter().any(|&d| !crate::pieces::holds(d, 8) && !crate::regions::owned(d as usize, 8))
+        });
+    (!copied_on_card).then_some(tops_only)
+}
+
+/// The GPU address ranges a call's builds write: each one's structure (`extents.1` bytes at its
+/// destination) and scratch (`extents.0` bytes at the title's address, or at `base` plus its
+/// offset in the layer's scratch).
+fn build_ranges(
+    descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>, crate::rtbuilds::Kind)],
+    scratch_at: &[Result<u64, u64>],
+    extents: &[(u64, u64)],
+    base: u64,
+) -> Vec<(u64, u64)> {
+    let mut ranges = Vec::with_capacity(descs.len() * 2);
+    for (((desc, ..), at), &(scratch, size)) in descs.iter().zip(scratch_at).zip(extents) {
+        let s = match *at {
+            Ok(title) => title,
+            Err(offset) => base + offset,
+        };
+        ranges.push((s, s.saturating_add(scratch)));
+        let d = desc.DestAccelerationStructureData;
+        ranges.push((d, d.saturating_add(size)));
+    }
+    ranges
 }
 
 /// Thread groups a pass of ours dispatches at most in x; its threads step by the threads

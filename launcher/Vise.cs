@@ -1,11 +1,12 @@
-﻿// The VISE button (owner 2026-12-08: "look into adding this to our game natively"; 12-11: "we should ship with VISE": the
-// package has it since 1.4, scripts\package-testers.ps1 takes the same files). Downloads the newest Windows runner
+﻿// The VISE button (owner 2026-12-08: "look into adding this to our game natively"; 12-12: not in the package after all,
+// downloaded only when the player presses Install). Downloads the newest Windows runner
 // bundle of github.com/letilav0/VISE (MIT; someone else's script extender), checks it
 // against the release's SHA256SUMS.txt and unpacks only VISE's own files into bin\vise\, where larp.exe starts it
 // (apps/larp/src/mods.rs, load_vise). Left out: its xinput1_4.dll (larp starts the core itself), its installer, tools
 // and SDK; nothing from the zip is run. The player's vise.ini, scripts and mods are kept, and each plugin stays where the
-// player put it (plugins\ or plugins\disabled\); a new vise-mnk.asi (VISE's own keyboard and mouse, which would fight
-// larp's) goes into plugins\disabled\.
+// player put it (plugins\ or plugins\.disabled\, VISE's own off folder; 1.4.0's plugins\disabled\ counts too); a new
+// plugin goes into plugins\.disabled\ (off until the player turns it on, ViseParts), and a script the player turned off
+// (scripts\.disabled\) is not put back on.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -53,7 +54,7 @@ namespace Larp
             keep = false;
             if (!entry.StartsWith(top + "/", StringComparison.Ordinal)) return null;
             string[] parts = entry.Substring(top.Length + 1).Split('/');
-            foreach (string p in parts) if (p.Length == 0 || p == "." || p == ".." || !MfgUnlocker.Plain(p)) return null;
+            foreach (string p in parts) if (p.Length == 0 || p == "." || p == ".." || !MfgUnlocker.Plain(p) || Fetch.Changed(p)) return null;
             string name = parts[parts.Length - 1], ext = Path.GetExtension(name).ToLowerInvariant();
             bool ok;
             if (parts.Length == 1)
@@ -73,12 +74,21 @@ namespace Larp
             return ok ? string.Join("\\", parts) : null;
         }
 
-        // A plugin where the player keeps it: plugins\ or plugins\disabled\; a new vise-mnk.asi in disabled\.
+        // A file where the player keeps it: a plugin in plugins\ or plugins\.disabled\ (1.4.0's plugins\disabled\ too), a
+        // new plugin off in plugins\.disabled\; a script turned off stays in scripts\.disabled\.
         public static string Place(string rel, Predicate<string> exists)
         {
-            if (!rel.StartsWith("plugins\\", StringComparison.OrdinalIgnoreCase) || exists(rel)) return rel;
-            string off = "plugins\\disabled\\" + rel.Substring("plugins\\".Length);
-            return exists(off) || rel.Equals("plugins\\vise-mnk.asi", StringComparison.OrdinalIgnoreCase) ? off : rel;
+            if (exists(rel)) return rel;
+            string[] parts = rel.Split('\\');
+            if (parts.Length != 2) return rel;
+            if (parts[0].Equals("scripts", StringComparison.OrdinalIgnoreCase))
+            {
+                string offScript = ViseParts.ScriptsOff + "\\" + parts[1];
+                return exists(offScript) ? offScript : rel;
+            }
+            if (!parts[0].Equals("plugins", StringComparison.OrdinalIgnoreCase)) return rel;
+            string old = ViseParts.PluginsOffOld + "\\" + parts[1];
+            return exists(old) ? old : ViseParts.PluginsOff + "\\" + parts[1];
         }
 
         // The version in bin\vise\ ("" for a hand install without the version file), or null: none there.
@@ -120,11 +130,12 @@ namespace Larp
         static string Install(string larpExe, string zip, string zipSha)
         {
             byte[] zipBytes;
-            using (WebClient web = Web()) zipBytes = web.DownloadData(Latest + zip);
+            using (WebClient web = Web()) zipBytes = Fetch.Bytes(web, Latest + zip, Fetch.ViseZipCap, zip);
             if (Sha(zipBytes) != zipSha) throw new InvalidDataException(zip + " doesn't match its checksum.");
             string dir = Path.Combine(Path.GetDirectoryName(larpExe), "vise"), top = zip.Substring(0, zip.Length - 4);
             List<KeyValuePair<string, byte[]>> files = new List<KeyValuePair<string, byte[]>>();
             bool core = false;
+            long unpacked = 0;
             using (ZipArchive a = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read))
                 foreach (ZipArchiveEntry e in a.Entries)
                 {
@@ -133,13 +144,16 @@ namespace Larp
                     if (rel == null) continue;
                     rel = Place(rel, r => File.Exists(Path.Combine(dir, r)));
                     string dest = Path.Combine(dir, rel);
+                    if (!Fetch.Inside(dir, dest)) throw new InvalidDataException(zip + ": " + e.FullName + " would be written outside bin\\vise, so it is refused.");
                     if (keep && File.Exists(dest)) continue;
                     if (e.Length > (64 << 20)) throw new InvalidDataException(zip + ": " + e.FullName + " is too big.");
                     core |= rel.Equals("vise_core.dll", StringComparison.OrdinalIgnoreCase);
                     using (Stream s = e.Open())
                     using (MemoryStream m = new MemoryStream())
                     {
-                        s.CopyTo(m);
+                        // The size the zip says is not trusted: what is read is counted (1.4 review).
+                        long n = Fetch.Copy(s, m, Math.Min(64L << 20, Fetch.ViseUnpackCap - unpacked), zip + ": " + e.FullName);
+                        unpacked += n;
                         files.Add(new KeyValuePair<string, byte[]>(dest, m.ToArray()));
                     }
                 }
@@ -205,7 +219,7 @@ namespace Larp
                     if (!Ask.Show(owner, new Question
                         {
                             Title = Title, Does = ask, Why = "It is someone else's script extender and mod loader (MIT licence), not part of larp.",
-                            Changes = "VISE's files in bin\\vise\\, checked against the release's SHA256SUMS.txt; its own keyboard and mouse plugin goes into plugins\\disabled\\ (larp's keyboard and mouse stay in charge). The VISE mods switch turned on.",
+                            Changes = "VISE's files in bin\\vise\\, checked against the release's SHA256SUMS.txt; new plugins go into plugins\\.disabled\\, off until you turn each on (larp's keyboard and mouse stay in charge). The VISE mods switch turned on.",
                             Undo = "Add-ons > VISE > Remove (your vise.ini, scripts and mods stay).", Go = have == null ? "Install" : "Update", Stay = "Cancel"
                         }))
                         return;
@@ -215,7 +229,7 @@ namespace Larp
                         if (failed != null) { Ask.Tell(owner, Title, "Couldn't install VISE: " + failed); return; }
                         button.Text = ButtonText(version);
                         installed(version);
-                        Ask.Tell(owner, Title, "VISE " + version + " is installed in bin\\vise\\ and turned on. Taken at the next start; "
+                        Ask.Tell(owner, Title, "VISE " + version + " is installed in bin\\vise\\ and turned on. Its plugins start off: Manage VISE turns on each. Taken at the next start; "
                             + "F4 or Insert opens its menu in the game. Scripts go in bin\\vise\\scripts\\, file overrides in bin\\vise\\mods\\.");
                     });
                 });

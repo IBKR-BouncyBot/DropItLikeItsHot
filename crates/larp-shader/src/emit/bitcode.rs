@@ -8,8 +8,12 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
+mod d2;
+mod fastfp;
 pub mod opt;
 mod pairs;
+
+pub(crate) use fastfp::strict_kind;
 
 /// Fast, deterministic non-cryptographic hasher (FxHash) for internal lookup
 /// tables that are never iterated (so output ordering never depends on hashes).
@@ -300,6 +304,13 @@ pub(crate) struct Module {
     blocks: Vec<Block>,
     mds: Vec<MdDef>,
     named: Vec<(String, Vec<Md>)>,
+    /// `LARP_FAST_FP` ([`fastfp`]): LLVM `fast` on the f32 binary operations outside
+    /// [`Self::strict_fp_insts`] when written.
+    fast_fp: bool,
+    /// Output signature ids whose backward cone stays strict ([`fastfp`]).
+    strict_outputs: Vec<u32>,
+    /// Instructions the lowering asked to keep strict ([`Self::keep_strict`]).
+    kept_strict: Vec<u32>,
 }
 
 impl Module {
@@ -855,7 +866,7 @@ impl Module {
         successors(self.blocks[b].term)
     }
 
-    /// `LARP_JOIN_EDGES` (on by default on AMD cards, `super::join_edges`): a block with no phi
+    /// `LARP_JOIN_EDGES` (on by default, `super::join_edges`): a block with no phi
     /// and no instruction that only jumps on (the lowering gives every forward edge into a
     /// join a block of its own, for what it computes on that edge, and most stay empty) is
     /// left out: the block before it goes straight on and the target's phis name that block.
@@ -1396,6 +1407,8 @@ impl Module {
         }
         w.exit();
 
+        // (`LARP_FAST_FP` alone: `None` writes what it always did.)
+        let strict = self.fast_fp.then(|| self.strict_fp_insts());
         w.enter(FUNCTION_BLOCK, 4);
         w.record(1, &[layout.len() as u64]);
         let mut inst_id = base;
@@ -1408,6 +1421,11 @@ impl Module {
                     u64::from(inst_id - a)
                 };
                 match &inst.op {
+                    Op::Bin(op, a, b) if strict.as_ref().is_some_and(|s| self.fast_bin(i, s)) => {
+                        // `fast` (LLVM 3.7: unsafe algebra, no NaNs, no infinities, no signed
+                        // zeros, reciprocals): `LARP_FAST_FP` alone.
+                        w.record(2, &[rel(*a), rel(*b), *op as u64, 0x1f]);
+                    }
                     Op::Bin(op, a, b) => w.record(2, &[rel(*a), rel(*b), *op as u64]),
                     Op::Cast(op, v) => w.record(3, &[rel(*v), u64::from(inst.ty.0), *op as u64]),
                     Op::Cmp(p, a, b) => w.record(28, &[rel(*a), rel(*b), u64::from(*p)]),

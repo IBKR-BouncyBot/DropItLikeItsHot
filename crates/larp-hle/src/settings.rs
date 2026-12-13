@@ -674,8 +674,12 @@ fn ours(target: Target, value: Option<f64>) {
             Some(v) if v >= 30.0 => Some(format!("{v}")),
             _ => None,
         }),
-        // Smooth unless `cap` is chosen: "default" (None) is smooth since 1.3 (owner).
-        Target::FramePacing => larp_gpu::framecap::ask_smooth(value != Some(0.0)),
+        // Off unless `cap` or `smooth` is chosen: "default" (None) is off since dilih-stable 1.4.1 (owner).
+        Target::FramePacing => larp_gpu::framecap::ask_pacing(match value {
+            Some(0.0) => larp_gpu::framecap::Pacing::Cap,
+            Some(1.0) => larp_gpu::framecap::Pacing::Smooth,
+            _ => larp_gpu::framecap::Pacing::Off,
+        }),
         Target::HdrTonemap { field } => larp_gpu::tonemap::ask(field, value),
         Target::VramLimit => larp_gpu::cardmem::ask_percent(value.map_or(0, |v| v as u32)),
         Target::KeptTextures => larp_gpu::mips::ask_kept(value.filter(|v| *v >= 0.0).map(|v| v as u64)),
@@ -693,8 +697,8 @@ fn ours(target: Target, value: Option<f64>) {
             World::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         },
         Target::DualSense(knob) => crate::modules::gameinput::ds_knob(knob, value),
-        // crisp by default since 1.4 (owner).
-        Target::RtTuning(RtKnob::Clarity) => crate::rt_clarity::set(crate::rt_clarity::Mode::from_u8(value.unwrap_or(1.0) as u8)),
+        // off by default since 1.4.1 (owner; crisp, 1.4's default, is a choice).
+        Target::RtTuning(RtKnob::Clarity) => crate::rt_clarity::set(crate::rt_clarity::Mode::from_u8(value.unwrap_or(0.0) as u8)),
         Target::RtTuning(RtKnob::HighPlus) => crate::rt_clarity::set_high_plus(value == Some(1.0)),
         Target::Pad(_)
         | Target::Launcher
@@ -1450,7 +1454,7 @@ pub unsafe fn applying(block: *mut u8) {
     // The title's own changes (its settings pages) to options the file leaves at default.
     let mut changed = Vec::new();
     let taa_off = bypass_game_taa() && larp_gpu::dlss::external_active();
-    let smooth = larp_gpu::framecap::smooth();
+    let uncapped = larp_gpu::framecap::uncapped();
     for o in &mut s.opts {
         if o.def.key == "lod_scale" {
             lod_want(o.written());
@@ -1462,7 +1466,7 @@ pub unsafe fn applying(block: *mut u8) {
         if first {
             console_check(o.def.key, was);
         }
-        let floored = paced(o.def.key, smooth, floor(o.def.key, bypass_taa(o.def.key, o.written(), was, taa_off), was));
+        let floored = paced(o.def.key, uncapped, floor(o.def.key, bypass_taa(o.def.key, o.written(), was, taa_off), was));
         // The cap above 60 reaches the layer's clock; at default (0) the title's interval runs.
         if o.def.key == "frame_rate" {
             larp_gpu::frame::ask_frame_rate(floored.map_or(0, |v| v as u32));
@@ -1488,12 +1492,13 @@ pub unsafe fn applying(block: *mut u8) {
                         o.number(was)
                     ));
                 }
-                if first && o.def.key == "frame_rate" && smooth {
+                if first && o.def.key == "frame_rate" && uncapped {
                     println!(
-                        "frame rate     smooth pacing: no frame-rate cap (the title's put at {}); frame_rate applies with frame_pacing = cap",
+                        "frame rate     {} pacing: no frame-rate cap (the title's put at {}); frame_rate applies with frame_pacing = cap",
+                        if larp_gpu::framecap::pacing() == larp_gpu::framecap::Pacing::Smooth { "smooth" } else { "off" },
                         larp_gpu::framecap::UNCAPPED_FPS
                     );
-                } else if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v && !smooth {
+                } else if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v && !uncapped {
                     println!(
                         "frame rate     the title's settings held a cap of {was} frames a second: made {v} (LARP_FRAME_RATE)"
                     );
@@ -1525,20 +1530,20 @@ pub unsafe fn applying(block: *mut u8) {
     }
 }
 
-/// What `key` is written as with frame pacing `smooth` or not, `floored` being what [`floor`] made
-/// of it: smooth pacing has no frame-rate cap (larp-dilih 1.4, owner: "smooth shouldn't be fps
+/// What `key` is written as with frame pacing off or smooth (`uncapped`) or cap, `floored` being what
+/// [`floor`] made of it: off and smooth pacing have no frame-rate cap (larp-dilih 1.4, owner: "smooth shouldn't be fps
 /// limited and cap should be"), so the title's `frame_rate` is the highest it takes
 /// (`larp_gpu::framecap::UNCAPPED_FPS`: its interval and its game clock's least step never hold
 /// the game; the layer's clock runs at it, `larp_gpu::frame`). With `cap` the file's (F10's, the
 /// launcher's, `LARP_FRAME_RATE`) cap runs as before.
-fn paced(key: &str, smooth: bool, floored: Option<f64>) -> Option<f64> {
-    if key == "frame_rate" && smooth { Some(f64::from(larp_gpu::framecap::UNCAPPED_FPS)) } else { floored }
+fn paced(key: &str, uncapped: bool, floored: Option<f64>) -> Option<f64> {
+    if key == "frame_rate" && uncapped { Some(f64::from(larp_gpu::framecap::UNCAPPED_FPS)) } else { floored }
 }
 
 #[cfg(test)]
 #[test]
 fn smooth_pacing_takes_the_frame_rate_cap_off() {
-    // Smooth: no cap, whatever the file says (or default, the title's own).
+    // Off or smooth: no cap, whatever the file says (or default, the title's own).
     for written in [None, Some(30.0), Some(40.0), Some(60.0), Some(144.0)] {
         assert_eq!(paced("frame_rate", true, written), Some(300.0), "{written:?}");
     }
@@ -1580,8 +1585,8 @@ fn taa_goes_off_only_when_left_at_default_under_an_upscaler() {
 /// written in settings.ini or chosen in F10 runs as written, any of the title's whole list (the
 /// settings with console defaults, `larp_game::settings::CONSOLE_DEFAULTS`, too: F10 marks the values no
 /// console runs, and the session's line names them). Left at default the title's own runs, which for
-/// those is the console's chosen, but for larp's own defaults (`ConsoleDefault::larp`: the ray-tracing
-/// soft shadows Low, owner 1.3; the structures Low too until 1.4) and the sync interval's below.
+/// those is the console's chosen, but for larp's own defaults (`ConsoleDefault::larp`: soft shadows Low, owner
+/// 1.3 and again 1.4.1; the ray-tracing structures were Low from 1.3 to 1.3.3) and the sync interval's below.
 fn floor(key: &str, written: Option<f64>, title: f64) -> Option<f64> {
     match key {
         // Sync interval left at default: 1 with variable refresh. The title's 2 is the console's 30
@@ -1670,8 +1675,8 @@ mod floor_tests {
                 assert_eq!(floor_dev(true, d.key, None, console), want, "{}", d.key);
             }
         }
-        // GI's Ultra is the title's again; soft shadows run at larp's Low (owner, 1.3); the structures run the
-        // console's own since 1.4 (owner 12-12: "use high bvh default").
+        // GI's Ultra is the title's again; soft shadows run at larp's Low (owner, 1.3 and 1.4.1); the structures run
+        // the console's own since 1.4 (owner 12-12: "use high bvh default").
         assert_eq!(floor("global_illumination_quality", None, 3.0), None);
         assert_eq!(floor("bvh_quality", None, 2.0), None, "Series X's own High");
         assert_eq!(floor("bvh_quality", None, 0.0), None, "Series S's own Low");
@@ -1955,14 +1960,14 @@ pub unsafe fn asking(manager: usize) {
     };
     let (mut given, mut same) = (Vec::new(), Vec::new());
     let taa_off = bypass_game_taa() && larp_gpu::dlss::external_active();
-    let smooth = larp_gpu::framecap::smooth();
+    let uncapped = larp_gpu::framecap::uncapped();
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or_else(|| o.title.map(|t| at_default(o.def.key, t, taa_off, smooth)))
+            && let Some(v) = pick.map(|i| o.def.choices[i].value).or_else(|| o.title.map(|t| at_default(o.def.key, t, taa_off, uncapped)))
         {
             let said = format!("{}={}", o.def.key, o.number(v));
             // SAFETY: our copy, BLOCK_SIZE bytes.
@@ -2004,11 +2009,11 @@ pub unsafe fn asking(manager: usize) {
 
 /// What a "default" pick of `key` gives the title while its own value is `title`: what [`applying`]
 /// writes for an option left at default (larp's own default where it has one, the sync interval's,
-/// smooth pacing's frame rate, TAA off under an upscaler), else the title's own. Up to 1.4 F10's
+/// off or smooth pacing's frame rate, TAA off under an upscaler), else the title's own. Up to 1.4 F10's
 /// default gave the title's own here, so a sync interval of 2 chosen before stayed 2 until the next
 /// start (issue #330).
-fn at_default(key: &str, title: f64, taa_off: bool, smooth: bool) -> f64 {
-    paced(key, smooth, floor(key, bypass_taa(key, None, title, taa_off), title)).unwrap_or(title)
+fn at_default(key: &str, title: f64, taa_off: bool, uncapped: bool) -> f64 {
+    paced(key, uncapped, floor(key, bypass_taa(key, None, title, taa_off), title)).unwrap_or(title)
 }
 
 #[cfg(test)]
@@ -2024,7 +2029,7 @@ fn f10s_default_gives_larps_default_not_the_titles() {
     // TAA off under an upscaler, the title's without one.
     assert_eq!(at_default("taa", 2.0, true, false), 0.0);
     assert_eq!(at_default("taa", 2.0, false, false), 2.0);
-    // Smooth pacing: no cap; with the cap the title's own.
+    // Off or smooth pacing: no cap; with the cap the title's own.
     assert_eq!(at_default("frame_rate", 30.0, false, true), f64::from(larp_gpu::framecap::UNCAPPED_FPS));
     assert_eq!(at_default("frame_rate", 30.0, false, false), 30.0);
 }

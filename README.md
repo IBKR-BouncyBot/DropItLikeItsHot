@@ -54,48 +54,50 @@ in.
    first; later starts reuse what was made.
 7. **Play.** In the game, F10 opens larp's settings menu and F1 (or F9) the performance panel.
 
-**Updating:** from 1.4 on, **Update to X.Y** above Play does it in place when a newer release is out (checked against
-the release's SHA256SUMS; your keys and add-ons stay; the replaced files are kept in `update\before-<version>\`). Or
-unzip the new version into a new folder and start it: your saves, settings and cache are in your user folder
-(`%LOCALAPPDATA%\dilih-stable`), shared by every version, so there is nothing to bring over. **Bring over from an older
-version…** (Settings > Game & Folders) copies your own keys (`bin\bindings.ini`) from the old folder.
+**Updating:** from 1.4 on, a banner at the top of Play says when a newer release is out (the launcher asks once, at its
+first start, whether to check for updates at each start: Yes asks GitHub once a start, No never goes online by
+itself; Settings > Game & Folders > Check for updates at start changes it). **Update & Restart** does it in
+place (checked against the release's SHA256SUMS; your settings, saves, keys and add-ons stay; the replaced program
+files are deleted, not kept); **Later** hides it until the next version. Or
+unzip the new version into a new folder and start it: it offers to bring over the older folder's saves, and
+**Bring over from an older version…** (Settings > Game & Folders) copies its saves, settings, keys and cache.
 
-The package's `guides\` folder has seven short user guides: getting started, settings, controls, frame generation,
-performance tips, troubleshooting and where files live.
+The package's `guides\` folder has nine short user guides: getting started, settings, controls, frame generation,
+performance tips, troubleshooting, where files live, mods and autosave, and saves.
 
 ## Where files live
 
-From 1.4 the install folder holds only the program; what is yours lives in your Windows user folder.
+Your saves, settings and cache live in the install folder again, as before 1.4 (1.4.0 kept them in your Windows
+user folder); save backups, save sets and the launcher's own settings and logs stay in the user folder.
 
 ```
 <install>\                         where you unzipped it
   dilih-stable.exe                 the launcher (larp-launcher.exe before 1.4)
   README.txt  CHANGELOG.md  CREDITS.md  LICENSE
-  guides\                          01-getting-started.txt ... 07-where-files-live.txt
-  data\7952987A\settings.ini       the default settings a new user folder starts from (no saves)
-  bin\                             larp.exe, its runtime, bindings.ini (your keys), BUILD.txt, SOURCE-OFFER.txt,
-                                   licenses\, add-ons (mfg\, vise\)
-%LOCALAPPDATA%\dilih-stable\
-  data\                            your saves and settings.ini (LARP_DATA_DIR; launcher: Data folder)
+  guides\                          01-getting-started.txt ... 09-saves.txt
+  data\                            your saves and settings.ini (LARP_DATA_DIR; launcher: Data folder; the package
+                                   brings the default settings.ini, never saves)
   cache\                           translated shaders and compiled pipelines, several GB (LARP_CACHE_DIR; Cache folder)
+  bin\                             larp.exe, its runtime, bindings.ini (your keys), BUILD.txt, SOURCE-OFFER.txt,
+                                   licenses\, add-ons when installed (mfg\, vise\), vise-scripts\ (the autosave)
+%LOCALAPPDATA%\dilih-stable\
   backups\                         save backups (Back up all, and one before every change on the Saves tab)
   save-sets\                       your other save sets (the Saves tab)
   launcher\                        launcher.ini, logs\ (and the save backups of the launcher before 1.4)
 ```
 
-- **Made from the install where missing** (the launcher at each start and Play; larp.exe on its own when
-  `LARP_DATA_DIR` is not set): when the user folder has no saves and the install's `data\` has some (an older
-  version's, unzipped over), they are copied in, each file checked, and the install's copy is left as it is; a
-  missing `settings.ini` comes from the install's default, else the launcher's built-in copy. Nothing in the user
-  folder is ever overwritten; when the install has other saves than yours, the launcher's log says so.
-- **The cache:** an install's own `cache\` (from before 1.4) is moved at the first start (a rename on the same
-  drive; otherwise copied, checked, then deleted), or kept where it is (the Cache folder points at it), which is
-  offered first when C: has under 25 GB free. A new install on another drive with C: that short of space is asked
-  once whether to keep the cache beside it.
-- Before 1.4: `data\` and `cache\` were in the install folder, and the launcher's settings in
-  `%LOCALAPPDATA%\larp-launcher` (copied once into `launcher\`; the old folder is left as it is). Old files 1.4 no
-  longer uses (`larp-launcher.exe`, `configure.cmd`, `series-x.cmd`, `series-s.cmd`, `options.ini`,
-  `controls.ini`, `HOW-TO-PLAY.txt`) are moved into `update\old-files-<date>\` when 1.4 is unzipped over them.
+- **From 1.4.0:** when `%LOCALAPPDATA%\dilih-stable` has `data\` or `cache\` and the install has none of its own (no
+  saves, no cache files), they are used until the launcher's one question at the start: **Move here** (a rename on
+  the same drive; otherwise copied, checked by file count and sizes, then deleted there; what the install had there,
+  the package's `settings.ini`, is moved aside into `update\`) or **Keep using AppData** (the Data and Cache folders
+  point at them). The free space is checked first: when it does not fit only Keep is offered, and under 25 GB left
+  Keep comes first. larp.exe on its own does the same choice of folder (larp-core `config.rs`).
+- **A Data folder chosen elsewhere** is made from the install's `data\` where it lacks something: saves (when it has
+  none) and `settings.ini`, each file checked, nothing overwritten.
+- Before 1.4 the launcher's settings were in
+  `%LOCALAPPDATA%\larp-launcher` (copied once into `launcher\`; the old folder is left as it is). Program files 1.4
+  no longer uses (`larp-launcher.exe`, `configure.cmd`, `series-x.cmd`, `series-s.cmd`, `HOW-TO-PLAY.txt`,
+  `bin\larp-v3.exe`) are deleted when 1.4 is unzipped over them; your old `options.ini` and `controls.ini` stay.
 
 ## What's new in 1.3
 
@@ -107,8 +109,9 @@ The full list, with every switch, is in [CHANGELOG.md](CHANGELOG.md).
   into card memory (PCs with GPU upload heaps), a texture budget that lets streamed textures go by where they are on
   the map, kept textures sized to the card's spare memory, the driver's shader cache trimmed only at quiet times,
   narrower barriers between compute passes and ray-tracing builds, and the D3D12 runtime's background shader work off.
-- **Smooth frame pacing is the default.** Frames come at one even rate instead of quick-slow-quick. A frame is held
-  at most a fifth over the typical frame, so slower PCs are not locked to a low rate.
+- **Smooth frame pacing.** Frames come at one even rate instead of quick-slow-quick. A frame is held
+  at most a fifth over the typical frame, so slower PCs are not locked to a low rate. (Since dilih-stable 1.4.1 frame
+  pacing is Off by default; Smooth is a choice.)
 - **GPU submissions are prepared on a thread of larp's own** instead of the game's submit thread. Fewer clock reads,
   mesh pipelines compiled before first use and the buffer-view pass made ahead of the frame come with it.
 - **Shorter first-start wait.** Pipelines compile largest first and, while the game waits at its menu, on every
@@ -123,8 +126,8 @@ The full list, with every switch, is in [CHANGELOG.md](CHANGELOG.md).
 ### Picture
 
 - **Ray-tracing and shadow settings follow the console's own defaults instead of being locked.** Left at their
-  default, they run what the game runs on the console you chose (Series X or Series S), except soft shadows and the
-  ray-tracing structures, which larp runs at Low. Any value can be picked; one neither console uses is marked in F10
+  default, they run what the game runs on the console you chose (Series X or Series S), except soft shadows, which
+  larp runs at Low. Any value can be picked; one neither console uses is marked in F10
   and asks first, naming its known issue (see [Console defaults](#console-defaults-ray-tracing-and-shadows)). At
   the defaults hair casts its shadow in the sun and lamp shadows have no black blocks.
 - **Water edges with DLSS:** DLSS now gets the game's mask for water and other moving surfaces, so no blue outline
@@ -222,25 +225,29 @@ The full list, with every switch, is in [CHANGELOG.md](CHANGELOG.md).
 ### The launcher
 
 The launcher (1.4) has its tabs down the left: **Play** (the settings that matter most, and a line with a coloured dot
-for each thing Play needs: the game, the shaders, the NVIDIA shader heap, the System checks, updates), **System**
+for each thing Play needs: the game, the shaders, the NVIDIA shader heap, the System checks; at the top the update
+banner, or the version with a small **Check for updates** link), **System**
 (checks of this PC with an OK / Warning / Problem tag and one-click fixes that say what they change and ask first:
-the driver, the game's files, the replacement shaders, Windows Developer Mode, GPU scheduling, which graphics larp runs on, RAM, the page
-file, free space and overlays; administrator rights only where Windows needs them), **Settings** (Graphics,
-Upscaling & Frame generation, Controls, Game & Folders, Advanced), **Add-ons** (MFG Unlocker and VISE: Install or
-Update, Verify, Remove), **Saves** (your save slots, Back up all, Restore a backup, Bring saves from another build)
+the driver, the game's files, the replacement shaders, the NVIDIA shader heap, Windows Developer Mode, the CPU build, GPU
+scheduling, which graphics larp runs on, RAM, the page file, free space, overlays, controller remappers, card memory and
+texture detail; administrator rights only where Windows needs them), **Settings** (Graphics,
+Upscaling & Frame generation, Controls, Game & Folders, Advanced), **Add-ons** (MFG Unlocker and VISE, downloaded
+only when you press Install: Update, Verify, Remove; Manage VISE turns its plugins and scripts on or off), **Saves** (your save slots with their names, Play this save, Duplicate, Copy from another folder, Export, Import,
+save sets, Back up all, Restore a backup)
 and **Console** (larp's newest log, with Warnings / Errors filters, a search box and Follow). Play and Prepare shaders
-are at the bottom of every tab; **Update to X.Y** shows above them when a newer release is out (it checks the
+are at the bottom of every tab; **Update & Restart** is on the update banner at the top of Play (it checks the
 download against the release's SHA256SUMS, keeps your settings, saves, shaders, keys and add-ons, and restarts the
-launcher; nothing is installed without your click).
+launcher; nothing is installed without your click). Keys: **Ctrl+1** to **Ctrl+6** show the tabs in that order,
+**Ctrl+Enter** is Play, **Esc** closes a dialog.
 
-Every setting starts at the console's own default (the Ray tracing row's structures stay Low for now). A dot marks a
+Every setting starts at the console's own default. A dot marks a
 setting you changed; **Reset tab** puts a page back, a right click one setting. A setting that does nothing with the
 others as they are is greyed out, and its help says why first (the frame rate cap, for one, works with Frame pacing
 Cap only). Point at a setting for its help: what it does, the recommended value, a few facts, and More for the rest.
-**Controls > Change keys...** changes the keys a situation at a time in `bin\bindings.ini`, the file F10's Controls
-page writes. **Advanced > Further switches** takes one `NAME=value` a line; a line in yellow has no `=` or a name larp
+**Settings > Controls > Change keys...** changes the keys a situation at a time in `bin\bindings.ini`, the file F10's
+Controls page writes. **Settings > Advanced > Further switches** takes one `NAME=value` a line; a line in yellow has no `=` or a name larp
 doesn't know. The window can be resized and follows Windows' scaling per display, its text size and High Contrast.
-**Advanced > Theme** (Dark, Light, High contrast, OLED black) and **Accent colour** (orange, blue, green, purple, red,
+**Settings > Advanced > Theme** (Dark, Light, High contrast, OLED black) and **Accent colour** (orange, blue, green, purple, red,
 pink) change the appearance of the launcher and larp's in-game menus at once; F10's Performance overlay page has the
 same as Menu theme and Menu accent. Dark and orange, the defaults, look as before.
 
@@ -253,14 +260,14 @@ the other. Launcher settings live in `%LOCALAPPDATA%\dilih-stable\launcher\launc
 
 | Setting | Recommended | Why |
 |---|---|---|
-| Frame pacing | **Smooth** (the default; launcher's Frame generation page, F10 > Display) | No frame-rate cap: the game runs as fast as it can, with even frame times. `Cap` holds the game to the Frame rate cap instead. |
+| Frame pacing | **Off** (the default; launcher's Play tab or Settings > Upscaling & Frame generation, F10 > Display) | No frame-rate cap and no smoothing: the game runs as fast as it can, frames show as soon as they're ready. `Smooth` evens frame times out, also without a cap; `Cap` holds the game to the Frame rate cap. |
 | Frame rate cap | **60** (the default) | Only with Frame pacing at Cap: 30 and 40 hold the game's real frames at that rate however fast your card is; frame generation adds pictures, not responsiveness. |
 | Upscaler | **DLSS** on RTX cards, **FSR** elsewhere | DLSS Quality on 16 GB cards; Balanced on 10 to 12 GB; Performance on 8 GB cards and laptops. |
 | Ray Reconstruction | Off (the default) or On | On: cleaner ray tracing. Off: the game's own denoising. |
 | Frame generation | **2x** with the Automatic generator | Automatic is Skodar on RTX 40/50 cards, DLSS on RTX 20/30 cards with the MFG Unlocker, and FSR on other cards. |
 | Texture detail | **Full**; **1 level down** on 8 to 12 GB cards if memory fills | Each level down takes about three quarters off the nearest textures' memory. |
-| Ray tracing | **Auto** (the default) | The console's own, with larp's Low structures. |
-| HDR | HDR10 when Windows' HDR is on | Then pick a tone mapper (Launcher > Display, or F10 > Display): RenoDRT, ACES, DICE, Reinhard or the game's curve (off by default). |
+| Ray tracing | **Auto** (the default) | The console's own (structures Low on Series S, High on Series X). |
+| HDR | HDR10 when Windows' HDR is on | Then pick a tone mapper (Settings > Graphics > HDR tone mapper, or F10 > Display): RenoDRT, ACES, DICE, Reinhard or the game's curve (off by default). |
 
 More frame generation. The frame generators are **Skodar** (DLSS frame generation through NVIDIA Streamline, which
 shows and paces the frames; the default where the card runs it), **DLSS** (DLSS frame generation shown and paced by
@@ -279,7 +286,7 @@ can do limits them:
   by default) offers 3x and 4x with Skodar or the Streamline backend. RTX 40 has no hardware frame pacing past 2x.
 - **Cards under 10 GB** are held to 2x (3x and 4x filled 8 GB cards until the driver reset them);
   `LARP_FG_SMALL_CARD_ANY=1` in Further switches lifts it.
-- On a base of about 30 fps the generated pictures come unevenly; keep Frame pacing at Smooth (the default).
+- On a base of about 30 fps the generated pictures come unevenly; Frame pacing at Smooth evens them out.
 - Generated frames make motion smoother; they do not make the game respond faster.
 
 ### The F10 menu
@@ -296,26 +303,25 @@ F1 or F9 shows the performance panel: frame rate and time, lows, the card, CPU a
 ### Console defaults (ray tracing and shadows)
 
 The ray-tracing and shadow settings are not locked. Left at their default (the launcher's Ray tracing row at
-**Auto**), each runs the game's own value for the console chosen on the Game page (Xbox Series X or Series S),
-except two that larp runs at Low:
+**Auto**), each runs the game's own value for the console chosen in Settings > Game & Folders (Xbox Series X or
+Series S), except soft shadows, which larp runs at Low:
 
 | Setting (F10 > Ray tracing; global illumination: F10 > Detail) | Series S | Series X | larp default | Known issue |
 |---|---|---|---|---|
 | Global illumination quality | Medium | Medium | the console's | Ultra: an 8 x 8 grid on cars and glass (PR #248) |
-| Ray-tracing structure quality | Low | High | **Low** | |
+| Ray-tracing structure quality | Low | High | the console's | |
 | Ray-traced sun shadows | Low | Low | the console's | above Low: hair casts no shadow in the sun |
 | Ray-traced local (lamp) shadows | Low | Low | the console's | above Low: black 16 x 16 blocks in lamp shadows (#244) |
 | Ray-traced distant lights | Off | Off | the console's | |
 | Ray-traced moving shadows | On | On | the console's | |
-| Soft shadows | High | High | **Low** | above Low: 16 x 16 shadow blocks (#180) |
+| Soft shadows | High | High | **Low** | |
 
-Larp runs the structures at Low, and soft shadows at Low because the consoles' High shows the #180 blocks.
+Since 1.4 the structures run the console's own value too (1.3 to 1.3.3 ran them at Low); soft shadows stay at larp's Low.
 
-**Since 1.3.1** the ray-tracing structures and the ray-traced sun and lamp shadows are held at Low (their default)
-again, as in 1.3 RC4: settings files of older builds often held Medium for them. In a
-player's run `settings.ini` takes only `default` or `low` for these three (another value is refused with a line in
-the log and runs the default), F10 does not show their rows, and the launcher's Ray tracing row offers Auto, Low and
-Custom (an Ultra, High or Medium chosen before runs as Auto). Developer mode allows every value. What follows holds for the other settings, and for these three
+**Since 1.3.1** the ray-traced sun and lamp shadows are held at Low (their default, both consoles' own) again, as in
+1.3 RC4: settings files of older builds often held Medium for them. In a player's run `settings.ini` takes only
+`default` or `low` for these two (another value is refused with a line in the log and runs the default) and F10 does
+not show their rows. Developer mode allows every value. What follows holds for the other settings, and for these two
 in Developer mode.
 
 Any value can be picked in the launcher, F10 or `settings.ini`. F10 marks a value that is neither larp's default
@@ -324,7 +330,7 @@ old value) and in the launcher (OK or Cancel). The launcher's other Ray tracing 
 keep sun and lamp shadows at Low and set the structures; Ultra, High and Medium set values the consoles don't use,
 so they ask first. A mix set in F10 shows as Custom, and Play leaves it alone.
 
-**For testing only:** Launcher > Advanced > **Developer mode** (the same as `DEV=1` in Further switches) shows
+**For testing only:** Settings > Advanced > **Developer mode** (the same as `DEV=1` in Further switches) shows
 every row and unlocks the few test switches known to break the game. It asks first; while it is on a red DEVELOPER
 MODE shows above Play, and the log and F10's header say so. Not for normal play.
 
@@ -333,13 +339,13 @@ MODE shows above Play, and the log and F10's header say so. Not for normal play.
 A controller is recommended. Xbox pads work as they are; a DualSense, DualSense Edge or DualShock 4 works over USB
 or Bluetooth, without Steam Input or DS4Windows.
 
-Pick how you play at the top of the launcher's Controls page, **Play with: Keyboard & Mouse** or **Controller**; the
-page then shows only that mode's options. With Keyboard & Mouse a controller still works when you pick it up.
+Pick how you play at the top of the launcher's Settings > Controls page, **Play with: Keyboard & Mouse** or
+**Controller**; the page then shows only that mode's options. With Keyboard & Mouse a controller still works when you pick it up.
 
 ### Keyboard and mouse
 
 Native mouse and keyboard, as larp-frontier has it: the game reads the keys itself, as on a PC (the launcher's
-Controls > Mouse and keyboard, on by default). The mouse turns the camera 1:1, points and clicks in the game's menus
+Settings > Controls > Mouse and keyboard, on by default). The mouse turns the camera 1:1, points and clicks in the game's menus
 and drags the map; **F2** frees the pointer. **Use the game's Default control scheme** (Settings > Controls > Control
 scheme), or the Classic keys for Classic (below).
 
@@ -369,7 +375,7 @@ rings the bell. Parachute: Q and E brake, F detaches. larp keeps F1 and F9 (perf
 (first person) and F10 (its menu) for itself.
 
 Every key is in `bin\bindings.ini`. Change them in the game with **F10 > Controls** (also the mouse sensitivity,
-its sensitivity when aimed in and the turn speed cap), or on the launcher's Controls page: **Change keys...**, **Open
+its sensitivity when aimed in and the turn speed cap), or on the launcher's Settings > Controls page: **Change keys...**, **Open
 bindings.ini**, **Reset controls** and **Classic keys** (for the game's Classic control scheme). A `controls.ini` of
 1.3 is no longer read.
 
@@ -377,7 +383,7 @@ bindings.ini**, **Reset controls** and **Classic keys** (for the game's Classic 
 
 - **Button prompts** follow the device you use: keyboard keys after a key or the mouse, the pad's buttons after a
   pad (PlayStation symbols for a DualSense or DualShock 4, Xbox's for other pads). Xbox, PlayStation and Keyboard
-  fix them (Controls page or F10).
+  fix them (Settings > Controls > Button prompts, or F10).
 - **DualSense:** adaptive triggers, haptics over USB (on by default), haptics over Bluetooth (a test, on by default),
   the game's light bar colours, rumble boost and the F10 DualSense page. A DualShock 4 gets the light bar and rumble.
 - The touchpad press opens the map. L3 + Start opens F10.
@@ -386,19 +392,25 @@ bindings.ini**, **Reset controls** and **Classic keys** (for the game's Classic 
 
 - The View (camera) button, on a pad or M on the keyboard, cycles the third-person views only: Close, Medium, Far.
 - **F7** switches first person on and off, on foot and in a vehicle.
-- **On a controller:** turn on **Hold for 1st person** (Launcher > Controls, or F10 > Controller, at once; off by
+- **On a controller:** turn on **Hold for 1st person** (Settings > Controls, or F10 > Controller, at once; off by
   default). Then holding the camera button (View on Xbox, Create or the touchpad press on PlayStation) half a second
   switches first person on and off as F7 does; short taps still cycle the third-person views. In menus, the map and
   pause the button works as before.
-- The launcher's First person row (Game page) and F10 > Display set it too.
+- The launcher's First person row (Settings > Game & Folders) and F10 > Display set it too.
 
 ## Troubleshooting
 
 **Before anything:** use the newest release and a current graphics driver, and read [ISSUES.md](ISSUES.md).
 
+**Two larp programs: larp.exe and larp-avx2.exe.** `bin\` has `larp.exe`, for every x86-64 processor, and
+`larp-avx2.exe`, the same larp built for newer processors with AVX2 (most from 2013 on). With CPU
+build on Auto (Settings > Advanced > CPU build), Play starts `larp-avx2.exe` where the processor supports it. If the
+game crashes only with `larp-avx2.exe`, or your processor is an unusual one, set CPU build to **Standard**. The bug
+report and the launcher's log say which one ran.
+
 **The game closes with a GPU crash ("device removed", 0x887A0005).**
-- NVIDIA: make sure the shader heap is set. If the orange line **"NVIDIA shader heap not set"** shows above Play,
-  use Launcher > System > NVIDIA shader heap > **Set (admin)** and say yes to Windows' prompt (without the launcher:
+- NVIDIA: make sure the shader heap is set. If the Play tab says **NVIDIA shader heap: not set**, press **Set
+  (admin)** there (or at the System tab's NVIDIA shader heap check) and say yes to Windows' prompt (without the launcher:
   `bin\larp.exe nvprofile` as administrator). It applies from the next start of the game.
 - Cards with 8 to 12 GB: see the memory tips below.
 - Turn frame generation down to 2x or off and see if it stops.
@@ -406,20 +418,20 @@ bindings.ini**, **Reset controls** and **Classic keys** (for the game's Classic 
   name the command that failed.
 
 **Stutter or crashes on 8 to 12 GB cards (memory).**
-- Texture detail **1 level down** (Picture page or F10), and a lower upscaler quality.
+- Texture detail **1 level down** (Settings > Graphics, or F10), and a lower upscaler quality.
 - Frame generation 2x at most (cards under 10 GB are held to 2x).
-- **Video memory limit** (Advanced page) leaves room for OBS, a browser or a second program.
+- **Video memory limit** (Settings > Advanced) leaves room for OBS, a browser or a second program.
 - If "Memory running low - save and restart soon" shows at the top of the screen, do that.
 
 **The game runs at 30 fps, or feels slow even with frame generation.** Check **Frame pacing**: with **Cap** the
 **Frame rate cap** holds the game's real frames (at 30 or 40 however fast your card is), and frame generation only
-adds pictures between them. Set Frame pacing to **Smooth** (no cap, the default) or the cap to **60**.
+adds pictures between them. Set Frame pacing to **Off** (no cap, the default), **Smooth** (no cap either) or the cap to **60**.
 
 **Frame generation on an RTX 20 or 30 card.** NVIDIA offers DLSS frame generation on RTX 40 and 50 cards; on RTX 20
 and 30 cards FSR generates the frames. The **MFG Unlocker** is a third-party mod (not part of larp) that unlocks DLSS
-frame generation on cards NVIDIA does not offer it on (2x on RTX 20/30; 3x and 4x on RTX 40). The **MFG Unlocker**
-button on the Frame generation page downloads its latest release from its GitHub page, checks it against the
-release's checksums and turns the **MFG Unlocker** row on. Then Automatic (or DLSS) uses DLSS frame generation, at
+frame generation on cards NVIDIA does not offer it on (2x on RTX 20/30; 3x and 4x on RTX 40). The **Add-ons**
+tab's MFG Unlocker card (**Install**) downloads its latest release from its GitHub page, checks it against the
+release's checksums and turns the **MFG Unlocker** row (Settings > Upscaling & Frame generation) on. Then Automatic (or DLSS) uses DLSS frame generation, at
 most 2x on RTX 20/30. Skodar goes through Streamline, which refuses RTX 20/30 cards with the unlocker too: there the
 game uses DLSS in its place.
 
@@ -439,8 +451,8 @@ Windows Sonic for Headphones on speakers: it's a headphone mix. The log's `audio
 device offers.
 
 **The cache folder is large, or something looks wrong right after an update.** The cache cleans itself a few
-minutes into each game and is capped at 24 GB. Folders > **Clean old cache** does it now and shows the cache's size.
-Delete the whole cache folder (`%LOCALAPPDATA%\dilih-stable\cache`) only to troubleshoot a crash or missing objects right after an update: the next
+minutes into each game and is capped at 24 GB. Settings > Game & Folders > **Clean old cache** does it now and shows the cache's size.
+Delete the whole cache folder (`cache\` in the install folder) only to troubleshoot a crash or missing objects right after an update: the next
 start prepares all shaders again (long).
 
 **Keys do the wrong thing** (Shift jumps, Space punches): set the game to its default control scheme, or see
@@ -457,7 +469,7 @@ and how to make it happen.
 
 Every `LARP_*` switch, the launcher's and F10's inner workings, the shader and cache steps, memory, audio and
 ray-tracing switches, the ports from other larp forks and the tester package are in
-**[docs/SWITCHES.md](docs/SWITCHES.md)**. Put a switch in Launcher > Advanced > **Further switches**, one
+**[docs/SWITCHES.md](docs/SWITCHES.md)**. Put a switch in Settings > Advanced > **Further switches**, one
 `NAME=value` a line (the `LARP_` prefix is optional). Test switches are off by default; some need Developer mode.
 
 Also in docs/: [asset-policy.md](docs/asset-policy.md) (what the repository may hold) and

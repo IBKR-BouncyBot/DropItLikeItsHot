@@ -1,6 +1,6 @@
 //! Ray-tracing tuning — Ultra RT 2.0 (sov87, after github.com/sov87/larp-rt-ultra; succeeds
-//! PR #248), with cuddlyblanket/larp-frontier's presets and defaults: since 1.4 `rt_clarity =
-//! crisp` (owner) and the Ultra guard are on by default, every other part off.
+//! PR #248), with cuddlyblanket/larp-frontier's presets and defaults: the Ultra guard is on by default
+//! (since 1.4), every other part off; `rt_clarity = crisp` was 1.4's default, off since 1.4.1 (owner).
 //!
 //! - **Ultra (Q3) full-res safety & clean reflections** (`LARP_RT_Q3_NAN_GUARD`, on by default
 //!   since 1.4 as in cuddlyblanket/larp-frontier; `=0` turns it off unless `LARP_GI_ULTRA_PROBES`

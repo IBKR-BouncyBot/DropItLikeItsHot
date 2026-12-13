@@ -92,12 +92,99 @@ pub const DXIL_OPT: u32 = LICM | FOLD_MORE;
 /// clamp (`UMin`) whose operand's bound is within it: that is `LARP_CLAMP_RANGE`
 /// (held back: device removed at load). Off by default (`LARP_DXIL_EXACT=1`).
 pub const EXACT: u32 = 1024;
+/// Not a pass of its own: with [`REUSE`], [`LOADS`] and [`FIXED`], two values that index the
+/// view heap for handles of both kinds (`createHandleFromHeap` with `nonUniform` 0 for one,
+/// 1 for the other) stay two. The lowering gives a buffer's `getDimensions` size query its
+/// own non-uniform handle on a copy of the load handle's index (`lower.rs`,
+/// `size_view_handle`); merged back into one index, AMD's `amdxc64` faults while it compiles
+/// the program (`+0x861b9f`, read `0x8`; LarpCity #1723). From LarpCeption (larpalpatin,
+/// `heap_index_kinds`, 57fa115). Off by default (`LARP_HEAP_INDEX_GUARD=1`, or a program's
+/// entry in `by_hash`).
+pub const APART: u32 = 2048;
+/// From vodka (skuza-oss/vodka 0.6.1 a3afc7a, [`vodka`]): a loop of one block that reads one
+/// lane's values at a time (`waveReadLaneFirst`) until its own match, the payload made of what
+/// the lane had before the loop, is that payload made once before it. Off by default.
+pub const WATERFALL: u32 = 1 << 12;
+/// From vodka: reads of consecutive dwords of one read-only raw buffer in one block, with no
+/// write between them, are one read of up to 4 dwords. Off by default.
+pub const WIDE: u32 = 1 << 13;
+/// From vodka: a loop that looks up the 176-byte record whose `[start, start + length)` holds
+/// the thread's number, one record at a time, in a compute program of waves of 32, is the
+/// same lookup with the records shared out over the wave's lanes. Off by default.
+pub const SCAN: u32 = 1 << 14;
+/// From vodka: one heap handle made the same way in two blocks beside each other is made once
+/// in the block above both. Off by default.
+pub const HEAP_HOIST: u32 = 1 << 15;
+/// From vodka: a first-lane read of a value every lane holds alike is the value; a heap
+/// handle whose index every lane holds alike is not marked non-uniform. Off by default.
+pub const WAVE_UNIFORM: u32 = 1 << 16;
+/// From vodka: a raw buffer read of more dwords than are used reads those up to the last
+/// used one. Off by default.
+pub const NARROW: u32 = 1 << 17;
+/// From vodka: a branch to one block both ways is a jump; blocks reached by one jump join
+/// the block before them; jumps through empty blocks go to where they lead. Off by default.
+pub const CFG: u32 = 1 << 18;
+/// From vodka: a two-armed branch whose arms hold a few instructions without an effect is
+/// the arms run in the block above, and selects at the join. Off by default.
+pub const DIAMONDS: u32 = 1 << 19;
+/// From vodka: a block reached by one jump alone joins the block before it. Off by default.
+pub const LINEAR: u32 = 1 << 20;
+/// From vodka: selects of selects under two conditions are one select under both; equal
+/// operations on both sides of a select are one operation of the select. Off by default.
+pub const SELECT_TREES: u32 = 1 << 21;
+/// From vodka: a barrier right after one that covers it, with no memory access between, is
+/// left out. Off by default.
+pub const BARRIERS: u32 = 1 << 22;
+/// The passes ported from vodka (`LARP_VODKA_PASSES`, on since 1.4.1 unless `0`, adds them all).
+pub const VODKA: u32 = WATERFALL
+    | WIDE
+    | SCAN
+    | HEAP_HOIST
+    | WAVE_UNIFORM
+    | NARROW
+    | CFG
+    | DIAMONDS
+    | LINEAR
+    | SELECT_TREES
+    | BARRIERS;
+// The D2 passes (`d2.rs`, Atlas Loom C47 from VIKit) run unless `LARP_SHADER_D2=0`, not by a
+// bit of `LARP_SHADER_OPT`; their tests name them by these bits, which are no real pass's
+// (vodka's are 1 << 12 to 1 << 22, `APART` 2048) and outside `ALL`.
+#[cfg(test)]
+pub const BARRIER: u32 = 1 << 24;
+#[cfg(test)]
+pub const LDSRANGE: u32 = 1 << 25;
+#[cfg(test)]
+pub const WAVESPLIT: u32 = 1 << 26;
+#[cfg(test)]
+pub const DESCHOIST: u32 = 1 << 27;
+#[cfg(test)]
+pub const MEMFENCE: u32 = 1 << 28;
+/// The D2 passes' test bits.
+#[cfg(test)]
+pub const D2_TEST: u32 = BARRIER | LDSRANGE | WAVESPLIT | DESCHOIST | MEMFENCE;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED | DXIL_OPT | EXACT;
+pub const MODULE: u32 =
+    DEAD | FOLD | REUSE | FACTS | LOADS | FIXED | DXIL_OPT | EXACT | APART | VODKA;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST;
-/// The passes when `LARP_SHADER_OPT` is unset: all but [`DXIL_OPT`]'s and [`EXACT`].
-pub const DEFAULT: u32 = ALL & !DXIL_OPT & !EXACT;
+/// The passes when `LARP_SHADER_OPT` is unset: all but [`DXIL_OPT`]'s, [`EXACT`], [`APART`]
+/// and [`VODKA`]'s.
+pub const DEFAULT: u32 = ALL & !DXIL_OPT & !EXACT & !APART & !VODKA;
+
+mod vodka;
+
+/// Structural metadata supplied by `Shader::finish` to D2 module passes.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OptContext {
+    pub is_compute: bool,
+    pub is_mesh: bool,
+    pub threads: Option<[u32; 3]>,
+    pub wave_size: Option<u32>,
+    pub host_wave: u32,
+    pub title_lds_dwords: u32,
+    pub total_lds_dwords: u32,
+}
 
 /// What the instructions a module writes use, of the features a shader
 /// declares by flag (the validator's "flags must match usage").
@@ -351,11 +438,34 @@ enum UsageCall {
 
 /// The blocks reached from the entry, each after the blocks that dominate
 /// it, and each block's children in the dominator tree.
-struct Tree {
-    order: Vec<usize>,
-    children: Vec<Vec<usize>>,
+pub(super) struct Tree {
+    pub(super) order: Vec<usize>,
+    pub(super) children: Vec<Vec<usize>>,
     /// Per block: the reached blocks that branch to it, once per edge.
-    preds: Vec<Vec<usize>>,
+    pub(super) preds: Vec<Vec<usize>>,
+    /// Per block: its immediate dominator (the entry its own; `usize::MAX` not reached).
+    pub(super) idom: Vec<usize>,
+    /// Per block: its depth in the tree (the entry 0).
+    depth: Vec<usize>,
+    /// Per block: its place in `order` (`usize::MAX` not reached; the D2 passes).
+    pub(super) rpo: Vec<usize>,
+}
+
+impl Tree {
+    /// Whether block `a` dominates block `b` (both reachable).
+    pub(super) fn dominates(&self, a: usize, mut b: usize) -> bool {
+        if self.rpo[a] == usize::MAX || self.rpo[b] == usize::MAX {
+            return false;
+        }
+        while self.rpo[b] > self.rpo[a] {
+            let parent = self.idom[b];
+            if parent == b || parent == usize::MAX {
+                break;
+            }
+            b = parent;
+        }
+        b == a
+    }
 }
 
 /// The comparison that holds exactly when `p` does not (floats 0-15,
@@ -398,7 +508,7 @@ impl Facts {
     }
 }
 
-fn mask(bits: u32) -> u64 {
+pub(super) fn mask(bits: u32) -> u64 {
     if bits >= 64 { !0 } else { (1 << bits) - 1 }
 }
 
@@ -412,7 +522,7 @@ fn signed(bits: u32, x: u64) -> i64 {
 }
 
 /// What `v` stands for after the replacements so far.
-fn resolve(repl: &[Option<V>], mut v: V) -> V {
+pub(super) fn resolve(repl: &[Option<V>], mut v: V) -> V {
     while let V::Inst(i) = v {
         match repl[i as usize] {
             Some(r) => v = r,
@@ -423,7 +533,7 @@ fn resolve(repl: &[Option<V>], mut v: V) -> V {
 }
 
 /// Replaces every value `op` reads by `f` of it.
-fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
+pub(super) fn map_operands(op: &mut Op, mut f: impl FnMut(V) -> V) {
     match op {
         Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
             *a = f(*a);
@@ -482,9 +592,32 @@ pub(super) fn effect(f: &Func) -> Effect {
 
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
+    #[cfg(test)]
     pub(crate) fn optimise(&mut self, passes: u32) {
+        self.optimise_in(passes, false);
+    }
+
+    /// [`Self::optimise`] of a compute program that requires waves of 32 lanes (`wave32`),
+    /// which [`SCAN`] asks for.
+    #[cfg(test)]
+    pub(crate) fn optimise_in(&mut self, passes: u32, wave32: bool) {
+        self.optimise_full(passes, wave32, &OptContext::default());
+    }
+
+    /// [`Self::optimise`] with what the shader is, for the D2 passes (their tests).
+    #[cfg(test)]
+    pub(crate) fn optimise_with(&mut self, passes: u32, ctx: &OptContext) {
+        self.optimise_full(passes, false, ctx);
+    }
+
+    /// [`Self::optimise`] of a program: a compute program that requires waves of 32 lanes
+    /// (`wave32`), which [`SCAN`] asks for, and what the shader is (`ctx`), which the D2 passes
+    /// (`LARP_SHADER_D2`, on by default, after the others) read.
+    pub(crate) fn optimise_full(&mut self, passes: u32, wave32: bool, ctx: &OptContext) {
+        // vodka's passes that join the rounds below.
+        let in_rounds = passes & (SELECT_TREES | CFG | WIDE | HEAP_HOIST | WAVE_UNIFORM | WATERFALL | SCAN);
         let rounds = |m: &mut Self| {
-            if passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
+            if passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 || in_rounds != 0 {
                 // Values merged in one round can make two joins the same in
                 // the next (a loop's registers that only go round), and a
                 // branch that goes one way leaves blocks with one way in.
@@ -492,6 +625,9 @@ impl Module {
                     let mut changed = m.merge(passes);
                     if passes & FOLD != 0 {
                         changed |= m.prune();
+                    }
+                    if in_rounds != 0 {
+                        changed |= m.vodka_round(in_rounds, wave32);
                     }
                     if !changed {
                         break;
@@ -504,8 +640,43 @@ impl Module {
         if passes & LICM != 0 && self.hoist_loop_invariants() {
             rounds(self);
         }
+        if passes & (DIAMONDS | LINEAR) != 0 {
+            self.vodka_blocks(passes);
+        }
+        // (a test names the D2 passes by their bits; the switch, on by default, is not read)
+        #[cfg(test)]
+        let d2 = passes & D2_TEST != 0;
+        #[cfg(not(test))]
+        let d2 = super::super::shader_d2();
+        if d2 {
+            let mut d2_changed = false;
+            d2_changed |= self.pass_wavesplit(ctx);
+            d2_changed |= self.pass_ldsrange(ctx);
+            d2_changed |= self.pass_deschoist(ctx);
+            d2_changed |= self.pass_barrier(ctx);
+            d2_changed |= self.pass_memfence(ctx);
+            if d2_changed && passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
+                for _ in 0..4 {
+                    let mut changed = self.merge(passes);
+                    if passes & FOLD != 0 {
+                        changed |= self.prune();
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+            }
+        }
         if passes & DEAD != 0 {
             self.drop_dead();
+        }
+        if passes & (NARROW | BARRIERS) != 0 {
+            self.vodka_last(passes);
+        }
+        // A pass of vodka's can take the last call of a function away; its declaration, left,
+        // is refused by the validator.
+        if passes & VODKA != 0 && passes & DEAD == 0 {
+            self.drop_unused_functions();
         }
     }
 
@@ -533,7 +704,7 @@ impl Module {
         seen
     }
 
-    fn dominator_tree(&self) -> Tree {
+    pub(super) fn dominator_tree(&self) -> Tree {
         let n = self.blocks.len();
         let succs = |b: usize| successors(self.blocks[b].term);
         // Reverse postorder, as `write` lays the blocks out.
@@ -602,13 +773,18 @@ impl Module {
             }
         }
         let mut children = vec![Vec::new(); n];
+        let mut depth = vec![0; n];
         for &b in &order[1..] {
             children[idom[b]].push(b);
+            depth[b] = depth[idom[b]] + 1;
         }
         Tree {
             order,
             children,
             preds,
+            idom,
+            depth,
+            rpo: number,
         }
     }
 
@@ -655,7 +831,7 @@ impl Module {
         }
     }
 
-    fn int_bits(&self, ty: Ty) -> Option<u32> {
+    pub(super) fn int_bits(&self, ty: Ty) -> Option<u32> {
         match self.types[ty.0 as usize] {
             TypeDef::Int(bits) => Some(bits),
             _ => None,
@@ -1444,7 +1620,7 @@ impl Module {
     }
 
     /// What kind of instruction `i` is for merging.
-    fn class(&self, effects: &[Effect], i: u32) -> Effect {
+    pub(super) fn class(&self, effects: &[Effect], i: u32) -> Effect {
         match &self.insts[i as usize].op {
             Op::Bin(..)
             | Op::Cast(..)
@@ -1725,10 +1901,48 @@ impl Module {
         moved
     }
 
+    /// [`APART`]: per instruction, how the handles `createHandleFromHeap` makes with it as
+    /// their index take it: bit 1 uniform (`nonUniform` 0), bit 2 non-uniform, 0 none.
+    fn heap_index_kinds(&self) -> Vec<u8> {
+        let mut kinds = vec![0u8; self.insts.len()];
+        for blk in &self.blocks {
+            for &id in &blk.body {
+                let Some(Inst { op: Op::Call(f, args), .. }) = self.insts.get(id as usize) else {
+                    continue;
+                };
+                if self.funcs.get(*f as usize).is_none_or(|func| func.name != "dx.op.createHandleFromHeap") {
+                    continue;
+                }
+                let (Some(&V::Inst(index)), Some(&flag)) = (args.get(1), args.get(3)) else {
+                    continue;
+                };
+                if let Some(kind) = kinds.get_mut(index as usize) {
+                    *kind |= if self.int_k(flag).is_some_and(|(_, n)| n == 0) { 1 } else { 2 };
+                }
+            }
+        }
+        kinds
+    }
+
     fn merge(&mut self, passes: u32) -> bool {
         if self.blocks.is_empty() {
             return false;
         }
+        // [`APART`]: empty (nothing kept apart) unless asked for.
+        let mut index_kinds = if passes & APART != 0 { self.heap_index_kinds() } else { Vec::new() };
+        // Whether `i` and the value `first` it would become index handles of different kinds;
+        // if not, `first` takes `i`'s kinds when `i` becomes it.
+        let kept_apart = |kinds: &mut [u8], i: u32, first: V| -> bool {
+            let (V::Inst(f), Some(&a)) = (first, kinds.get(i as usize)) else {
+                return false;
+            };
+            let Some(b) = kinds.get_mut(f as usize) else { return false };
+            if a != 0 && *b != 0 && a != *b {
+                return true;
+            }
+            *b |= a;
+            false
+        };
         let effects = self.effects();
         let tree = self.dominator_tree();
         let fixed = (passes & FIXED != 0).then(|| (!self.stores_to_buffers(), self.fixed_funcs()));
@@ -1842,10 +2056,11 @@ impl Module {
                     // that of another.
                     key.push((ty.0 as usize, V::Global(u32::MAX)));
                     match joins.get(&key) {
-                        Some(&first) => {
+                        Some(&first) if !kept_apart(&mut index_kinds, p, first) => {
                             repl[p as usize] = Some(first);
                             changed = true;
                         }
+                        Some(_) => {}
                         None => {
                             joins.insert(key, V::Inst(p));
                         }
@@ -1891,13 +2106,13 @@ impl Module {
                 };
                 if unchanging {
                     match known.get_or_insert(&self.insts, &self.types, i) {
-                        Lookup::Hit(first) => {
+                        Lookup::Hit(first) if !kept_apart(&mut index_kinds, i, first) => {
                             repl[i as usize] = Some(first);
                             changed = true;
                             continue;
                         }
+                        Lookup::Hit(_) | Lookup::Unkeyable => {}
                         Lookup::Inserted(hash) => known_undo.push((hash, i)),
-                        Lookup::Unkeyable => {}
                     }
                 }
                 // Reads of memory, and wave operations (the same lanes run
@@ -1905,6 +2120,7 @@ impl Module {
                 if passes & LOADS != 0
                     && matches!(class, Effect::Reads | Effect::Lanes)
                     && let Lookup::Hit(first) = read.get_or_insert(&self.insts, &self.types, i)
+                    && !kept_apart(&mut index_kinds, i, first)
                 {
                     repl[i as usize] = Some(first);
                     changed = true;
@@ -3203,5 +3419,109 @@ mod exact_tests {
             assert_eq!(b1, b2, "seed {seed}");
             assert!(b1.starts_with(b"BC\xC0\xDE"));
         }
+    }
+}
+
+/// [`APART`] (`LARP_HEAP_INDEX_GUARD`, LarpCity #1723).
+#[cfg(test)]
+mod heap_index_tests {
+    use super::*;
+    use crate::emit::shader::Shader;
+
+    /// What 4, 16 and 64 run with, without dead code (the handles here have no use).
+    const MERGES: u32 = FOLD | REUSE | LOADS | FIXED;
+
+    /// The module's `createHandleFromHeap` calls: (index, `nonUniform`).
+    fn heap_handles(m: &Module) -> Vec<(V, u64)> {
+        let mut out = Vec::new();
+        for blk in &m.blocks {
+            for &i in &blk.body {
+                let Op::Call(f, args) = &m.insts[i as usize].op else { continue };
+                if m.funcs[*f as usize].name == "dx.op.createHandleFromHeap" {
+                    out.push((args[1], m.int_k(args[3]).expect("a constant flag").1));
+                }
+            }
+        }
+        out
+    }
+
+    /// Two handles on two copies of one index (`size_view_handle`'s shape): the first uniform,
+    /// the second non-uniform or not.
+    fn two_handles(second_nonuniform: bool) -> Shader {
+        let mut s = Shader::new(false);
+        let (b, i32t) = (s.entry, s.t.i32);
+        let tid = s.op(b, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+        let k4 = s.m.i32(4);
+        let first = s.m.bin(b, Bin::Add, tid, k4);
+        let second = s.m.bin(b, Bin::Add, tid, k4);
+        assert_ne!(first, second);
+        s.heap_handle(b, first, false, false, (0x100b, 0));
+        s.heap_handle(b, second, false, second_nonuniform, (0x100b, 0));
+        s.m.terminate(b, Term::Ret);
+        s
+    }
+
+    #[test]
+    fn a_uniform_and_a_non_uniform_heap_index_stay_two_with_the_guard() {
+        // Without it: the size query's index merged into the loads' (the shape AMD faults on).
+        let mut s = two_handles(true);
+        s.m.optimise(MERGES);
+        let h = heap_handles(&s.m);
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].0, h[1].0, "merged without the guard");
+        assert_eq!((h[0].1, h[1].1), (0, 1));
+        // With it: two indices.
+        let mut s = two_handles(true);
+        s.m.optimise(MERGES | APART);
+        let h = heap_handles(&s.m);
+        assert_eq!(h.len(), 2);
+        assert_ne!(h[0].0, h[1].0, "kept apart with the guard");
+        assert_eq!((h[0].1, h[1].1), (0, 1));
+        // What leads to them is still one (only the index itself stays two).
+        let ops: Vec<String> = [h[0].0, h[1].0]
+            .iter()
+            .map(|&v| {
+                let V::Inst(i) = v else { panic!("{v:?}") };
+                format!("{:?}", s.m.insts[i as usize].op)
+            })
+            .collect();
+        assert_eq!(ops[0], ops[1]);
+    }
+
+    #[test]
+    fn handles_of_one_kind_merge_with_the_guard_as_without() {
+        let mut s = two_handles(false);
+        s.m.optimise(MERGES | APART);
+        // One index, so one handle.
+        assert_eq!(heap_handles(&s.m).len(), 1);
+    }
+
+    /// The guard on changes nothing in a program without handles of both kinds on one index:
+    /// the same bytes as with it off.
+    #[test]
+    fn the_guard_leaves_other_programs_byte_identical() {
+        let passes = DEFAULT & MODULE;
+        let written = |mut m: Module, passes: u32| {
+            m.optimise(passes);
+            m.single_latches();
+            m.write()
+        };
+        for seed in 0..50u64 {
+            let off = written(super::tests::build_random_module(seed), passes);
+            let on = written(super::tests::build_random_module(seed), passes | APART);
+            assert_eq!(off, on, "seed {seed}");
+        }
+        let off = written(two_handles(false).m, passes);
+        let on = written(two_handles(false).m, passes | APART);
+        assert_eq!(off, on);
+    }
+
+    /// The one program held to fewer passes for #1723 by default: every default pass but 4, 16
+    /// and 64, as `LARP_SHADER_OPT=43` gives every program.
+    #[test]
+    fn the_faulting_particle_program_runs_without_the_merges() {
+        let passes = crate::emit::by_hash::opt_passes_of(0xc1ee_e35d_bc50_a9ef);
+        assert_eq!(passes, Some(DEFAULT & !REUSE & !LOADS & !FIXED));
+        assert_eq!(passes, Some(43));
     }
 }

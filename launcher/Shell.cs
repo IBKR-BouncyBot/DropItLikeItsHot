@@ -1,5 +1,5 @@
-﻿// The launcher's window (1.4): tabs down the left (System, Settings, Add-ons, Saves, Console at the top; Play at the
-// bottom), the tab shown beside them, centred on a wide window with its help as a column beside it, and the status
+﻿// The launcher's window (1.4): tabs down the left (Play, System, Settings, Add-ons, Saves, Console; GitHub at the
+// bottom; the VISE page is reached from Add-ons), the tab shown beside them, centred on a wide window with its help as a column beside it, and the status
 // line at the bottom. The window can be resized, follows the scaling of the display it is on, Windows' text size and
 // High Contrast, and opens at a size that fits the screen. Each tab is a file of its own (Page*.cs, partial methods
 // here: a tab's file left out leaves its tab out). What a run does (the shader heap, preparing shaders, starting and
@@ -36,7 +36,8 @@ namespace Larp
 
         // A tab: its name, its page, its entry in the sidebar, the value beside the entry, what it does when shown, and
         // whether the help card is beside it.
-        class Tab { public string Name; public Stack Body; public Control Top; public NavButton Nav; public Func<string> Meta; public Action Shown; public bool Help; }
+        // Under: the sidebar tab a page belongs to (the VISE page: "Add-ons"), whose entry stays lit; null: in the sidebar.
+        class Tab { public string Name; public Stack Body; public Control Top; public NavButton Nav; public Func<string> Meta; public Action Shown; public bool Help; public string Under; }
         readonly List<Tab> tabs = new List<Tab>();
         int current;
         bool building, laying, busy;
@@ -52,9 +53,12 @@ namespace Larp
         string cardName;   // the card larp runs on (Machine.Card, once a session; null: none found) and its GB
         double cardGb;
         string startLine;  // the status line's text at the start (settings for this PC, a warning)
-        // The last run's end: its exit code (null: no run ended in this session) and larp's last "Error: " line.
+        // The last run's end: its exit code (null: no run ended in this session, or its note dismissed), larp's last
+        // "Error: " line and the run's part of crashes.log (ExitCodes.ReadCrash); when it started and its process.
         int? lastCode;
-        string lastError = "";
+        string lastError = "", lastCrash = "";
+        DateTime runStarted;
+        int runPid;
 
         // The screenshots: no first-start questions, no update check, never activated.
         public static bool Quiet;
@@ -78,7 +82,7 @@ namespace Larp
             // The first start's console-defaults question (ConsolePresets.FirstRun), decided before anything is seeded or
             // read: a player with settings from before is not asked.
             string larpAt = Settings.LarpExe();
-            askDefaults = ConsolePresets.FirstRun(store, larpAt != null && File.Exists(Settings.IniFile(store, larpAt)));
+            askDefaults = ConsolePresets.FirstRun(store, larpAt != null && Seed.FromBefore(Settings.IniFile(store, larpAt)));
             SeedUserFolder();
             Pull();
             // The theme picked (Settings > Advanced: Theme, Accent colour; F10 may have changed it in settings.ini), before
@@ -98,11 +102,12 @@ namespace Larp
             startLine = set != null && warning.Length > 0 ? set + " " + warning : set ?? (warning.Length > 0 ? warning : null);
             Build();
             FitToScreen();
-            // The last size, place and maximised state (Placement), while still wholly on a connected display.
-            Rectangle? saved = Placement.Restore(store.Get(Placement.Key, ""), Scaling.Dpi / 96f, Array.ConvertAll(Screen.AllScreens, x => x.WorkingArea), MinimumSize);
+            // The last size, place and maximised state (Placement), held to the display it was on.
+            Rectangle? saved = Restored();
             if (saved != null)
             {
                 Bounds = saved.Value;
+                restored = true;
                 if (store.Get(Placement.MaxKey, "") == "1") WindowState = FormWindowState.Maximized;
             }
             watch.Interval = 250;
@@ -135,14 +140,10 @@ namespace Larp
         partial void PageSaves();
         partial void PageConsole();
 
-        // The footer every tab has: the status line, Prepare shaders and Play; above it, "Update to X.Y" when a newer
-        // release is out.
+        // The footer every tab has: the status line, Prepare shaders and Play (a newer release: the banner on Play).
         Area footer;
         Button playButton, prepareButton;
-        CardStack updateBar;
-        Label updateLine;
-        Button updateGo;
-        Label github;
+        Chip github;
         // The newest release when it is newer than this one (null: none, or not asked yet).
         Updates.Release newer;
 
@@ -158,10 +159,11 @@ namespace Larp
             panels.Clear(); tabs.Clear(); refreshers.Clear(); Flows.Widths.Clear();
             BackColor = Theme.Back;
             sidebar = new Area(Theme.Back, true);
-            content = new Panel();
+            content = new PagePanel();
             content.BackColor = Theme.Base;
             content.AutoScroll = true;
             content.HandleCreated += delegate { Theme.DarkScroll(content); };
+            ((PagePanel)content).Fit += delegate { if (!laying && IsHandleCreated) BeginInvoke((MethodInvoker)Relayout); };
             help = new HelpPane();
             help.Resized += delegate { Relayout(); };
             logo = new LogoBox();
@@ -171,11 +173,11 @@ namespace Larp
             devMark.AutoSize = false; devMark.TextAlign = ContentAlignment.MiddleCenter; devMark.Cursor = Cursors.Hand;
             devMark.Click += delegate { ShowTab("Settings"); ShowSettings("Advanced"); };
             // The public repository (no other link: the community server has no address in the launcher or the README).
-            github = Theme.Label("GitHub", Theme.Body, Theme.Dim);
-            github.AutoSize = false; github.TextAlign = ContentAlignment.MiddleCenter; github.Cursor = Cursors.Hand;
-            github.Click += delegate { OpenUrl("https://github.com/" + Updates.Repo); };
-            github.MouseEnter += delegate { github.ForeColor = Theme.Text; };
-            github.MouseLeave += delegate { github.ForeColor = Theme.Dim; };
+            // Drawn as the tab shown is, always (1.4 test: a bare word read as a label).
+            github = new Chip("GitHub");
+            github.Current = true;
+            github.AccessibleRole = AccessibleRole.Link; github.AccessibleDescription = "Opens the project's page in the browser.";
+            github.Picked += delegate { OpenUrl("https://github.com/" + Updates.Repo); };
             sidebar.Controls.AddRange(new Control[] { logo, brand, versionLabel, devMark, github });
 
             footer = new Area(Theme.Base, false);
@@ -189,23 +191,14 @@ namespace Larp
             prepareButton.Click += delegate { Precompile(false, null); };
             EventHandler prepareHelp = delegate { help.Set("Prepare shaders", "Translates the game's shaders and makes the pipelines now, with a progress bar, checking every one. Play does this by itself when something changed."); };
             prepareButton.MouseEnter += prepareHelp;
+            prepareButton.Enter += prepareHelp;   // and reached with Tab (1.4 review)
             playButton = Theme.Button("Play", true);
             ((FlatButton)playButton).PlayMark = true;
             playButton.Click += delegate { Play(); };
             footer.Controls.AddRange(new Control[] { status, prepareButton, playButton });
 
-            updateBar = new CardStack();
-            updateLine = Theme.Label("", Theme.Body, Theme.Text);
-            updateGo = Theme.Button("Update", true);
-            updateGo.Height = Flows.ButtonH;
-            updateGo.Click += delegate { InstallUpdate(); };
-            Button notes = Do("What's new", delegate { if (newer != null) OpenUrl(newer.Page); }, "Opens the release's page on GitHub in your browser.");
-            updateBar.Add(updateLine, Buttons(updateGo, notes));
-            updateBar.Visible = false;
-
             Controls.Add(content);
             Controls.Add(help);
-            Controls.Add(updateBar);
             Controls.Add(footer);
             Controls.Add(sidebar);
             PagePlay();
@@ -214,13 +207,12 @@ namespace Larp
             PageAddons();
             PageSaves();
             PageConsole();
+            PageVise();   // last: not in the sidebar, so Ctrl+1 to Ctrl+6 stay the sidebar's tabs
             refreshers.Add(delegate
             {
                 playButton.Enabled = !busy && Settings.LarpExe() != null;
                 prepareButton.Enabled = !busy && Settings.LarpExe() != null;
                 playButton.Text = game != null ? "Playing" : precompiling != null ? "Preparing" : "Play";
-                updateBar.Visible = newer != null;
-                if (newer != null) { updateLine.Text = "dilih-stable " + newer.Version + " is out (this is " + Updates.Current + "). Your settings, saves, shaders and add-ons are kept."; updateGo.Text = "Update to " + newer.Version; }
             });
             ResumeLayout();
             building = false;
@@ -230,6 +222,7 @@ namespace Larp
             ShowTab(shown < 0 ? 0 : shown);
             Busy(busy);
             AcceptButton = playButton;
+            ShortcutTips();
             if (status.Text.Length == 0) status.Text = startLine ?? ReadyLine();
         }
 
@@ -257,6 +250,8 @@ namespace Larp
             body.Add(parts);
             body.Visible = false;
             content.Controls.Add(body);
+            // A tab without the help card: its buttons' help as tooltips (as 1.3.4).
+            if (!withHelp) foreach (Control c in parts) Tips(c);
             NavButton nav = new NavButton(name);
             Tab t = new Tab { Name = name, Body = body, Nav = nav, Meta = meta, Shown = shown, Help = withHelp };
             tabs.Add(t);
@@ -274,7 +269,7 @@ namespace Larp
             for (int n = 0; n < tabs.Count; n++)
             {
                 tabs[n].Body.Visible = n == current;
-                tabs[n].Nav.Current = n == current;
+                tabs[n].Nav.Current = n == current || tabs[n].Name == tabs[current].Under;
                 if (tabs[n].Top != null) tabs[n].Top.Visible = n == current;
             }
             help.Set(tabs[current].Name, HelpPane.Hint);
@@ -287,7 +282,7 @@ namespace Larp
         int Px(int pixels) { return Theme.S(pixels); }
 
         // Every part placed for the window's size now: the sidebar; then, right of it, the tab's fixed strip (if any), its
-        // page (scrolling), its help (a column beside the page on a wide window, else docked under it), "Update to X.Y"
+        // page (scrolling), its help (a column beside the page on a wide window, else docked under it)
         // and the footer.
         void Relayout()
         {
@@ -303,7 +298,7 @@ namespace Larp
                 versionLabel.Location = new Point(brand.Right + Px(8), y + (Px(26) - versionLabel.PreferredHeight) / 2 + 1);
                 sidebar.Rules = new int[] { 72 };
                 y = Px(96);
-                foreach (Tab t in tabs) { t.Nav.SetBounds(Px(16), y, side - Px(32), navH); y += navH + Px(4); }
+                foreach (Tab t in tabs) { if (t.Under != null) continue; t.Nav.SetBounds(Px(16), y, side - Px(32), navH); y += navH + Px(4); }
                 int linkH = Theme.Body.Height + Px(16);
                 github.SetBounds(Px(16), h - Px(20) - linkH, side - Px(32), linkH);
                 devMark.SetBounds(Px(16), github.Top - devMark.PreferredHeight - Px(12), side - Px(32), devMark.PreferredHeight + Px(4));
@@ -325,12 +320,6 @@ namespace Larp
                 status.SetBounds(x0, 0, Math.Max(Px(40), prepareButton.Left - Px(12) - x0), footerH);
 
                 int bottom = h - footerH - Px(8);
-                if (newer != null)
-                {
-                    int uh = Flows.Place(updateBar, side + x0, 0, total);
-                    updateBar.Top = bottom - uh;
-                    bottom -= uh + Px(12);
-                }
                 // The fixed strip over the page.
                 int top = 0;
                 if (shown.Top != null) { int th = Flows.Place(shown.Top, side + x0, Px(16), bodyW); top = Px(16) + th + Px(4); }
@@ -345,37 +334,91 @@ namespace Larp
                     pageBottom = help.Top - Px(12);
                 }
                 content.SetBounds(side, top, region, Math.Max(Px(40), pageBottom - top));
+                // The page never scrolls sideways: it is laid out to the panel's width, so a sideways offset left from
+                // a layout of another size (a window made smaller, a control scrolled into view) is taken back.
+                if (content.AutoScrollPosition.X != 0) content.AutoScrollPosition = new Point(0, -content.AutoScrollPosition.Y);
                 Point scroll = content.AutoScrollPosition;
-                Flows.Place(shown.Body, x0 + scroll.X, Px(20) + scroll.Y, bodyW);
+                Flows.Place(shown.Body, x0, Px(20) + scroll.Y, bodyW);
                 if (shown.Help && column)
                 {
+                    // As tall as its text, at most the room down to the footer (it scrolls inside beyond that).
+                    // Its top level with the page's first card (Play's settings, a Settings page's first rows), not
+                    // with the page's title (owner 12-12).
                     help.Column = true;
-                    help.SetBounds(side + x0 + bodyW + pad, top + Px(20), Px(HelpW), Math.Max(Px(120), bottom - top - Px(20)));
+                    help.Width = Px(HelpW);
+                    int at = top + Px(20) + FirstCard(shown.Body);
+                    int room = Math.Max(Px(120), bottom - at);
+                    help.SetBounds(side + x0 + bodyW + pad, at, Px(HelpW), Math.Min(room, Math.Max(Px(80), help.Natural)));
                     help.BringToFront();
                 }
             }
             finally { laying = false; }
         }
 
-        // The size it opens at: as large as its layout wants, within 90% of the screen's working area; never smaller
-        // than what still shows a page.
+        // Where the first card of `body` starts, from the body's top (0: none): a card on a card's surface, a row of
+        // cards, or a panel of settings rows.
+        static int FirstCard(Stack body)
+        {
+            int at;
+            return Card(body, out at) ? at : 0;
+        }
+
+        // A Settings page is a stack in the tab's stack: looked into, as far down as the first card.
+        static bool Card(Stack s, out int at)
+        {
+            at = 0;
+            foreach (Control c in s.Controls)
+            {
+                if (!s.Showing(c) || !c.Visible) continue;
+                if (c is CardStack || c is Card || c is Columns || c is OptionsPanel) { at = Math.Max(0, c.Top); return true; }
+                int inner;
+                if (c is Stack && Card((Stack)c, out inner)) { at = Math.Max(0, c.Top) + inner; return true; }
+            }
+            return false;
+        }
+
+        // The size it opens at (Placement.Default): the layout's own, the page and its help column side by side and
+        // Play's rows and status whole, at the display's scaling and Windows' text size, within 85% of the working area
+        // of the display with the mouse, centred there; never smaller than what still shows a page. (1.4 layout pass:
+        // it was 920 x 760 at 100%, the help under the page, within 90%.)
         void FitToScreen()
         {
             Rectangle work = Screen.FromPoint(Cursor.Position).WorkingArea;
-            Size want = new Size(Px(920), Px(760));
-            Size size = new Size(Math.Min(want.Width, work.Width * 9 / 10), Math.Min(want.Height, work.Height * 9 / 10));
-            MinimumSize = new Size(Math.Min(Px(640), work.Width), Math.Min(Px(460), work.Height));
-            Size = size;
-            Location = new Point(work.X + (work.Width - size.Width) / 2, work.Y + (work.Height - size.Height) / 2);
+            Size want = new Size(Px(SideW + 3 * PadW + MaxW + HelpW) + SystemInformation.VerticalScrollBarWidth, Px(880));
+            MinimumSize = Least(work);
+            Bounds = Placement.Default(work, want, MinimumSize);
         }
+
+        // The smallest window at this scaling, held to the working area `work` (FitToScreen and a display change alike).
+        Size Least(Rectangle work) { return new Size(Math.Min(Px(640), work.Width), Math.Min(Px(460), work.Height)); }
+
+        // The saved placement at this scaling (null: none, or on no display now).
+        bool restored;   // the window opened at a saved placement
+        Rectangle? Restored()
+        {
+            return Placement.Restore(store.Get(Placement.Key, ""), Scaling.Dpi / 96f, Array.ConvertAll(Screen.AllScreens, x => x.WorkingArea), MinimumSize);
+        }
+
+        // Background work's results for the window's thread, kept until the window has a handle (UiQueue.cs).
+        UiQueue ui;
+        UiQueue Ui { get { if (ui == null) ui = new UiQueue(this); return ui; } }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            Ui.Flush();
             Theme.DarkFrame(Handle);
             // The display the window opened on may have another scaling than the main one.
             float dpi = Scaling.DpiOf(Handle);
-            if (Math.Abs(dpi - Scaling.Dpi) > 0.5f) { Scaling.Dpi = dpi; Theme.Load(); Build(); FitToScreen(); }
+            if (Math.Abs(dpi - Scaling.Dpi) > 0.5f)
+            {
+                Scaling.Dpi = dpi; Theme.Load(); Build();
+                // A restored placement stays (1.4 review: it was replaced by the default size), at this scaling.
+                FormWindowState state = WindowState;
+                FitToScreen();
+                Rectangle? saved = restored ? Restored() : null;
+                if (saved != null) { WindowState = FormWindowState.Normal; Bounds = saved.Value; WindowState = state; }
+            }
         }
 
         [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
@@ -389,7 +432,8 @@ namespace Larp
                 Theme.Load();
                 Build();
                 Rect r = (Rect)Marshal.PtrToStructure(m.LParam, typeof(Rect));
-                MinimumSize = new Size(Px(640), Px(460));
+                // Held to the display it is moving to, as FitToScreen (1.4 review: unclamped it could be larger).
+                MinimumSize = Least(Screen.FromRectangle(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom)).WorkingArea);
                 SetBounds(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
                 m.Result = IntPtr.Zero;
                 return;
@@ -482,10 +526,27 @@ namespace Larp
         // A button: its text in the help while the mouse or the keyboard is on it.
         Button Do(string text, Action act, string about) { return Do(text, act, about, ButtonKind.Secondary); }
 
+        // Do()'s buttons and their help, for the tooltips of a tab without the help card (AddTab).
+        readonly Dictionary<Control, string> doHelp = new Dictionary<Control, string>();
+        readonly ToolTip buttonTips = new ToolTip();
+
+        void Tips(Control c)
+        {
+            string about;
+            if (doHelp.TryGetValue(c, out about)) buttonTips.SetToolTip(c, about);
+            foreach (Control child in c.Controls) Tips(child);
+        }
+
+        // The tooltip a button has (null: none), for the tests.
+        public string TipOf(Control c) { string t = buttonTips.GetToolTip(c); return t.Length == 0 ? null : t; }
+
         Button Do(string text, Action act, string about, ButtonKind kind)
         {
             Button b = Theme.Button(text, kind);
+            if (about != null) doHelp[b] = about;
             b.Height = Flows.ButtonH;
+            // A screen reader reads the button's text (it follows the text when that changes) and this after it.
+            b.AccessibleDescription = Speak.First(about);
             EventHandler say = delegate { help.Set(text, about); };
             b.MouseEnter += say;
             b.Enter += say;
@@ -503,37 +564,46 @@ namespace Larp
 
         // ---- the first start ----
 
-        // Looks for the game before any dialog, then asks at most one question: bring things over from an older
+        // Looks for the game before any dialog, then asks at most one question (and, once, whether to check for updates at
+        // each start): bring things over from an older
         // version (when one is beside this one), else the game's .exe when it was not found.
         void Startup()
         {
             string larp = Settings.LarpExe();
             if (larp == null) { Say("larp.exe is not beside this launcher (nor in a bin folder beside it).", true); return; }
-            CpuLevel.Warm(larp);   // larp.exe or larp-v3.exe for Play (CpuLevel.cs), asked off this thread
+            CpuLevel.Warm(larp);   // larp.exe or larp-avx2.exe for Play (CpuLevel.cs), asked off this thread
             if (!File.Exists(store.Get("game_exe", "")))
             {
                 string found = GameFinder.Find(Settings.Root(larp));
                 if (found != null) { store.Set("game_exe", found); SaveStore(); Say("Found the game: " + found); Fill(); }
             }
-            if (seededSaves != null) { Ask.Tell(this, "Your saves", seededSaves); seededSaves = null; }
+            // Said on the status line, not in a window of its own: at most one question a start (1.4 test).
+            if (seededSaves != null) { Say(seededSaves); Store.Note(seededSaves); seededSaves = null; }
             List<string> tidied = Relocate.Tidy(Settings.Root(larp), Application.ExecutablePath, DateTime.Now);
             if (tidied.Count > 0)
             {
-                string said = "Files of the version before that 1.4 no longer uses were moved into update\\old-files-*: " + string.Join(", ", tidied.ToArray()) + ".";
-                Store.Note(said);
-                Say(said);
+                Say("Program files of an older version that this one no longer uses were deleted: " + string.Join(", ", tidied.ToArray()) + ".");
             }
             string source;
-            if (Relocate.FirstStart(this, store, Settings.Root(larp), Carried)) { }
+            bool asked = Relocate.Ask(this, store, Settings.Root(larp), delegate(string said) { Say(said); }, Carried);
+            if (asked) { /* the start's one question was the data folder's */ }
             else if (CarryOver.ShouldAsk(store, CarryOver.Here(), out source)) CarryOver.FirstStart(this, store, Carried);
             else if (askDefaults && store.Get(ConsolePresets.Key, "").Length == 0) PickDefaults(true);
             else if (!File.Exists(store.Get("game_exe", ""))) PickGame();
             FindPads();
+            // Asked once, at the first start (owner 12-12): no request to GitHub before a Yes.
+            if (Updates.Unanswered(store))
+            {
+                Updates.Answer(store, Ask.Choose(this, "Updates", Updates.AskText, 1, "Yes", "No"));
+                Fill();
+            }
             if (Updates.Wanted(store)) CheckForUpdate();
+            else Store.Note("update check at start: off (" + Updates.Why(store) + "), nothing asked");
         }
 
-        // The user folder (Settings.UserDir) made from this install where it lacks something (Seed.Data): at the start and
-        // at each Play. What it did goes into the launcher's log; copied saves are also said once, at the first start.
+        // The data folder made from this install's data\ where it lacks something (Seed.Data): at the start and at each
+        // Play. Nothing when it is the install's own (the default); a Data folder chosen elsewhere, or 1.4.0's in the user
+        // folder, gets the install's saves (when it has none) and settings.ini. What it did goes into the launcher's log; copied saves are also said once, at the first start.
         string seededSaves;
         void SeedUserFolder()
         {
@@ -541,7 +611,7 @@ namespace Larp
             if (larp == null || Quiet) return;   // (the screenshots: nothing written)
             Seed.Result r;
             try { r = Seed.Data(Path.Combine(Settings.Root(larp), "data"), Settings.DataDir(store), Seed.BuiltInIni()); }
-            catch (Exception e) { Store.Note("the user folder could not be made from the install: " + e.Message); return; }
+            catch (Exception e) { Store.Note("the data folder could not be made from the install: " + e.Message); return; }
             foreach (string line in r.Lines) Store.Note(line);
             if (r.Saves > 0) seededSaves = r.Lines[0];
         }
@@ -671,17 +741,23 @@ namespace Larp
             ThreadPool.QueueUserWorkItem(delegate
             {
                 int code = -1;
+                string refused = null;
                 try
                 {
                     ProcessStartInfo i = new ProcessStartInfo(larp, "nvprofile");
                     i.UseShellExecute = elevated; i.CreateNoWindow = true; i.WindowStyle = ProcessWindowStyle.Hidden;
                     i.WorkingDirectory = Path.GetDirectoryName(larp);
-                    if (elevated) i.Verb = "runas";
-                    // With runas, Start returns once Windows' question is answered: the 60 s are larp's own.
-                    using (Process p = Process.Start(i)) { if (p != null) code = p.WaitForExit(60000) ? p.ExitCode : -2; }
+                    // With runas, Start returns once Windows' question is answered: the 60 s are larp's own. As
+                    // administrator only the program this version came with (AdminRun).
+                    if (elevated) code = AdminRun.Start(i, 60000, out refused);
+                    else
+                    {
+                        AdminRun.NoVise(i);
+                        using (Process p = Process.Start(i)) { if (p != null) code = p.WaitForExit(60000) ? p.ExitCode : -2; }
+                    }
                 }
-                catch (Exception) { }   // Win32Exception 1223: the rights were refused; any other: not started
-                try { BeginInvoke((MethodInvoker)delegate { Busy(false); Say(""); then(code); }); }
+                catch (Exception ex) { Store.Warn("larp nvprofile was not started (the rights refused, or it failed)", ex); }   // Win32Exception 1223: the rights were refused; any other: not started
+                try { BeginInvoke((MethodInvoker)delegate { Busy(false); Say(""); if (refused != null) Ask.Tell(this, "NVIDIA shader heap", refused + "\n\nUnpack this version's package again into its folder (your data\\ and cache\\ stay), then try again."); then(code); }); }
                 catch (InvalidOperationException) { }   // the window closed meanwhile
             });
         }
@@ -717,7 +793,7 @@ namespace Larp
         {
             string larp = Settings.LarpExe();
             if (larp == null) { Say("larp.exe is not beside this launcher."); return; }
-            larp = CpuLevel.Choose(store, larp).Exe;   // the driver profile names the program Play starts
+            larp = CpuLevel.ChooseNow(store, larp).Exe;   // the driver profile names the program Play starts
             NvprofileAsking(larp, delegate(int code, bool asked)
             {
                 Heap(code, asked);
@@ -820,7 +896,7 @@ namespace Larp
                 then();
                 return;
             }
-            larp = CpuLevel.Choose(store, larp).Exe;   // the driver profile names the program Play starts
+            larp = CpuLevel.ChooseNow(store, larp).Exe;   // the driver profile names the program Play starts
             Nvprofile(larp, false, delegate(int code)
             {
                 bool ask = HeapAskNow(code, store.Get("heap", ""));
@@ -890,7 +966,7 @@ namespace Larp
             try
             {
                 Directory.CreateDirectory(env["LARP_CACHE_DIR"]);
-                precompiling = Prepare.Start(this, Start(CpuLevel.Choose(store, larp).Exe, args.ToString(), env), Path.Combine(Store.LogDir, "precompile.log"), then != null, delegate(int code, bool cancelled)
+                precompiling = Prepare.Start(this, Start(CpuLevel.ChooseNow(store, larp).Exe, args.ToString(), env), Path.Combine(Store.LogDir, "precompile.log"), then != null, delegate(int code, bool cancelled)
                 {
                     precompiling = null;
                     Busy(false);
@@ -971,7 +1047,40 @@ namespace Larp
             // Mouse and keyboard's bindings.ini beside larp.exe, made from the default layout the first time.
             bool madeBindings = false;
             try { madeBindings = KeyBindings.Ensure(Settings.ShippedBindings(larp)); }
-            catch (Exception) { }
+            catch (Exception ex) { Store.Warn("bindings.ini could not be made from the default layout", ex); }
+            // 1.4.1's keyboard fixes reach a bindings.ini made before (once; launcher.ini keymap_topup_141): the default
+            // layout's new lines added where the file has no line of that name, its own lines kept as written.
+            if (store.Get("keymap_topup_141", "") != "1")
+            {
+                try
+                {
+                    string keys = Settings.BindingsFile(store, opts, larp);
+                    if (keys != null)
+                    {
+                        int added = KeyBindings.TopUpFile(keys, KeyBindings.TopUp141);
+                        if (added > 0) Say("bindings.ini: " + added + " keys of 1.4.1 added (outfit tabs Tab / Q, nitrous on Shift held, the arrow keys in car minigames); your own keys are kept.");
+                        store.Set("keymap_topup_141", "1");
+                        SaveStore();
+                    }
+                }
+                catch (Exception ex) { Store.Warn("bindings.ini could not be brought up to 1.4.1's keys", ex); }
+            }
+            // The first 1.4.1 top-up's shop lines (Tab and Q fired both shop steps in the wardrobe) taken out again where
+            // they are as it wrote them (once; launcher.ini keymap_shop_141); its own flag, as players already have that one.
+            if (store.Get("keymap_shop_141", "") != "1")
+            {
+                try
+                {
+                    string keys = Settings.BindingsFile(store, opts, larp);
+                    if (keys != null)
+                    {
+                        KeyBindings.DropShop141File(keys);
+                        store.Set("keymap_shop_141", "1");
+                        SaveStore();
+                    }
+                }
+                catch (Exception ex) { Store.Warn("bindings.ini's 1.4.1 shop lines could not be taken out", ex); }
+            }
             SeedUserFolder();
             if (seededSaves != null) { Say(seededSaves); seededSaves = null; }
             Dictionary<string, string> env = Settings.Environment_(store, opts, larp);
@@ -996,7 +1105,7 @@ namespace Larp
                 foreach (KeyValuePair<string, string> p in env) parts.Add(p.Key + "=" + p.Value);
                 parts.Sort(StringComparer.Ordinal);
                 log.WriteLine(scrub("# launcher " + Application.ProductVersion + "; display=" + Settings.Value(store, opts, "display") + " " + Settings.Value(store, opts, "window") + "; " + string.Join(" ", parts.ToArray())));
-                CpuLevel.Choice cpu = CpuLevel.Choose(store, larp);
+                CpuLevel.Choice cpu = CpuLevel.ChooseNow(store, larp);
                 log.WriteLine(scrub("> " + cpu.Name + " " + arguments));
                 log.WriteLine("# CPU build: " + cpu.Line);
                 if (Settings.Dev(store)) log.WriteLine("# DEVELOPER MODE on (LARP_DEV=1): every settings guard is off; this run's problems may come from settings locked for players");
@@ -1017,7 +1126,9 @@ namespace Larp
                 };
                 p2.OutputDataReceived += on;
                 p2.ErrorDataReceived += on;
+                runStarted = DateTime.Now;
                 p2.Start();
+                runPid = p2.Id;
                 p2.BeginOutputReadLine(); p2.BeginErrorReadLine();
                 game = p2;
                 try
@@ -1025,7 +1136,7 @@ namespace Larp
                     string pr = Settings.Value(store, opts, "priority");
                     game.PriorityClass = pr == "high" ? ProcessPriorityClass.High : pr == "above" ? ProcessPriorityClass.AboveNormal : ProcessPriorityClass.Normal;
                 }
-                catch (Exception) { }
+                catch (Exception ex) { Store.Warn("the run's process priority could not be set", ex); }
                 window = IntPtr.Zero;
                 placed = 0;
                 lastCode = null;
@@ -1066,10 +1177,18 @@ namespace Larp
         {
             try
             {
-                game.WaitForExit();   // its output read to the end
+                // Its output read to the end, but never a hang of the window's thread (1.4 review): 5 s at most.
+                if (!game.WaitForExit(5000)) Store.Warn("larp's output was not read to the end within 5 s; its last error line may be missing");
                 return ExitCodes.LastError(logPath);
             }
             catch (Exception) { return ""; }
+        }
+
+        // larp's crashes.log, beside the game's settings.ini (null: no larp.exe).
+        string CrashesFile()
+        {
+            string larp = Settings.LarpExe();
+            return larp == null ? null : Path.Combine(Path.GetDirectoryName(Settings.IniFile(store, larp)), "crashes.log");
         }
 
         // ---- while the game runs (every 250 ms) ----
@@ -1083,6 +1202,7 @@ namespace Larp
                 try { code = game.ExitCode; } catch (InvalidOperationException) { }
                 lastCode = code;
                 lastError = code != 0 ? LastError() : "";
+                lastCrash = code != 0 ? ExitCodes.ReadCrash(CrashesFile(), runStarted, runPid) : "";
                 Ended("larp ended (code " + code + ")." + (lastError.Length > 0 ? " " + lastError : "") + " Log: " + Path.GetFileName(logPath));
                 return;
             }

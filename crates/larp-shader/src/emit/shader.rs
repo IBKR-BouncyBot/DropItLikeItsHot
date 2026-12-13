@@ -876,6 +876,13 @@ impl Shader {
     pub fn finish(mut self) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
+        // `LARP_FAST_FP` (`super::fast_fp`): `fast` where the writer may, the
+        // position, depth, clip and cull outputs' cones kept strict (`bitcode::fastfp`).
+        if super::fast_fp() {
+            self.m.set_fast_fp(true);
+            let strict = self.outputs.iter().enumerate().filter(|(_, o)| super::bitcode::strict_kind(u32::from(o.kind))).map(|(id, _)| id as u32);
+            self.m.set_strict_outputs(strict.collect());
+        }
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
@@ -891,7 +898,23 @@ impl Shader {
         }
         let passes = if adjusted > 0 { passes | super::bitcode::opt::FOLD | super::bitcode::opt::DEAD } else { passes };
         if passes != 0 {
-            self.m.optimise(passes);
+            // (`SCAN` asks for a compute program that requires waves of 32.)
+            let wave32 = self.threads.is_some() && self.mesh.is_none() && self.wave_size == Some(32);
+            // What the shader is, for the D2 passes (`LARP_SHADER_D2`; with it off not read).
+            let ctx = if super::shader_d2() {
+                super::bitcode::opt::OptContext {
+                    is_compute: self.threads.is_some() && self.mesh.is_none() && self.geometry.is_none(),
+                    is_mesh: self.mesh.is_some(),
+                    threads: self.threads,
+                    wave_size: self.wave_size,
+                    host_wave: if super::host_uses_wave32() { 32 } else { 64 },
+                    title_lds_dwords: self.lds_dwords,
+                    total_lds_dwords: self.lds_dwords,
+                }
+            } else {
+                super::bitcode::opt::OptContext::default()
+            };
+            self.m.optimise_full(passes, wave32, &ctx);
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::WAVE_OPS, used.wave_ops),
@@ -914,6 +937,10 @@ impl Shader {
                 if used.wave_ops {
                     self.flags |= flags::WAVE_OPS;
                 }
+            }
+            // `SCAN`'s lookup is made of wave operations.
+            if passes & super::bitcode::opt::SCAN != 0 && used.wave_ops {
+                self.flags |= flags::WAVE_OPS;
             }
         }
         let mut resources = None;
@@ -1581,9 +1608,12 @@ mod first_lane_tests {
     /// A whole pixel program: a raw buffer view picked from the heap at an index read from
     /// the user data (uniform, not a constant), written once. With the switch it passes the
     /// validator (where `dxil.dll` is) and declares wave operations, the first lane's read
-    /// surviving the clean-up; without it nothing changes.
+    /// surviving the clean-up; without it nothing changes. With 1.4's clean-up passes
+    /// (`LARP_VODKA_PASSES=0`): vodka's, on by default since 1.4.1, take out a first-lane read
+    /// of a value every lane holds alike, as this one is.
     #[test]
     fn a_pixel_program_with_the_first_lane_read_validates() {
+        let was_passes = crate::emit::TEST_SHADER_OPT.replace(Some(super::super::bitcode::opt::DEFAULT));
         let build = |first_lane: bool| {
             let mut s = Shader::new(true);
             let b = s.entry;
@@ -1603,6 +1633,7 @@ mod first_lane_tests {
         };
         let (on, on_ops) = build(true);
         let (off, off_ops) = build(false);
+        crate::emit::TEST_SHADER_OPT.set(was_passes);
         assert!(reads_first_lane(&on_ops), "{on_ops:?}");
         assert!(!reads_first_lane(&off_ops), "{off_ops:?}");
         let features = |dxil: &[u8]| {

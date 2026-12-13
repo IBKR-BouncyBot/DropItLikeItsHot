@@ -13,13 +13,10 @@ To report a problem, press **Save a bug report** in the launcher (one zip on you
   it grows over a play session. Reports say it is worse above 1080p.
 - **Known:** it is not caused by the ray-traced sun shadow setting (seen at Low, Medium and High).
   The cause is not found yet; the community repository has no fix either.
-- **Fix: Soft shadows on Low** (F10, or `shadow_soft_shadows = low` in `%LOCALAPPDATA%\dilih-stable\data\7952987A\settings.ini`). A
-  player found it; the tiles come from the soft-shadow pass above Low. From the next version larp sets Low
-  when the setting is left at default (the game's own value is High); a value you pick is kept.
 - Other things players tried: RT local shadows on Low, Texture detail at full, Series S mode.
 - **Being tested:** larp now runs the translated `CS_ShadowRenderTiledCascades` (191ecaed66eea3b1), as DILIH did,
-  in place of its hand-written replacement, where the block edges first show. If it holds, soft shadows and RT local
-  shadows can go above Low again, which also gives hair its shadow back (bleached hair in sun on Low).
+  in place of its hand-written replacement, where the block edges first show. If it holds, RT local shadows can go
+  above Low again, which also gives hair its shadow back (bleached hair in sun on Low).
   `LARP_NVIDIA_SHADOW_REPLACE=1` brings the replacement back.
 - If the blocks only show while shaders are still compiling and clear after a minute, that is the
   shader warm-up, not this bug.

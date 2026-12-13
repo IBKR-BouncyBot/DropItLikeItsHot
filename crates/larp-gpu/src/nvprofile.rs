@@ -35,6 +35,7 @@
 //!   Play on an NVIDIA card and, where it says so, asks once and runs it
 //!   again as administrator (one prompt of Windows'; its Advanced page's
 //!   button "Set NVIDIA shader heap (admin)" does the same on demand;
+//!   since 1.4 one run writes both CPU builds, `larp.exe` and `larp-avx2.exe` beside it ([`write`]);
 //!   the package's `configure.cmd` did too, until 1.4). At each start the game takes the same
 //!   steps ([`apply`]): with the setting there they read and write nothing.
 //!
@@ -327,8 +328,73 @@ fn ok(status: i32, call: &str) -> Result<(), Refused> {
 /// comment), through `api`. With `dry` (`LARP_NVPROFILE=report`) only the
 /// reads are made: no profile or application is created, no setting set
 /// and the database not saved; what would be done is returned.
+/// [`write_for`] this program and the other CPU build beside it (`larp.exe` and `larp-avx2.exe`, 1.4: the launcher
+/// starts either, and the driver's profile goes by the program's file), in one run, so one administrator prompt
+/// covers both. The result is this program's, with `added` and the value before of any program that changed.
+/// Every program is written even when one fails (1.4 review: one refusal left the other unwritten); the first
+/// failure is returned, naming each program that failed.
 fn write(api: &Api, dry: bool) -> Result<Done, Refused> {
     let path = std::env::current_exe().map_err(|e| format!("the program's path: {e}"))?;
+    let mut programs = vec![path.clone()];
+    programs.extend(programs_beside(&path));
+    let mut all: Option<Done> = None;
+    let mut failed: Vec<(String, Refused)> = Vec::new();
+    for program in &programs {
+        let name = program.file_name().and_then(|n| n.to_str()).unwrap_or("?").to_string();
+        match write_for(api, dry, program) {
+            Ok(done) => merge(&mut all, done),
+            Err(e) => failed.push((name, e)),
+        }
+    }
+    finish(all, failed)
+}
+
+/// `done` (one program's) into `all`: the first is the result; any later that changed adds its `added` and value before.
+fn merge(all: &mut Option<Done>, done: Done) {
+    let Some(a) = all.as_mut() else {
+        *all = Some(done);
+        return;
+    };
+    if done.added || done.before != done.now {
+        a.added |= done.added;
+        a.made_profile |= done.made_profile;
+        if a.before == a.now {
+            a.before = done.before;
+        }
+    }
+    a.present &= done.present;
+}
+
+/// The written result, or (any program failed) the failures, each program named: `larp-avx2.exe: <why>; ...`, with
+/// the first one's NVAPI status.
+fn finish(all: Option<Done>, failed: Vec<(String, Refused)>) -> Result<Done, Refused> {
+    if failed.is_empty() {
+        return all.ok_or_else(|| Refused::from("no program was written"));
+    }
+    let status = failed[0].1.status;
+    let mut why: Vec<String> = failed.iter().map(|(n, e)| format!("{n}: {}", e.why)).collect();
+    if all.is_some() {
+        why.push("the other program was written".to_string());
+    }
+    Err(Refused { why: why.join("; "), status })
+}
+
+/// The CPU builds' programs in the folder of `path`, other than it, that are there.
+fn programs_beside(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Some(dir) = path.parent() else { return Vec::new() };
+    others(path.file_name().and_then(|n| n.to_str()).unwrap_or(""))
+        .into_iter()
+        .map(|name| dir.join(name))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
+/// The CPU builds' file names but `this` (case-insensitive).
+fn others(this: &str) -> Vec<&'static str> {
+    ["larp.exe", "larp-avx2.exe"].into_iter().filter(|n| !n.eq_ignore_ascii_case(this)).collect()
+}
+
+fn write_for(api: &Api, dry: bool, path: &std::path::Path) -> Result<Done, Refused> {
     let file = path.file_name().and_then(|n| n.to_str()).ok_or("the program's file name is not text")?;
     let mut full = path.to_str().and_then(text).ok_or("the program's path does not fit an NVAPI string")?;
     let name = text(file).ok_or("the program's file name does not fit an NVAPI string")?;
@@ -585,6 +651,29 @@ mod tests {
             assert!(NEEDS_ADMINISTRATOR.contains(way), "{way}");
         }
         assert!(!NEEDS_ADMINISTRATOR.contains("  "), "a line join left a double space");
+    }
+
+    #[test]
+    fn both_cpu_builds_are_written() {
+        assert_eq!(others("larp.exe"), vec!["larp-avx2.exe"]);
+        assert_eq!(others("LARP-AVX2.EXE"), vec!["larp.exe"]);
+        assert_eq!(others("host.exe"), vec!["larp.exe", "larp-avx2.exe"]);
+        assert!(programs_beside(std::path::Path::new("Z:\\no\\such\\larp.exe")).is_empty());
+    }
+
+    #[test]
+    fn a_failed_program_is_named_and_the_other_still_counts() {
+        let done = |added, before, now| Done { added, made_profile: false, present: true, before, now };
+        let mut all = None;
+        merge(&mut all, done(false, 5, 5));
+        merge(&mut all, done(true, 1, 5));
+        let a = all.as_ref().expect("merged");
+        assert!(a.added && a.before == 1 && a.now == 5);
+        let failed = vec![("larp-avx2.exe".to_string(), Refused { why: "NvAPI_DRS_SaveSettings: status -137".into(), status: -137 })];
+        let e = finish(all, failed).err().expect("refused");
+        assert_eq!(e.why, "larp-avx2.exe: NvAPI_DRS_SaveSettings: status -137; the other program was written");
+        assert_eq!(e.status, -137);
+        assert!(finish(None, Vec::new()).is_err());
     }
 
     #[test]

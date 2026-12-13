@@ -96,11 +96,18 @@ namespace Larp
             Same("marks: soft shadows high tag", RenderMarks.Tag("shadow_soft_shadows", "high") ?? "(none)", "(none)");
             Same("marks: structures ultra+", RenderMarks.Warning(new Opt(Group.Picture, "t", "Ray-tracing structure quality", "default", new string[] { "default", "ultra+" }, new string[] { "Default", "Ultra+" }, "") { Ini = "bvh_quality" }, "ultra+"),
                 "Ray-tracing structure quality ultra+: not a console default. Apply anyway?");
-            // Unmarked: larp's default (soft shadows Low), a console's (soft shadows High), default.
+            // Unmarked: larp's default (soft shadows Low, 1.3 to 1.4 and again 1.4.1), a console's (soft shadows High), default.
             foreach (string[] k in new string[][] { new string[] { "shadow_soft_shadows", "low" }, new string[] { "shadow_soft_shadows", "high" }, new string[] { "bvh_quality", "high" }, new string[] { "rt_local_shadows", "default" } })
                 Same("marks: " + k[0] + " " + k[1] + " asks nothing", RenderMarks.Why(k[0], k[1]) ?? "(none)", "(none)");
+            Same("marks: soft shadows medium", RenderMarks.Why("shadow_soft_shadows", "medium") ?? "(none)", "Soft shadows medium: not a console default");
             // The Ray tracing row: Auto and Low ask nothing; Ultra, High and Medium name what they set.
             Opt rays = Array.Find(opts, o => o.Key == "raytracing");
+            // The package's settings.ini (what a new user folder starts from) reads as Ray tracing Auto and larp's own
+            // soft shadows (Low): each key at default (1.4; a written bvh_quality = low read as Custom, the structures Low
+            // on Series X too).
+            Dictionary<string, string> packaged = GameIni.Read(Path.Combine(repo, @"package\data\7952987A\settings.ini"));
+            foreach (string k in new List<string>(rays.Inis) { "shadow_soft_shadows" })
+                Same("package settings.ini: " + k + " at default", packaged.ContainsKey(k) ? packaged[k] : "default", "default");
             Same("marks: ray tracing auto", RenderMarks.Warning(rays, "auto") ?? "(none)", "(none)");
             Same("marks: ray tracing low", RenderMarks.Warning(rays, "low") ?? "(none)", "(none)");
             Same("marks: ray tracing custom", RenderMarks.Warning(rays, "custom") ?? "(none)", "(none)");
@@ -212,7 +219,7 @@ namespace Larp
             Same("mode: a stored value no list has is Keyboard & Mouse", Settings.Value(Stored("controls", "keyboard+pad"), opts, "controls") + " " + Settings.PadOnly(Stored("controls", "keyboard+pad")), "kbm False");
             // Controller: LARP_CONTROLS=pad, and none of the keyboard and mouse rows' variables.
             Same("mode: Controller", Env(Stored("controls", Settings.PadMode, "mouse_confine", "off", "vehicle_auto_center", "off"), opts),
-                "LARP_CONTROLS=pad LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=1");
+                "LARP_CONTROLS=pad LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("mode: Keyboard & Mouse keeps the mouse rows", Env(Stored("controls", "kbm", "mouse_confine", "off"), opts).Contains("LARP_MOUSE_CONFINE=0") + " " + Env(Stored("controls", "kbm"), opts).Contains("LARP_CONTROLS"), "True False");
             // The prompts row stays in both: Automatic sets nothing (larp follows the device; with Controller the pad's pictures).
             Same("mode: the prompts are the row's", Env(Stored("controls", Settings.PadMode, "prompts", "playstation"), opts).Contains("LARP_PROMPTS=playstation") + " " + Env(Stored("controls", Settings.PadMode), opts).Contains("LARP_PROMPTS"), "True False");
@@ -299,9 +306,8 @@ namespace Larp
                 string kept = CarryOver.Carry(Path.Combine(b, "data"), Path.Combine(here, "data"), false, now, n => counted += n, () => false);
                 Same("carry: data copied, old kept, backup made", Path.GetFileName(kept) + " " + File.Exists(Path.Combine(b, @"data\7952987A\saves\0009000000000001\slot")) + " " + CarryOver.HasSaves(Path.Combine(here, "data")) + " " + (counted == CarryOver.Size(Path.Combine(b, "data"))),
                     "data.before-carry-over-20261207-1530 True True True");
-                Same("carry: still asked while the user folder has no saves", CarryOver.ShouldAsk(new Store(), here, out source).ToString(), "True");
-                Seed.Data(Path.Combine(b, "data"), Settings.DataDefault(), null);
-                Same("carry: no question once the user folder has saves", CarryOver.ShouldAsk(new Store(), here, out source).ToString(), "False");
+                // The data folder is this install's own (owner 12-12): with the saves carried in, no question.
+                Same("carry: no question once this install has saves", CarryOver.ShouldAsk(new Store(), here, out source).ToString(), "False");
                 Same("carry: cache moved", CarryOver.Carry(Path.Combine(b, "cache"), Path.Combine(here, "cache"), true, now, n => { }, () => false) + " " + Directory.Exists(Path.Combine(b, "cache")) + " " + File.Exists(Path.Combine(here, @"cache\pipelines.bin")), " False True");
                 // The rows from the carried settings.ini: its values in, a key this version lacks ignored, a row it lacks at its default.
                 Store rows = Stored("synced", "1");
@@ -355,9 +361,11 @@ namespace Larp
                 Same("bindings: made from the default the first time", KeyBindings.Ensure(shipped) + " " + KeyBindings.Ensure(shipped) + " " + (File.ReadAllText(shipped).Replace("\r\n", "\n") == def.Replace("\r\n", "\n")), "True False True");
                 Dictionary<string, string> env = Settings.Environment_(new Store(), opts, larp);
                 string v;
-                Same("bindings: Play turns native mouse and keyboard on by default",
-                    env["LARP_MNK"] + " " + env["LARP_NATIVE_INPUT"] + " " + (env["LARP_MNK_BINDINGS"] == shipped) + " " + (env["LARP_NATIVE_BINDINGS"] == shipped) + " " + env["LARP_MENU_POINTER"] + " " + env.ContainsKey("LARP_MAP_MOUSE"),
-                    "1 1 True True hover False");
+                Same("bindings: Play turns native mouse and keyboard on by default, the menus' hover pointer not (1.4.1)",
+                    env["LARP_MNK"] + " " + env["LARP_NATIVE_INPUT"] + " " + (env["LARP_MNK_BINDINGS"] == shipped) + " " + (env["LARP_NATIVE_BINDINGS"] == shipped) + " " + env.ContainsKey("LARP_MENU_POINTER") + " " + env.ContainsKey("LARP_MAP_MOUSE"),
+                    "1 1 True True False False");
+                Same("bindings: the hover pointer is a Further switch to opt in",
+                    Settings.Environment_(Stored("extra", "LARP_MENU_POINTER=hover"), opts, larp)["LARP_MENU_POINTER"], "hover");
                 Same("bindings: off gives none", Settings.Environment_(Stored("mnk", "off"), opts, larp).TryGetValue("LARP_NATIVE_INPUT", out v).ToString() + " " + given(Stored("mnk", "off")), "False (none)");
                 Same("bindings: mouse kept in the window unless off", Settings.Environment_(Stored("mouse_confine", "off"), opts, larp)["LARP_MOUSE_CONFINE"] + " " + env.ContainsKey("LARP_MOUSE_CONFINE"), "0 False");
                 Touch(mine, "MenuMouse = off\r\nA = Space\r\n", 0);
@@ -395,6 +403,10 @@ namespace Larp
                 Same("bug report: scrub", BugReport.Scrub(File.ReadAllText(Path.Combine(logs, "larp-3.log")), "bob", @"C:\Users\Bob"), @"save at C:\Users\<user>\AppData and c:/users/<user>/x, not C:\Users\Bobby");
                 Same("bug report: scrub a profile elsewhere", BugReport.Scrub(@"D:\Profiles\bob\game.exe D:\\Profiles\\bob\\x", "bob", @"D:\Profiles\bob"), @"D:\Profiles\<user>\game.exe D:\\Profiles\\<user>\\x");
                 // precompile.log and the game's log, line by line as the launcher writes them (issue #309).
+                // A renamed account: the profile folder keeps the old name, taken out too (1.4 review).
+                Same("bug report: scrub a renamed account's folder", BugReport.Scrub(@"C:\Users\oldname\x and c:/users/oldname/y and C:\Users\bob\z", "bob", @"C:\Users\oldname"), @"C:\Users\<user>\x and c:/users/<user>/y and C:\Users\<user>\z");
+                Same("bug report: log lines of a renamed account", BugReport.LineScrub("bob", @"C:\Users\oldname")(@"C:\Users\oldname\larp"), @"C:\Users\<user>\larp");
+                Same("bug report: no save notes", BugReport.NoNotes("[launcher]\r\nheap=set\r\nsave_note.main.Player=my words\r\nui=dark\r\n"), "[launcher]\r\nheap=set\r\nui=dark\r\n");
                 Func<string, string> scrubLine = BugReport.LineScrub("bob", @"C:\Users\Bob");
                 Same("log lines: precompile's folder", scrubLine(@"precompile: blobs into C:\Users\Bob\AppData\Local\larp\cache\pipelines\0a1b"), @"precompile: blobs into C:\Users\<user>\AppData\Local\larp\cache\pipelines\0a1b");
                 Same("log lines: the switches' line", scrubLine(@"# launcher 1.3.3; LARP_CACHE_DIR=C:\Users\bob\AppData\Local\larp\cache LARP_LOG_DIR=c:/users/BOB/logs"), @"# launcher 1.3.3; LARP_CACHE_DIR=C:\Users\<user>\AppData\Local\larp\cache LARP_LOG_DIR=c:/users/<user>/logs");
@@ -641,15 +653,15 @@ namespace Larp
             // The F10 menu's About page: the version (three parts) and the log folder.
             Dictionary<string, string> about = Settings.Environment_(new Store(), opts, @"X:\pkg\bin\larp.exe");
             Same("env, F10's About", about["LARP_VERSION"].Split('.').Length + " " + (about["LARP_LOG_DIR"] == Store.LogDir), "3 True");
-            Same("env, nothing chosen", Env(new Store(), opts), "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=1");
+            Same("env, nothing chosen", Env(new Store(), opts), "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("env, every row changed", Env(Stored("resolution", "1280x720", "vignette", "off", "lumasharpen", "0.65", "vibrance", "-0.3", "sharpen_mode", "cas", "log", "warn", "native_menus", "on", "vise", "off"), opts),
                 "LARP_GRAPHICS_MENU=1 LARP_LOG=warn LARP_LUMASHARPEN=0.65 LARP_MFG_UNLOCKER=0 LARP_NO_VIGNETTE=1 LARP_SHARPEN_MODE=cas LARP_VIBRANCE=-0.3 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("env, values no list has", Env(Stored("resolution", "7680x4320", "lumasharpen", "off", "vignette", "menu"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=1");
+                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("further switches, several on a line", string.Join("|", Settings.ExtraItems("LARP_MEMORY_LINE=0 LARP_DRIVER_CACHE_PRESSURE_MB=0\nLARP_CACHE_DIR=C:\\My Games\\x\n# c=1\nreflex=boost")),
                 "LARP_MEMORY_LINE=0|LARP_DRIVER_CACHE_PRESSURE_MB=0|LARP_CACHE_DIR=C:\\My Games\\x|reflex=boost");
             Same("env, further switches", Env(Stored("extra", "reflex=boost\n# no\nLARP_RESOLUTION = 1920x1080"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_REFLEX=boost LARP_RESOLUTION=1920x1080 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=1");
+                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_REFLEX=boost LARP_RESOLUTION=1920x1080 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             // The developer override: DEV=1 in Further switches is LARP_DEV=1, which unlocks every setting in larp.exe.
             Same("env, the developer override", Env(Stored("extra", "DEV=1"), opts).Contains("LARP_DEV=1").ToString(), "True");
             // Locked settings are not shown unless Developer mode is on (owner, 1.3): a held row or one of a single
@@ -706,12 +718,12 @@ namespace Larp
             Same("no row is held", string.Join(",", Array.ConvertAll(Array.FindAll(heldOpts, o => o.Held != null), o => o.Key)), "");
             // "movies" is a row no more (green TV screens): an old saved choice sets nothing.
             Same("env, the other rows changed", Env(Stored("gradient", "off", "overlay", "off", "flare", "off", "dof", "off", "hdr", "on", "mfg_unlocker", "on", "fg_backend", "streamline", "movies", "all", "prompts", "keys", "resolution", "3440x1440", "vignette", "off"), opts),
-                "LARP_FG_BACKEND=streamline LARP_HDR=1 LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=1 LARP_NO_DOF=1 LARP_NO_LENS_FLARE=1 LARP_NO_SCREEN_OVERLAY=1 LARP_NO_VIGNETTE=1 LARP_PROMPTS=keys LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=1");
+                "LARP_FG_BACKEND=streamline LARP_HDR=1 LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=1 LARP_NO_DOF=1 LARP_NO_LENS_FLARE=1 LARP_NO_SCREEN_OVERLAY=1 LARP_NO_VIGNETTE=1 LARP_PROMPTS=keys LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             // #203: Screen gradient is held On (a stored Off sets nothing); its row says why.
             Opt gradient = Array.Find(opts, o => o.Key == "gradient");
             Same("screen gradient held on", gradient.Of(Stored("gradient", "off")) + " " + gradient.Names[0] + " " + (gradient.Disabled != null), "on On (held: #203) True");
             Same("env, the mouse rows", Env(Stored("mouse_confine", "off", "vehicle_auto_center", "off"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_MOUSE_CONFINE=0 LARP_SHARPEN_MODE=nis LARP_VEHICLE_AUTO_CENTER=off LARP_VIBRANCE=0 LARP_VISE=1");
+                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_MOUSE_CONFINE=0 LARP_SHARPEN_MODE=nis LARP_VEHICLE_AUTO_CENTER=off LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             ControlModeTests(opts);
             // The names of Upscaler quality: the render sizes larp makes (dlss.rs render_size), also of a wide size.
             Same("quality names, 1440p", string.Join("|", Settings.QualityNames("2560x1440")), "DLAA 100% \u00B7 2560x1440|Ultra quality 77% \u00B7 1968x1104|Quality 67% \u00B7 1712x960|Balanced 58% \u00B7 1488x832|Performance 50% \u00B7 1280x720|Ultra performance 33% \u00B7 848x480");
@@ -731,7 +743,7 @@ namespace Larp
             Same("shapes", Settings.Shape("2560x1440") + "," + Settings.Shape("3440x1440") + "," + Settings.Shape("2560x1080") + "," + Settings.Shape("5120x1440"), ",21:9,21:9,32:9");
             // The rows the F10 menu has are never given as variables (a variable fixes them there).
             Same("env, F10's rows", Env(Stored("upscaler", "fsr", "upscaler_mode", "dlaa", "framegen", "4x", "fps", "30", "textures", "2 levels down", "sharpening", "0.5", "framegen_by", "fsr", "exposure", "+1.0", "first_person", "on", "hud_scale", "150%", "hud_placement", "screen edges"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=1");
+                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("arguments", Settings.Arguments(Stored("game_exe", @"D:\g\game.exe", "console", "series-s"), opts), "run \"D:\\g\\game.exe\" --console series-s --execute -- -skipToIIS");
             Same("arguments, the intro played", Settings.Arguments(Stored("game_exe", "g.exe", "intro", "play"), opts), "run \"g.exe\" --console series-x --execute");
             Same("arguments, console not in the list", Settings.Arguments(Stored("game_exe", "g.exe", "console", "xbox"), opts), "run \"g.exe\" --console series-x --execute -- -skipToIIS");
@@ -742,9 +754,9 @@ namespace Larp
                 "9PN4LLBR8RCH,9PLVSSH8849X | bad-id, 9PN4LLBR8RC");
             Same("owned ids, none", Settings.OwnedIds("", out dropped) + "|" + dropped, "|");
             Same("env, owned add-ons", Env(Stored("owned_addons", "9pn4llbr8rch, nope"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_OWNED=9PN4LLBR8RCH LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=1");
+                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_OWNED=9PN4LLBR8RCH LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("env, owned add-ons, none valid", Env(Stored("owned_addons", "nope"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=1");
+                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
 
             // The game folder check: shaders.rpf beside the game's .exe.
             string game = Path.Combine(Path.GetTempPath(), "larp-launcher-test-game-" + Guid.NewGuid().ToString("N"));
@@ -859,7 +871,7 @@ namespace Larp
                 // No file yet: one is made with the rows.
                 Settings.Push(Stored("synced", "1", "upscaler", "fsr"), opts, ini);
                 Same("a new settings.ini", File.ReadAllText(ini).Replace("\r\n", "|"),
-                    "[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = default|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|texture_detail = full|exposure = 0.0|upscaler_sharpening = off|first_person = off|rt_clarity = crisp|frame_rate = 60|frame_pacing = smooth|frame_generation = off|scaling_mode = default|upscaler_mode = performance|upscaler = fsr|hdr_tonemap = off|resolution = 2560x1440|");
+                    "[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = default|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|texture_detail = full|exposure = 0.0|upscaler_sharpening = off|first_person = off|rt_clarity = off|frame_rate = 60|frame_pacing = off|frame_generation = off|scaling_mode = default|upscaler_mode = performance|upscaler = fsr|hdr_tonemap = off|resolution = 2560x1440|");
                 File.WriteAllText(ini, "; larp's settings\n[picture]\nupscaler = dlss-rr ; mine\nupscaler_mode = default\nframe_rate = 40\ngamma = 12\ntexture_detail = 0.25\n[untested]\nwater_quality = high\n");
                 Store s = Stored("synced", "1", "upscaler_mode", "quality", "fps", "60");
                 Settings.Pull(s, opts, ini);
@@ -867,7 +879,7 @@ namespace Larp
                 s.Set("framegen", "2x");
                 Settings.Push(s, opts, ini);
                 Same("pushed", File.ReadAllText(ini).Replace("\r\n", "|"),
-                    "; larp's settings|[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = default|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|exposure = 0.0|upscaler_sharpening = off|first_person = off|rt_clarity = crisp|frame_pacing = smooth|frame_generation = 2x|scaling_mode = default|hdr_tonemap = off|resolution = 2560x1440|upscaler = dlss-rr ; mine|upscaler_mode = quality|frame_rate = 40|gamma = 12|texture_detail = full|[untested]|water_quality = high|");
+                    "; larp's settings|[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = default|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|exposure = 0.0|upscaler_sharpening = off|first_person = off|rt_clarity = off|frame_pacing = off|frame_generation = 2x|scaling_mode = default|hdr_tonemap = off|resolution = 2560x1440|upscaler = dlss-rr ; mine|upscaler_mode = quality|frame_rate = 40|gamma = 12|texture_detail = full|[untested]|water_quality = high|");
                 DateTime written = File.GetLastWriteTimeUtc(ini);
                 Settings.Push(s, opts, ini);
                 Same("nothing changed, nothing written", File.GetLastWriteTimeUtc(ini).Ticks.ToString(), written.Ticks.ToString());
@@ -894,6 +906,35 @@ namespace Larp
                 Same("haptics off again stays off", Settings.Value(carried, opts, "ds_haptics") + "," + GameIni.Read(ini)["ds_haptics"], "off,off");
                 Store fresh = Stored("synced", "1");
                 Same("haptics on for a new player", Settings.Value(fresh, opts, "ds_haptics"), "on");
+                // 1.4.1: 1.4's written default, crisp, becomes off once (launcher.ini and settings.ini) with a
+                // launcher.log line; crisp chosen after that stays; other keys are left alone.
+                File.WriteAllText(ini, "[picture]\nrt_clarity = crisp\nds_haptics = off\n");
+                Store crisp = Stored("synced", "1", "haptics_on_13", "1", "rt_clarity", "crisp");
+                Settings.Pull(crisp, opts, ini);
+                string clarityLog = Path.Combine(Store.LogDir, "launcher.log");
+                Same("clarity carried off", Settings.Value(crisp, opts, "rt_clarity") + "," + GameIni.Read(ini)["rt_clarity"] + "," + GameIni.Read(ini)["ds_haptics"] + "," + crisp.Get("clarity_off_141", ""), "off,off,off,1");
+                Same("clarity carried off: logged", (File.Exists(clarityLog) && File.ReadAllText(clarityLog).Contains("RT denoiser clarity set to Off")).ToString(), "True");
+                File.WriteAllText(ini, "[picture]\nrt_clarity = crisp\n");
+                Settings.Pull(crisp, opts, ini);
+                Same("clarity crisp again stays crisp", Settings.Value(crisp, opts, "rt_clarity") + "," + GameIni.Read(ini)["rt_clarity"], "crisp,crisp");
+                Store offAlready = Stored("synced", "1", "rt_clarity", "off");
+                File.WriteAllText(ini, "[picture]\nrt_clarity = off\n");
+                Settings.Pull(offAlready, opts, ini);
+                Same("clarity off: flag set, still off", Settings.Value(offAlready, opts, "rt_clarity") + "," + offAlready.Get("clarity_off_141", ""), "off,1");
+                // 1.4.1: 1.4's written default, smooth pacing, becomes off once (launcher.ini and settings.ini) with a
+                // launcher.log line; smooth chosen after that stays; cap (a player's choice) is left alone.
+                File.WriteAllText(ini, "[picture]\nframe_pacing = smooth\nrt_clarity = crisp\n");
+                Store smooth = Stored("synced", "1", "clarity_off_141", "1", "pacing", "smooth");
+                Settings.Pull(smooth, opts, ini);
+                Same("pacing carried off", Settings.Value(smooth, opts, "pacing") + "," + GameIni.Read(ini)["frame_pacing"] + "," + GameIni.Read(ini)["rt_clarity"] + "," + smooth.Get("pacing_off_141", ""), "off,off,crisp,1");
+                Same("pacing carried off: logged", File.ReadAllText(clarityLog).Contains("Frame pacing set to Off").ToString(), "True");
+                File.WriteAllText(ini, "[picture]\nframe_pacing = smooth\n");
+                Settings.Pull(smooth, opts, ini);
+                Same("pacing smooth again stays smooth", Settings.Value(smooth, opts, "pacing") + "," + GameIni.Read(ini)["frame_pacing"], "smooth,smooth");
+                File.WriteAllText(ini, "[picture]\nframe_pacing = cap\n");
+                Store capped = Stored("synced", "1", "pacing", "cap");
+                Settings.Pull(capped, opts, ini);
+                Same("pacing cap kept", Settings.Value(capped, opts, "pacing") + "," + GameIni.Read(ini)["frame_pacing"] + "," + capped.Get("pacing_off_141", ""), "cap,cap,1");
                 // 1.3 (owner): the controller's camera button held for first person, a Controls row, off by default;
                 // On goes to settings.ini as pad_first_person_hold, and F10's change comes back in.
                 Opt hold = Array.Find(opts, o => o.Key == "pad_first_person_hold");
@@ -929,7 +970,7 @@ namespace Larp
                 Store sized = Stored("synced", "1", "resolution", "2560x1440");
                 Settings.Pull(sized, opts, ini);
                 Same("F10's custom size pulled", sized.Get("resolution", ""), "3200x1800");
-                // 1.4: Frame pacing, Smooth by default, has no frame-rate cap; the Frame rate cap row is greyed out until
+                // 1.4: Frame pacing, Off by default (1.4.1; Smooth before), has no frame-rate cap; the Frame rate cap row is greyed out until
                 // it is Cap (F10's cap comes in), and its value still goes to settings.ini for Cap.
                 File.WriteAllText(ini, "[picture]\nframe_pacing = cap\nframe_rate = 30\n");
                 Store paced = Stored("synced", "1");
@@ -940,7 +981,12 @@ namespace Larp
                 Same("pacing: smooth greys the cap row out (the window's greyed-row rule)", Settings.Paced(pacedRows, paced) + "|" + HelpText.Why(Array.Find(pacedRows, o => o.Key == "fps"), paced), Settings.FpsNeedsCap + "|" + Settings.FpsNeedsCap);
                 Settings.Push(paced, pacedRows, ini);
                 Same("pacing: smooth written, the cap kept", GameIni.Read(ini)["frame_pacing"] + "," + GameIni.Read(ini)["frame_rate"], "smooth,30");
-                Same("pacing: smooth by default", Settings.Value(Stored("synced", "1"), pacedRows, "pacing"), "smooth");
+                Same("pacing: off by default", Settings.Value(Stored("synced", "1"), pacedRows, "pacing"), "off");
+                // After the once-only move to off (pacing_off_141), a settings.ini that says smooth (F10's) keeps it.
+                File.WriteAllText(ini, "[picture]\nframe_pacing = smooth\n");
+                Store keptSmooth = Stored("synced", "1", "pacing_off_141", "1");
+                Settings.Pull(keptSmooth, pacedRows, ini);
+                Same("pacing: the file's smooth kept", Settings.Value(keptSmooth, pacedRows, "pacing"), "smooth");
                 // RC4.1: the upscalers' auto exposure, off by default; F10's on comes in.
                 File.WriteAllText(ini, "[picture]\nupscaler_auto_exposure = on\n");
                 Store exposed = Stored("synced", "1");
@@ -956,7 +1002,7 @@ namespace Larp
                 Settings.Pull(s, opts, ini);
                 Settings.Push(s, opts, ini);
                 Same("an older launcher's choices", File.ReadAllText(ini).Replace("\r\n", "|"),
-                    "[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = dlss|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|texture_detail = 1 level down|exposure = 0.0|upscaler_sharpening = off|first_person = off|rt_clarity = crisp|frame_pacing = smooth|frame_generation = 3x|scaling_mode = default|hdr_tonemap = off|resolution = 2560x1440|upscaler = dlss|upscaler_mode = performance|frame_rate = 40|");
+                    "[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = dlss|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|texture_detail = 1 level down|exposure = 0.0|upscaler_sharpening = off|first_person = off|rt_clarity = off|frame_pacing = off|frame_generation = 3x|scaling_mode = default|hdr_tonemap = off|resolution = 2560x1440|upscaler = dlss|upscaler_mode = performance|frame_rate = 40|");
                 // From then on the file's (F10's) value comes in. (No rr choice in the old store: Ray Reconstruction's default,
                 // off since 1.4 as in 1.2.4.)
                 File.WriteAllText(ini, File.ReadAllText(ini).Replace("upscaler = dlss\r\n", "upscaler = off\r\n"));
@@ -1115,18 +1161,21 @@ namespace Larp
             Same("vise: files", picked.Trim(), @"vise_core.dll vise.ini+ - - - - - plugins\vise-menu.asi plugins\vise-mnk.asi profiles\1.0.2.1.json scripts\lib\vise_helpers.luau+ mods\stream\README.txt+ licenses\VISE.txt - - - - -");
             bool k;
             Same("vise: another folder refused", (Vise.Target("other/vise_core.dll", top, out k) == null).ToString(), "True");
-            // vise-mnk.asi new: disabled\; a plugin the player moved stays where it is.
+            // A new plugin: off in VISE's plugins\.disabled\; one the player put somewhere stays there (1.4.0's disabled\ too); a
+            // script the player turned off (scripts\.disabled\) is not put back on.
             Same("vise: plugin places", Vise.Place(@"plugins\vise-mnk.asi", r => false) + " " + Vise.Place(@"plugins\vise-mnk.asi", r => r == @"plugins\vise-mnk.asi")
-                + " " + Vise.Place(@"plugins\vise-menu.asi", r => false) + " " + Vise.Place(@"plugins\vise-menu.asi", r => r == @"plugins\disabled\vise-menu.asi") + " " + Vise.Place(@"profiles\1.0.2.1.json", r => false),
-                @"plugins\disabled\vise-mnk.asi plugins\vise-mnk.asi plugins\vise-menu.asi plugins\disabled\vise-menu.asi profiles\1.0.2.1.json");
-            // 1.4: on by default (bundled; LARP_VISE=1); Off is LARP_VISE=0 and stops its proxy too; LARP_VISE=0 typed is off.
-            Same("vise: on by default, and off also stops its proxy", Env(new Store(), opts).Contains("LARP_VISE=1") + " " + Env(new Store(), opts).Contains("VISE_DISABLE_BOOTSTRAP")
+                + " " + Vise.Place(@"plugins\vise-menu.asi", r => false) + " " + Vise.Place(@"plugins\vise-menu.asi", r => r == @"plugins\disabled\vise-menu.asi") + " " + Vise.Place(@"profiles\1.0.2.1.json", r => false)
+                + " " + Vise.Place(@"scripts\x.luau", r => r == @"scripts\.disabled\x.luau") + " " + Vise.Place(@"scripts\x.luau", r => false) + " " + Vise.Place(@"scripts\lib\y.luau", r => false),
+                @"plugins\.disabled\vise-mnk.asi plugins\vise-mnk.asi plugins\.disabled\vise-menu.asi plugins\disabled\vise-menu.asi profiles\1.0.2.1.json scripts\.disabled\x.luau scripts\x.luau scripts\lib\y.luau");
+            // Off by default (owner 12-12; LARP_VISE=0, its proxy stopped too); a stored "on" (picked, or Install) stays on;
+            // LARP_VISE=0 typed is off.
+            Same("vise: off by default, and off also stops its proxy", Env(new Store(), opts).Contains("LARP_VISE=0") + " " + Env(new Store(), opts).Contains("VISE_DISABLE_BOOTSTRAP=1")
                 + " " + Env(Stored("vise", "off"), opts).Contains("VISE_DISABLE_BOOTSTRAP=1") + " " + Env(Stored("vise", "off"), opts).Contains("LARP_VISE=0") + " " + Env(Stored("vise", "on"), opts).Contains("VISE_DISABLE")
-                + " " + Env(Stored("vise", "on", "extra", "LARP_VISE=0"), opts).Contains("VISE_DISABLE_BOOTSTRAP=1"), "True False True True False True");
+                + " " + Env(Stored("vise", "on", "extra", "LARP_VISE=0"), opts).Contains("VISE_DISABLE_BOOTSTRAP=1") + " " + Env(Stored("vise", "on"), opts).Contains("LARP_VISE=1"), "True True True True False True True");
             // 1.3's defaults: the hidden menus off (owner; LARP_GRAPHICS_MENU=1 for on), VISE off, the vignette on as the
             // game ships (LARP_NO_VIGNETTE=1 only for off), the render scale the game's own.
             Same("defaults: hidden menus, VISE, vignette, render scale", string.Join(" ", new string[] { Settings.Value(new Store(), opts, "native_menus"), Settings.Value(new Store(), opts, "vise"),
-                Settings.Value(new Store(), opts, "vignette"), Settings.Value(new Store(), opts, "taa_scale") }), "off on on default");
+                Settings.Value(new Store(), opts, "vignette"), Settings.Value(new Store(), opts, "taa_scale") }), "off off on default");
             Same("hidden menus: on", Env(Stored("native_menus", "on"), opts).Contains("LARP_GRAPHICS_MENU=1") + " " + Env(Stored("native_menus", "off"), opts).Contains("LARP_GRAPHICS_MENU"), "True False");
             // First Person in the View cycle is not the hidden menus' (larp: LARP_VIEW_FIRST_PERSON=1, off by default):
             // neither On nor Off here sets it.

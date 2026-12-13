@@ -3,9 +3,9 @@
 -- If the game refuses (a menu, a mission moment) or a save is already running, it tries again 20 s later.
 -- Real time: it counts while the game is paused. No hotkeys.
 --
--- Shipped in bin\vise\scripts\ (larp-dilih 1.3). Since dilih-stable 1.4 VISE comes with the package and is on by
--- default, so this runs out of the box. To turn autosave off: the launcher's Add-ons > VISE > Load with the game Off,
--- or rename this file (autosave.luau.off) or delete it; an update leaves the scripts folder as you left it.
+-- Opt-in: the package keeps it in bin\vise-scripts\, where VISE does not run it. The launcher's VISE page >
+-- Install autosave copies it into bin\vise\scripts\ (it runs while VISE is on); Turn off moves it out again.
+-- An update never puts it into scripts\ by itself. (larp-dilih 1.3 shipped it in scripts\.)
 -- MISC::_REQUEST_AUTO_SAVE is not used: in testing it only queued the request and then dropped it.
 
 local CFG = {

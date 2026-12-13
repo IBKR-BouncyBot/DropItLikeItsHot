@@ -16,7 +16,7 @@ const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh", "cs",
-    // Luau scripts the package ships for VISE (bin\\vise\\scripts\\; plain text, ours).
+    // Luau scripts the package ships for VISE (bin\\vise-scripts\\; plain text, ours).
     "luau",
     // The package's default settings file (package\\data\\7952987A\\settings.ini; plain text, ours).
     "ini",

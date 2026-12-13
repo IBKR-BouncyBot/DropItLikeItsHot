@@ -14,11 +14,11 @@ Quick start
 5. Play. In the game F10 opens larp's menu, F1 or F9 the performance panel.
 
 Where things live
-- This folder: the program only (dilih-stable.exe, bin\, these texts, guides\, and data\ with the
-  default settings a new user folder starts from).
-- Your saves, settings and shader cache: %LOCALAPPDATA%\dilih-stable (data\, cache\), shared by every
-  version. Coming from an older version, your saves are copied there for you; nothing is overwritten.
-- The launcher's settings and logs: %LOCALAPPDATA%\dilih-stable\launcher.
+- This folder: the program (dilih-stable.exe, bin\, these texts, guides\) and yours: data\ (saves and
+  settings) and cache\ (shader cache, several GB).
+- Coming from an older version: the launcher offers to bring its saves, keys and cache over; nothing is
+  overwritten.
+- Save backups, save sets, the launcher's settings and logs: %LOCALAPPDATA%\dilih-stable.
 
 Guides (in guides\)
   01-getting-started.txt     install, first start, the game, Play, shader preparation
@@ -28,7 +28,7 @@ Guides (in guides\)
   05-performance-tips.txt    Windows settings, overlays, 8 to 12 GB cards, Further switches
   06-troubleshooting.txt     common problems and how to report a bug
   07-where-files-live.txt    every folder, logs, backups, moving things
-  08-mods-and-autosave.txt   VISE (included, on) and the autosave: every 5 minutes; how to turn it off
+  08-mods-and-autosave.txt   VISE (downloaded on Install, off until you turn it on) and the opt-in autosave
   09-saves.txt               the Saves tab: slots, play an older save, export/import, save sets, backups
 
 Changes: CHANGELOG.md. Credits: CREDITS.md. Licence: LICENSE (GPL-3.0-or-later); the source is not in this

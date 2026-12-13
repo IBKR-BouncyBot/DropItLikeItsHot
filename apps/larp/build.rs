@@ -79,6 +79,12 @@ fn main() {
     // zeldapkmn/larp-RT's, both on unless `=0`: each in a folder of its own for the same reason.
     replacements(&shaders, "replace-lamp", &repo.join("target").join("shader-replace"), "6_6", dxc);
     replacements(&shaders, "replace-leaf", &repo.join("target").join("shader-replace"), "6_6", dxc);
+    // VODKA's replacements (`<hash>.compute.vodka.hlsl`, `LARP_VODKA_SHADERS`, on unless `=0` since
+    // 1.4.1) and the `.fast` twins without `precise` (`<hash>.<stage>[.<variant>].fast.hlsl`,
+    // `LARP_FAST_REPLACE=1`, off by default; its folder also holds its own copies of the includes,
+    // found before `replace`'s): each in a folder of its own for the same reason.
+    replacements(&shaders, "replace-vodka", &repo.join("target").join("shader-replace"), "6_6", dxc);
+    replacements(&shaders, "replace-fast", &repo.join("target").join("shader-replace"), "6_6", dxc);
     println!("cargo:rerun-if-env-changed=LARP_SHADERS_610_DIR");
     println!("cargo:rerun-if-env-changed=DXC_610");
     if let Some(variants) = std::env::var_os("LARP_SHADERS_610_DIR").filter(|d| !d.is_empty()) {
@@ -129,8 +135,11 @@ fn profile(name: &str, model: &str) -> Option<String> {
     let (hash, stage) = name.split_once('.')?;
     // `<hash>.<stage>.hdr`: the HDR tone mapping's replacement (`larp_gpu::tonemap`); `.atlas`: the
     // shadow atlas layout's (`larp_gpu::shader_replace`); `.novig`: Vignette Off's (the same); `.lamp` and
-    // `.leaf`: the lamp-shadow fix's and the sun shadows' alpha test's (the same).
-    let stage = [".hdr", ".atlas", ".novig", ".lamp", ".leaf"].iter().find_map(|v| stage.strip_suffix(v)).unwrap_or(stage);
+    // `.leaf`: the lamp-shadow fix's and the sun shadows' alpha test's (the same); `.vodka`: VODKA's (the
+    // same). `.fast` after any of them (or alone): that file's twin without `precise` (the same).
+    let stage = stage.strip_suffix(".fast").unwrap_or(stage);
+    let stage =
+        [".hdr", ".atlas", ".novig", ".lamp", ".leaf", ".vodka"].iter().find_map(|v| stage.strip_suffix(v)).unwrap_or(stage);
     if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return None;
     }

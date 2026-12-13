@@ -1,14 +1,14 @@
 ﻿// Bringing a player's things over from an older dilih-stable or larp-dilih folder after an update (owner 2026-12-07:
-// "a button so its easier for users to carry over to new updates"). Since 1.4 the saves, settings.ini and the cache live
-// in the user folder (%LOCALAPPDATA%\dilih-stable, Settings.UserDir), every version's, and the launcher's own settings
-// in %LOCALAPPDATA%\dilih-stable\launcher: a new version finds them there with nothing to bring. What is still the
-// install's is its keys (bin\bindings.ini, copied: the old version keeps working). From a folder of the layout before 1.4
-// (data\ and cache\ beside its launcher):
-// - its saves and settings, only when the user folder has no saves yet (Seed.Data: copied and checked, nothing in the
-//   user folder overwritten but its settings.ini, which the old folder's replaces: kept as a .before-carry-over copy);
-// - its cache, every part the user cache lacks (CacheParts, from Nipeno's launcher 1.3.4 PR): translated shaders,
+// "a button so its easier for users to carry over to new updates"). The saves, settings.ini and the cache are the
+// install's own again (data\ and cache\ beside its launcher, owner 12-12; 1.4.0 kept them in %LOCALAPPDATA%\dilih-stable,
+// which Relocate brings back), so a new version's folder starts without them; the launcher's own settings stay in
+// %LOCALAPPDATA%\dilih-stable\launcher. From an older folder:
+// - its saves and settings, only when this install's data folder has no saves yet (Seed.Data: copied and checked,
+//   nothing overwritten but the settings.ini, which the old folder's replaces: kept as a .before-carry-over copy);
+// - its cache, every part this cache lacks (CacheParts, from Nipeno's launcher 1.3.4 PR): translated shaders,
 //   compiled pipelines, the pipeline lists, dstorage\, images\ and anything a newer larp adds; moved on the same drive,
-//   else copied (left out by default when the user folder's drive is short of space). Translated shaders are reused when
+//   else copied (left out by default when the drive is short of space);
+// - its keys (bin\bindings.ini, copied: the old version keeps working) and VISE's own files. Translated shaders are reused when
 //   the translator's key matches (larp-gpu shader_cache); otherwise larp translates again and `larp clean-cache`
 //   deletes the old set. The next Prepare that Play starts makes what you use first (Prepare.UsedFirst).
 // Nothing in the old folder is deleted, and a game folder or this folder itself is refused as the source.
@@ -50,7 +50,7 @@ namespace Larp
                 if (File.Exists(Path.Combine(source, f))) return "That is the game's folder, not a dilih-stable or larp-dilih folder: nothing is taken from it.";
             if (!IsInstall(source)) return "No dilih-stable in that folder (no dilih-stable.exe, larp-launcher.exe or bin\\larp.exe).";
             if (!Directory.Exists(Path.Combine(source, "data")) && !Directory.Exists(Path.Combine(source, "cache")) && !File.Exists(Path.Combine(source, Keys)))
-                return "That folder has no data\\, cache\\ or bin\\bindings.ini to bring over (a 1.4 folder keeps its saves and cache in your user folder already).";
+                return "That folder has no data\\, cache\\ or bin\\bindings.ini to bring over (1.4.0 kept its saves and cache in %LOCALAPPDATA%\\dilih-stable: the start's question brings those here).";
             return null;
         }
 
@@ -264,7 +264,7 @@ namespace Larp
         public static readonly string[] VisePlugins = { "vise-luau.asi", "vise-menu.asi", "vise-mnk.asi", "vise-vfs.asi", "hello.asi" };
 
         // What of an older folder's bin\vise\ (`old`, VISE installed by hand or by the button) is the player's and is
-        // brought into this one's (`here`, bundled since 1.4), paths from bin\vise\: scripts (.luau, .lua) and mods\ files
+        // brought into this one's (`here`; VISE is downloaded by Install, not in the package), paths from bin\vise\: scripts (.luau, .lua) and mods\ files
         // this one lacks, plugins that are not VISE's own (missing here, enabled or in disabled\) with the plugins' own
         // settings (plugins\*.ini, *.json), and vise.ini when it differs (this one's kept as a .before-carry-over copy).
         public static List<string> ViseFiles(string old, string here)
@@ -297,9 +297,31 @@ namespace Larp
             return at;
         }
 
-        // What is at `path` renamed out of the way (an empty folder is removed); the backup's path, null: none made.
+        // Whether two texts are the same but for line ends and a byte-order mark.
+        public static bool SameText(string a, string b)
+        {
+            Func<string, string> norm = s => (s ?? "").TrimStart('\uFEFF').Replace("\r\n", "\n").Trim();
+            return norm(a) == norm(b);
+        }
+
+        // Whether file `path` is a package's own as shipped: settings.ini as Seed.BuiltInIni, bindings.ini as either
+        // built-in layout. Such a file is replaced without a copy kept (owner 12-12: no old files kept; only the
+        // player's own get a .before-carry-over copy).
+        public static bool Packaged(string path)
+        {
+            string name = Path.GetFileName(path).ToLowerInvariant(), text;
+            try { text = File.ReadAllText(path); }
+            catch (Exception) { return false; }
+            if (name == "settings.ini") return SameText(text, Seed.BuiltInIni());
+            if (name == "bindings.ini") return SameText(text, KeyBindings.Default(false)) || SameText(text, KeyBindings.Default(true));
+            return false;
+        }
+
+        // What is at `path` renamed out of the way (an empty folder is removed, a package's own file deleted); the
+        // backup's path, null: none made.
         public static string Backup(string path, DateTime now)
         {
+            if (File.Exists(path) && Packaged(path)) { File.Delete(path); return null; }
             if (File.Exists(path)) { string b = BackupName(path, now); File.Move(path, b); return b; }
             if (!Directory.Exists(path)) return null;
             if (Directory.GetFileSystemEntries(path).Length == 0) { Directory.Delete(path); return null; }
@@ -374,13 +396,13 @@ namespace Larp
             s.Save();
         }
 
-        // Whether to ask at this start: not turned off, no saves in the user folder yet (this install's own were copied
-        // there already, Seed), and an older folder beside this one has some.
+        // Whether to ask at this start: not turned off, no saves in the data folder yet, and an older folder beside this
+        // one has some.
         public static bool ShouldAsk(Store s, string here, out string source)
         {
             source = null;
             if (s.Get(AskKey, "") == "never") return false;
-            if (HasSaves(Settings.DataDir(s))) return false;
+            if (HasSaves(Settings.Folder(s, "data_dir", Settings.Default(here, "data")))) return false;
             source = Newest(here, true);
             return source != null;
         }
@@ -389,15 +411,19 @@ namespace Larp
 
         // ---- the windows ----
 
-        // The first start of a new version: asked once a start until the user folder has saves, or "Don't ask again".
+        // The first start's buttons; Esc and closing are Not now (it was the last button, Don't ask again: 1.4 review).
+        public static readonly string[] FirstStartButtons = { "Bring over\u2026", "Not now", "Don't ask again" };
+        public const int FirstStartCancel = 1;
+
+        // The first start of a new version: asked once a start until the data folder has saves, or "Don't ask again".
         public static void FirstStart(IWin32Window owner, Store store, Action<string> done)
         {
             string source;
             if (!ShouldAsk(store, Here(), out source)) return;
             int answer = Larp.Ask.Choose(owner, "Bring over from an older version",
-                "Found dilih-stable " + Version(source) + " in " + source + ", with saves.\n\nCopy its saves and settings into your user folder (" + Settings.DataDir(store)
-                + "), with its keys and cache? Nothing in that folder is changed.",
-                "Bring over\u2026", "Not now", "Don't ask again");
+                "Found dilih-stable " + Version(source) + " in " + source + ", with saves.\n\nCopy its saves and settings into this version's data folder (" + Settings.DataDir(store)
+                + "), with its keys and cache? Nothing in that folder is changed.\n\nNot now (or closing this window): asked again at the next start.",
+                FirstStartCancel, FirstStartButtons);
             if (answer == 0) Ask(owner, store, source, done);
             else if (answer == 2) NeverAsk(store);
         }
@@ -426,7 +452,7 @@ namespace Larp
             Unpoint(store, source);
             string larp = Settings.LarpExe();
             string oldData = Path.Combine(source, "data"), oldCache = Path.Combine(source, "cache"), oldControls = Path.Combine(source, Keys);
-            string dataTo = Settings.DataDir(store), cacheTo = larp != null ? Settings.CacheDir(store, larp) : Path.Combine(Settings.UserDir(), "cache");
+            string dataTo = Settings.DataDir(store), cacheTo = larp != null ? Settings.CacheDir(store, larp) : Settings.CacheDefault(Here());
             List<string> blobs = Missing(oldCache, cacheTo);
             long cacheSize = 0;
             foreach (string b in blobs) cacheSize += Size(Path.Combine(oldCache, b));
@@ -437,8 +463,8 @@ namespace Larp
             {
                 Label from = Theme.Label("From " + source + "\ndilih-stable " + Version(source), Theme.Small, Theme.Dim);
                 from.AutoSize = false; from.SetBounds(16, 12, 488, 36);
-                CheckBox data = Check(!saves ? "Saves: none there" : mine ? "Saves: yours in your user folder are kept (that folder's are not copied over them)"
-                    : "Saves and settings (data\\, " + Bytes(Size(oldData)) + "): copied into your user folder", saves && !mine, 56);
+                CheckBox data = Check(!saves ? "Saves: none there" : mine ? "Saves: yours here are kept (that folder's are not copied over them)"
+                    : "Saves and settings (data\\, " + Bytes(Size(oldData)) + "): copied into " + dataTo, saves && !mine, 56);
                 CheckBox cache = Check(blobs.Count > 0 ? "Cache (" + Bytes(cacheSize) + "): shaders, compiled pipelines and lists your cache lacks. " + (move ? "Moved: same drive." : roomy ? "Copied: another drive." : "Copied to a drive short of space.")
                     : "Cache: nothing there your cache lacks", blobs.Count > 0, 84);
                 if (blobs.Count > 0 && !roomy) cache.Checked = false;
@@ -446,7 +472,7 @@ namespace Larp
                 CheckBox controls = Check(own ? "Keys (bin\\bindings.ini): keep your own keys" : File.Exists(oldControls) ? "Keys: the old bindings.ini is this one's, or an older version's layout" : "Keys: no bin\\bindings.ini there", own, 112);
                 List<string> vise = ViseFiles(Path.Combine(source, @"bin\vise"), Path.Combine(here, @"bin\vise"));
                 CheckBox mods = Check(vise.Count > 0 ? "VISE: your own scripts, mods and plugins (" + vise.Count + " file" + (vise.Count == 1 ? "" : "s") + ")" : "VISE: nothing of your own there", vise.Count > 0, 140);
-                Label note = Theme.Label("Your saves, settings and cache are in your user folder (" + Settings.UserDir() + "), shared by every version. Nothing in the old folder is deleted; your saves are never overwritten. The settings.ini and keys replaced are kept as .before-carry-over-<date> copies.", Theme.Small, Theme.Dim);
+                Label note = Theme.Label("Into this version's data folder (" + dataTo + ") and cache folder (" + cacheTo + "). Nothing in the old folder is deleted; your saves are never overwritten. The settings.ini and keys replaced are kept as .before-carry-over-<date> copies.", Theme.Small, Theme.Dim);
                 note.AutoSize = false; note.SetBounds(16, 176, 488, 72);
                 Button go = Theme.Button("Bring over", true), cancel = Theme.Button("Cancel", false);
                 go.SetBounds(316, 276, 104, 34);
@@ -465,7 +491,7 @@ namespace Larp
         {
             CheckBox c = new CheckBox();
             c.Text = text; c.Font = Theme.Body; c.ForeColor = on ? Theme.Text : Theme.Faint; c.BackColor = Theme.Back; c.UseMnemonic = false;
-            c.FlatStyle = FlatStyle.Flat; c.FlatAppearance.BorderColor = Theme.BorderHot;
+            c.FlatStyle = FlatStyle.Flat; c.FlatAppearance.BorderColor = Theme.Edge;
             c.Checked = on; c.AutoCheck = on;
             c.SetBounds(16, y, 488, 24);
             return c;
@@ -503,6 +529,9 @@ namespace Larp
                 cancel.Click += delegate { stop = true; cancel.Enabled = false; said.Text = "Cancelling..."; };
                 f.Controls.AddRange(new Control[] { said, bar, cancel });
                 f.ControlBox = false;
+                // Esc is Cancel (not the form's CancelButton: that would close the window while the copying goes on).
+                f.KeyPreview = true;
+                f.KeyDown += delegate(object o, KeyEventArgs e) { if (e.KeyCode == System.Windows.Forms.Keys.Escape && cancel.Enabled) { e.Handled = true; cancel.PerformClick(); } };
                 Action<string> step = text => f.BeginInvoke((MethodInvoker)delegate { if (!stop) said.Text = text; });
                 f.Shown += delegate
                 {
@@ -556,12 +585,12 @@ namespace Larp
                 {
                     if (cancelled()) throw new OperationCanceledException();
                     step("Copying saves and settings into " + dataTo + "...");
-                    // Asked for, with no saves in the user folder yet: the old folder's settings.ini wins over the one the
-                    // user folder was started with (the package's default), which is kept as a .before-carry-over copy.
+                    // Asked for, with no saves here yet: the old folder's settings.ini wins over the one this data folder
+                    // was started with (the package's default), which is kept as a .before-carry-over copy.
                     foreach (string title in Directory.GetDirectories(Path.Combine(source, "data")))
                     {
                         string mine = Path.Combine(Path.Combine(dataTo, Path.GetFileName(title)), "settings.ini");
-                        if (File.Exists(Path.Combine(title, "settings.ini")) && File.Exists(mine)) kept.Add(Path.GetFileName(Backup(mine, now)));
+                        if (File.Exists(Path.Combine(title, "settings.ini")) && File.Exists(mine)) { string b = Backup(mine, now); if (b != null) kept.Add(Path.GetFileName(b)); }
                     }
                     Seed.Result r = Seed.Data(Path.Combine(source, "data"), dataTo, null);
                     foreach (string line in r.Lines) Store.Note(line);

@@ -22,8 +22,10 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     larp_hle::modules::lifecycle::wait_for_previous();
     let cfg = larp_core::Config::load()?;
-    // Started without the launcher (no LARP_DATA_DIR): the user folder's saves and settings.ini made from the install's
-    // data\ where they are missing, as the launcher does (larp_core::seed). The harness and the launcher name their own.
+    // Started without the launcher (no LARP_DATA_DIR): the data folder's saves and settings.ini made from the install's
+    // data\ where they are missing, as the launcher does (larp_core::seed). The default data folder is the install's own
+    // (larp_core::config), where this does nothing; it fills the 1.4 user folder while that is still the one used. The
+    // harness and the launcher name their own.
     if std::env::var_os("LARP_DATA_DIR").filter(|v| !v.is_empty()).is_none()
         && let Some(root) = std::env::current_exe().ok().as_deref().and_then(larp_core::seed::install_root)
     {
@@ -294,6 +296,9 @@ pub fn run(
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
+    // The moving benchmark (`LARP_DRIVE_BENCH=1`; unset: nothing installed or started).
+    // SAFETY: the image is mapped at its base and no title code runs yet.
+    unsafe { larp_hle::benchfly::install(image.base()) };
     // The host card and what the layer does on it (`larp_gpu::vendor`); the upscaler's checks make the device anyway.
     if let Some(line) = larp_hle::vendor::line() {
         println!("gpu            {line}");

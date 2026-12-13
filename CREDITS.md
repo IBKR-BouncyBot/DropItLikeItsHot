@@ -97,6 +97,53 @@ Third-party code shipped by larp:
   - `LARP_COPYAHEAD_RW` (part of its C55, v1.6 95d8677): the read-lock look and the pruning of dead notes in
     `crates/larp-gpu/src/bufahead.rs`; their rule that skips a range while its copy is alive is left out.
 
+- From Atlas v2.2 and later Loom pieces (ciips/ATLAS, git.gtahub.st/ciips/ATLAS, GPL-3.0-or-later; the same Atlas
+  Package, its section 7(b) notice kept), ported by meaning onto 1.4 by WhoTookCiips (branch `1.4-atlas`) and
+  merged onto dilih-stable 1.4.1, each behind its own switch (`docs/SWITCHES.md`, "ATLAS ports"):
+  - `LARP_RT_PARALLEL_BUILDS` (its C50A, C65A, C66 and C67A; `LARP_RT_PARALLEL_BLAS` there): the held barrier
+    after builds and the ranges' check in `crates/larp-gpu/src/barriers/rtpar.rs`, its hooks in
+    `barriers/loom.rs` and `list.rs` `with_recording`, and the call's choice and ranges in `rt.rs`; rebuilt on
+    1.4's `LARP_RT_ENHANCED_BARRIERS`, the held barrier with 1.4.1's `LARP_RT_POST_BUILD_SYNC` syncs. Their parallel
+    compaction copies (C67A) and their removed barrier on the
+    counts and pool (C65A) are left out.
+  - `LARP_SCOPED_DIFFERS_BARRIER` (its Loom C69B): `crates/larp-gpu/src/host/scopedbarrier.rs` and its hook in `host.rs`.
+  - `LARP_RECORD_PACK` (its C48, after VIKit d50d6df8): `crates/larp-gpu/src/draw/iacache.rs`, its hooks in `draw.rs`
+    and the read path in `descriptor/stage.rs`.
+  - `LARP_VRS_CACHE` (its Loom C57): `crates/larp-gpu/src/vrs.rs`, the write count in `resource.rs` and its hooks in
+    `host.rs` and `draw.rs`.
+  - `LARP_COPY_BATCH_BARRIERS` (its Loom C56): `crates/larp-gpu/src/barriers/copybatch.rs`, its hold in
+    `barriers/loom.rs` and its hooks in `barriers.rs` `wait`.
+  - `LARP_SKIP_EMPTY_WORK` (its Loom C52, the occlusion line left out): `crates/larp-gpu/src/draw/emptywork.rs` and
+    its hooks in `draw.rs`.
+  - `LARP_RETIRE_BUCKETS` (its C11, after Darner #274): `crates/larp-gpu/src/host/retirebuckets.rs` and its hooks in
+    `host.rs` (`retire`, `retire_release`, `bury`, the objects line).
+  - `LARP_SHADER_D2` (its C47, C64 and C65B, after VIKit by jaylikesbunda, GPL-3.0):
+    `crates/larp-shader/src/emit/bitcode/d2.rs` and its hooks in `bitcode/opt.rs` and `emit/shader.rs`;
+    two fixes on the port (a sync-only group barrier, a heap index's first-lane read); run after 1.4.1's vodka
+    passes, its `pass_guard_in_heap_shifts` not wired.
+  - `LARP_DEEP_BARRIERS` (its C46, after VIKit d50d6df8 by jaylikesbunda, GPL-3.0, and its C51A/C51B):
+    `crates/larp-gpu/src/barriers/deep.rs`, its hooks in `barriers/loom.rs` (the buffer's push and record, the
+    narrowing before a dispatch) and in `barriers.rs` `title_groups`; its C51C (the clamp's wait) has no
+    counterpart in 1.4.
+  - `LARP_ROOT_SIG_DEDUP` (its C59A and C59C): `crates/larp-gpu/src/pipeline/rootsigs.rs`, its use in
+    `pipeline/host.rs` and the heaps' set in `draw.rs`; its C59B is 1.4's `LARP_DRAW_DEDUP` already.
+  - `LARP_ENTRY_CACHE` (its C61): `crates/larp-gpu/src/draw/entrycache.rs` and its use in `draw.rs`'s walk
+    of a table's list; an entry with a slot of the list's own before is walked as before.
+  - `LARP_WDDM_BATCH` (its C63): `crates/larp-gpu/src/host/preludes.rs` and its use in `host.rs`
+    `texture_send`; narrowed to the mip handles' copies and the texture events' uploads, sent in one call at the
+    end of the drain (their batching of the title objects' uploads and the prepend onto the title's submission
+    are left out).
+  - `LARP_CARD_COMPARE_RUNS` (its Loom C69, from larpcity/larp PR #3392): `crates/larp-gpu/src/host/cardruns.rs` and
+    its use in `host.rs`. C69's descriptor slot bit sets (after larpcity/larp PR #888) are left out: they are not
+    behind a switch.
+  - `LARP_NARROW_INDIRECT`, `LARP_CLAMP_WAIT_NARROW`, `LARP_SYNC_AFTER_COPY` (1.2's C24, C51C, C67B):
+    `crates/larp-gpu/src/barriers/clampwait.rs` and its hooks in `barriers.rs` and `barriers/loom.rs`.
+  - The counters `LARP_DRAIN_COUNT`, `LARP_BARRIER_NEED`, `LARP_BARRIER_TAGS` (1.2's C15-C31):
+    `crates/larp-gpu/src/drains.rs`, `drains/hooks.rs`, `barriers/drainmap.rs`, `draw/drainsbind.rs` and their hooks.
+- The drive bench (`LARP_DRIVE_BENCH`, off): `crates/larp-hle/src/benchfly.rs`, `benchfly/titlecalls.rs`, from the
+  drive-bench patch (upstream larp 67a25de), with `crates/larp-gpu/src/abplace.rs`, its scorer `drive_score.py` (kept on branch `1.4-atlas`) and
+  `docs/DRIVE-BENCH.md` by WhoTookCiips.
+
 - Pipeline chunks (`LARP_CHUNKS`, branch `feat/pipeline-chunks`: `crates/larp-gpu/src/pipeline/chunks.rs`,
   `pipeline/make/chunked.rs`, the hooks in `pipeline/make.rs`, `larp_game::hooks::PlayerPosition`): from the
   pipeline chunks package (larp v2.1.3 based, 2026-12-07), given by the owner; the package names no author or
@@ -293,9 +340,9 @@ DLSS frame generation (`crates/larp-gpu/src/dlssfg.rs`, `dlss.rs`, `streamline.r
   a third party's and is not in the repository or the package.
 - VISE (VI Script Extender) is letilav0's (github.com/letilav0/VISE, MIT). larp starts its `vise_core.dll` through the
   core's own `vise_core_bootstrap` entry, as VISE's `xinput1_4.dll` proxy does (`apps/larp/src/mods.rs`, `load_vise`),
-  and the launcher's VISE button installs its release into `bin\vise\` (`launcher/Vise.cs`). Since dilih-stable 1.4
-  the package ships VISE's release files in `bin\vise\` (the version `BUILD.txt` names; MIT licence in
-  `bin\licenses\vise\` and `bin\vise\licenses\`, with Luau's, MIT); none of VISE's code is in the repository.
+  and the launcher's VISE Install downloads its release into `bin\vise\` when the player asks (`launcher/Vise.cs`;
+  its MIT licence, with Luau's, comes with it in `bin\vise\licenses\`). The package does not include VISE, and
+  none of VISE's code is in the repository.
 - The colour without the interface for frame generation (`crates/larp-gpu/src/hudless.rs`, its hooks in `draw.rs`
   and `host.rs`, `DLSSG.HUDLess` and FSR's `hudless` in `dlssfg.rs`/`fsrfg.rs`) is SophieTheDoe's, gamingwithhomie/larp
   0739949c2 (itself after the victory line's hudless capture), with `LARP_FG_HUDLESS=0` from gamingwithhomie,
@@ -400,6 +447,31 @@ fan-out to `controls.ini`'s and `bindings.ini`'s mouse and the in-front gate. No
 (`LARP_MOUSE_SMOOTH`) and smooth look hold. After Delusion's DelusionFix v1.7.2 (5651802): the title's menus and
 weapon wheel read once a poll for the raw mouse packets (`mouselook::refresh_ui_state`), written anew.
 
+From LarpCeption (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later), after 1.4 (branch
+`port/lc141-a`), written anew for larp-dilih and on by default since 1.4.1 (`=0` turns each off): `LARP_PIPELINE_BUDGET_FIX`, the per-frame pipeline
+wait budget that only the newest frame owns (`crates/larp-gpu/src/pipeline/make.rs` `budget_take_newest`), after
+LarpCeption 57fa115, which names LarpCity (larpcity/larp) #4270 and #4283 as where the fix came from; `LARP_RT_LEAN`,
+the one-pass bottom-level table and the pool of the builds' transient buffers (`crates/larp-gpu/src/rt.rs`
+`live_lean`, `transient`), after LarpCeption 7dbdce8 (`LARP_OPT_RT_LIVE_LEAN`) and a521335 (`LARP_RT_TRANSIENT_POOL`);
+and `LARP_RT_POST_BUILD_SYNC`, the post-build barrier's sync scopes (`rt.rs` `post_build_syncs`), after LarpCeption
+a521335 (`rt_post_global(is_compute_list)`). The tests are ours.
+
+From LarpCeption (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later), commits 35bfab6 and a521335
+(branch `port/lc141-b`): `LARP_LPT_DYNAMIC_POP` (on by default since 1.4.1, `=0` turns it off) (`apps/larp/src/subrender/lpt/dynpop.rs` and its
+hooks in `lpt.rs`), after their `lpt_worker_lock_and_pick` at the worker pop's lock (0x43c42ac), `LARP_LPT_HOIST_DEP=cap6`
+and the measured per-phase weights (`lpt_ema_*`) in `apps/larp/src/subrender.rs`; and `LARP_SUBRENDER_GANTT`
+(`apps/larp/src/subrender/lpt/gantt.rs`), after their phase log and Gantt dump (`LARP_PHASE_LOG`, `LARP_GANTT_FRAME`,
+`crates/larp-core/src/phase.rs`), written anew for the recording threads. Ours: GIMZZY's 60-number window and the raised
+chunk reserve kept for every move, the cap counted over tasks moved at a batch's start and at a pop and taken from the
+recording thread count, a keyed table of weights, and the tests (a model of the threads' waits).
+
+From LarpCeption (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later), for 1.4.1 (branch
+`port/lc141-c`): the shader clean-up's guard that keeps a uniform and a non-uniform view-heap index apart
+(`heap_index_kinds`, LarpCeption 57fa115, after LarpCity #1723; ours: `bitcode::opt::APART`,
+`LARP_HEAP_INDEX_GUARD`, off) and the AMD copy-queue guard that sends overlapping copy runs one by one instead of
+behind a global barrier (LarpCeption 4489814; ours: `LARP_AMD_COPY_BARRIER_GUARD`, off). Written anew on our merge
+passes and `Host::copies_send`.
+
 A community patch via nullpaste.org/rAgI_uV_eEkj (author not known; branch `fix/shadow-blocks`): the whole-wave
 rules for the deferred lighting pass and the ray-traced local shadows trace pass, `OPT_PASSES`,
 `LARP_SHADER_SAVE_ONLY`, and edits to six local replacement shaders (not in the repository). Its lane-pair rules
@@ -482,6 +554,16 @@ presents, off at one and on at the next with the options forgotten in between (v
 Streamline path's stuck retry (`crates/larp-gpu/src/dlssfg.rs`). vodka's re-arm when the window gets the focus back
 was not ported.
 
+From vodka 0.6.1 by skuza-oss (github.com/skuza-oss/vodka, commit a3afc7a; GPL-3.0-or-later; branch
+`fix/water-fringe`, for 1.4.1), read from its source and ported by hand into our placed alias pool
+(`crates/larp-gpu/src/poolheap.rs` `pack`, `common_bytes`; off by default):
+- the overlap limit, `LARP_ALIAS_OVERLAP_LIMIT` (vodka issue #215, vodka's port of larpcity/larp #1816 by hasmangreg
+  and ivorycrayon): members that share a page overlap by no more than their common title bytes scaled to the host
+  copies (`allowed_overlap`, and its test);
+- the shoreline float pair kept apart, `LARP_SHORELINE_ALIAS_SPLIT` (vodka PR #443 by rison1337, vodka issues #295
+  and #322: `is_shoreline_float_pair`, `incompatible_float_alias`, and its test). vodka's tiled layout of the pool,
+  where it also applies the pair rule, was not ported; the random-pool and 1.4-equivalence tests are ours.
+
 From vodka 0.5.5 by skuza-oss (github.com/skuza-oss/vodka, commit 8c65543; GPL-3.0-or-later; branch
 `port/vodka-055`, for 1.4), read from its source and ported by hand:
 - the right stick found to be a minigame's from the controls, `LARP_NATIVE_MINIGAME_POINTING` (vodka's
@@ -500,6 +582,43 @@ From vodka 0.5.5 by skuza-oss (github.com/skuza-oss/vodka, commit 8c65543; GPL-3
   minimised, the row and `launcher/PortedRows.cs` `Minimizes` are new);
 - the pipeline progress panel's switch, `LARP_HIDE_PIPELINE_BANNER` (vodka #223; `crates/larp-gpu/src/pipeline/make.rs`
   `hide_banner`, the launcher's Advanced row in `launcher/PortedRows.cs`).
+
+From vodka 0.6.1 by skuza-oss (github.com/skuza-oss/vodka, commit a3afc7a; GPL-3.0-or-later; branch
+`port/vodka-passes`), read from its source and ported by hand, on by default since 1.4.1 (`LARP_VODKA_PASSES=0` turns them off):
+- eleven of its translator clean-up passes (its `crates/larp-shader/src/emit/bitcode/opt.rs`:
+  `collapse_invariant_wave_waterfalls`, `coalesce_raw_loads`, `rewrite_interval_scan_loops`, `hoist_heap_handles`,
+  `fold_uniform_wave_reads` with `wave_uniform_set`, `narrow_raw_loads`, `simplify_cfg` (after larpcity/larp#3758),
+  `fold_simple_diamonds` (after OceanDrive 73a5cfdb78), `merge_linear_blocks`, `simplify_select_trees`,
+  `dedup_barriers`, and their tests and its interpreter of random programs), each a pass bit of its own and all of
+  them with `LARP_VODKA_PASSES` (`crates/larp-shader/src/emit/bitcode/opt/vodka.rs` and `vodka/`). Ours asks for more
+  before some of them change a program: a value a loop that lanes leave apart made is not alike after it, a
+  uniform heap handle moves up only on an index alike there, address bounds are proved without the host's tables,
+  and the lookup loop is shared over the lanes that run and keeps its first round;
+- a mesh program's own counts, `LARP_MESH_EXACT` (its `crates/larp-shader/src/emit/meshexact.rs` and
+  `meshcounts.rs`, the live form only; here `crates/larp-shader/src/emit/meshexact.rs`).
+
+From vodka 0.6.1 by skuza-oss (github.com/skuza-oss/vodka, main at a3afc7a9efc494d1eb05b530003071f0ca55211d (a shallow
+copy: the earlier commits are not named), with 0.4.0's water foam fix and the later skin Z-fighting fix; GPL-3.0-or-later; branch
+`port/vodka-fastfp`), read from its source and ported by hand, on by default since 1.4.1 (`=0` turns it off): `LARP_FAST_FP`, vodka's `FAST_FP` and
+`FAST_MUL_LEGACY` lowering (`LARP_SHADER_OPT` bits 512 and 256 there). The writer's `fast` flags outside the strict
+cone, `strict_fp_insts` and `may_be_non_finite` (vodka's `emit/bitcode.rs`; here `emit/bitcode/fastfp.rs`, with clip
+and cull distances added to the strict outputs and `LARP_FMA_SPLIT`'s multiply and add kept strict), the strict
+outputs set in `Shader::finish` (`emit/shader.rs`), and in `emit/lower.rs` the one-op `legacyF32ToF16` narrowing,
+`max_min` without the two-zeros test, `med3` as a clamp, `trig_turns` without the exact tests and the legacy multiply
+as a plain product behind the class-test and non-finite guards (vodka's `emit/lower.rs` `f16_bits`, `max_min`,
+`med3`, `trig_turns`, `legacy_mul`). vodka's clean-up passes under fast math and its `FMad` contraction were not
+ported.
+
+From VODKA 0.6.1 by skuza (skuza-oss, github.com/skuza-oss/vodka, commit a3afc7a; GPL-3.0-or-later; branch
+`port/vodka-shaders`, for 1.4.1): nine of its hand-written compute replacement shaders, `2dc364df5d3278b8`,
+`940c2635dc1312f4`, `34fb51b8a0312e82`, `0908c3a85098c08c`, `a25ed0e3d4d521ba`, `f0c91b4d2578f5bf`,
+`1aa247ed3653b616`, `b1317a69b11072be` and `eae3498e6553afa8`, with its `view_heap_layout.hlsli`, copied unchanged
+(local, not in the repository: `<hash>.compute.vodka.hlsl`; only their compiled `.dxil` ship), read with
+`LARP_VODKA_SHADERS` (on by default since 1.4.1, `=0` turns it off). vodka's changelog lists `b1317a69b11072be` with its port of larpcity/larp's shader optimizer
+work (#3145, #3096, #3121, #1965). The idea of `LARP_FAST_REPLACE` (our ray-tracing replacements without `precise`;
+kept on the programs vodka keeps it on) is vodka's too; the twins are made locally by a script. Ours: the two switches
+and the variants' loading (`crates/larp-gpu/src/shader_replace.rs` `Extras`, `apps/larp/build.rs`). vodka's 0.6.0
+local light march (`6697dff15287e544`), which its 0.6.1 retired, was not taken.
 
 From Nipeno's launcher 1.3.4 (pull request #2 on the development repository, branch `launcher/1.3.4`; GPL-3.0-or-later;
 branch `port/launcher-pr2-14`, for 1.4), read from its source and ported by hand into 1.4's launcher:
@@ -1191,3 +1310,9 @@ ours, off by default:
   and its calls in the twenty sun shadow trace replacements, with bb6e5732e's rule that one-sided see-through
   decals do not shadow from behind; made locally as `<hash>.compute.leaf.hlsl` from our replacements (not in the
   repository). Ours: the switch and the variants' loading.
+
+For 1.4's shader cache and pipelines (Nipeno, from the 1.3.4 work): `LARP_PIPELINES_REASK`
+(`crates/larp-gpu/src/pipeline/chunks/reask.rs`), `LARP_CACHE_LISTS_ON_UPDATE` (`pipeline/listkey.rs`,
+`make/playstat.rs`), `LARP_HOLD_LARGEST_FIRST` (`make/holdorder.rs`), `LARP_PIPELINES_CAP` (`pipeline/chunks/cap.rs`)
+and `LARP_PRECOMPILE_MEMORY_CAP` are ours; the last holds `larp precompile` to the pipeline workers' memory table
+(`crate::cpus::memory_cap`, vodka PR #209, credited above).

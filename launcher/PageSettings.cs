@@ -26,6 +26,7 @@ namespace Larp
             BackColor = Color.Transparent;
             Head = Theme.Label(name, Theme.Body, Theme.Text);
             Field.Box.ReadOnly = true;
+            Field.Box.AccessibleName = name;
             Change = change;
             Controls.AddRange(new Control[] { Head, Field, change });
         }
@@ -45,7 +46,15 @@ namespace Larp
     // Further switches' box: a text box that colours a line with a problem (RichTextBox, one line a switch, no wrapping).
     class SwitchBox : Panel, IFlow
     {
-        public readonly RichTextBox Box = new RichTextBox();
+        public readonly RichTextBox Box = new LinesBox();
+
+        // Enter is a new line here (the next switch; the box is saved as typed). Without this, the window's default
+        // button (Play, the form's AcceptButton) took Enter before the box saw it, so Enter did nothing in the box.
+        public class LinesBox : RichTextBox
+        {
+            public static bool Takes(Keys keys) { return (keys & Keys.KeyCode) == Keys.Enter && (keys & Keys.Modifiers) == Keys.None; }
+            protected override bool IsInputKey(Keys keyData) { return Takes(keyData) || base.IsInputKey(keyData); }
+        }
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wparam, IntPtr lparam);
 
         public SwitchBox()
@@ -73,7 +82,7 @@ namespace Larp
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             e.Graphics.Clear(Theme.Behind(Parent));
-            Theme.FillRound(e.Graphics, new Rectangle(0, 0, Width - 1, Height - 1), Theme.S(8), Theme.Panel, Box.Focused ? Theme.Accent : Theme.Border);
+            Theme.FillRound(e.Graphics, new Rectangle(0, 0, Width - 1, Height - 1), Theme.S(8), Theme.Panel, Box.Focused ? Theme.Accent : Theme.Edge);
         }
 
         // The lines of `lines` (from 1) in the warning colour, the others in the text's; the caret kept.
@@ -162,6 +171,7 @@ namespace Larp
         {
             settingsPages.Clear(); settingsHeads.Clear(); pagePanels.Clear();
             settingsStrip = new UnderTabs(SettingsNames);
+            settingsStrip.AccessibleName = "Settings pages";
             settingsStrip.Large = true;
             settingsStrip.Picked += delegate(string name) { ShowSettings(name); };
 
@@ -178,17 +188,16 @@ namespace Larp
 
             CardStack game = Page("Game & Folders", "Runs your own copy of the game. No game files are included.");
             gamePath = new PathLine("Game", Do("Change…", PickGame, "Your own copy of the game: its game_scarlett_master.exe (or game.exe), in the folder that also holds shaders.rpf."));
-            cachePath = new PathLine("Cache folder", Do("Change…", delegate { PickFolder("cache_dir", "A folder for larp's caches (translated shaders and pipelines: several GB). Cancel to go back to the default."); }, "Where larp keeps the translated shaders and pipelines (several GB). By default in your user folder (%LOCALAPPDATA%\\dilih-stable\\cache), shared by every version. Cancel in the folder picker goes back to the default."));
-            dataPath = new PathLine("Data folder", Do("Change…", delegate { PickFolder("data_dir", "The folder of the game's saves and settings (the F10 menu's too). Cancel to go back to the default."); }, "The folder of the game's saves and settings.ini (F10's too). By default in your user folder (%LOCALAPPDATA%\\dilih-stable\\data), shared by every version: a new version finds your saves there."));
+            cachePath = new PathLine("Cache folder", Do("Change…", delegate { PickFolder("cache_dir", "A folder for larp's caches (translated shaders and pipelines: several GB). Cancel to go back to the default."); }, "Where larp keeps the translated shaders and pipelines (several GB). By default this install's cache folder (beside dilih-stable.exe), as before 1.4. Cancel in the folder picker goes back to the default."));
+            dataPath = new PathLine("Data folder", Do("Change…", delegate { PickFolder("data_dir", "The folder of the game's saves and settings (the F10 menu's too). Cancel to go back to the default."); }, "The folder of the game's saves and settings.ini (F10's too). By default this install's data folder (beside dilih-stable.exe), as before 1.4: after an update, Bring over from an older version copies them in."));
             streamlinePath = new PathLine("Streamline folder", Do("Change…", PickStreamline, "NVIDIA's Streamline SDK, for DLSS frame generation through Streamline. The package has one beside larp.exe."));
             bindingsPath = new PathLine("Mouse and keys", Do("Change…", PickBindings, "The bindings.ini a run is given: the one beside larp.exe (F10's Controls page writes it), or one of your own."));
             cacheSize = Theme.Label("", Theme.Small, Theme.Dim);
             game.Add(gamePath, Rows("Game & Folders", Group.Game), Section("Folders and updates"), cachePath, dataPath, streamlinePath, bindingsPath, Buttons(
                 Do("Bring over from an older version…", delegate { CarryOver.Pick(this, store, Carried); },
-                    "After an update: your own keys (bin\\bindings.ini) from an older folder. From a folder of a version before 1.4 also its compiled pipelines (the first start is fast) and, when your user folder has no saves yet, its saves and settings. Your saves and cache are in your user folder already (%LOCALAPPDATA%\\dilih-stable), shared by every version. Nothing in the old folder is deleted, nothing in your user folder overwritten."),
+                    "After an update: your saves, settings, keys and cache from an older folder. Also its compiled pipelines (the first start is fast) and, when this install has no saves yet, its saves and settings. Nothing in the old folder is deleted, and your saves here are never overwritten."),
                 Do("Clean old cache", CleanCache,
-                    "Deletes what this version cannot use from the cache folder: shaders of older versions and of other switch combinations, pipelines of other graphics drivers, pipelines not used for two months and leftovers of a crash. Your saves, settings and the game's files are never touched."),
-                Do("Check for updates", delegate { newer = null; CheckForUpdate(); Say("Asking GitHub for the newest release…"); }, "Asks the public repository's releases whether a newer dilih-stable is out (nothing about this PC is sent). Nothing is installed without your click.")), cacheSize);
+                    "Deletes what this version cannot use from the cache folder: shaders of older versions and of other switch combinations, pipelines of other graphics drivers, pipelines not used for two months and leftovers of a crash. Your saves, settings and the game's files are never touched.")), cacheSize);
 
             CardStack advanced = Page("Advanced", "Settings few players change, further switches, add-ons you own and the steps Play takes by itself.");
             advanced.Add(Rows("Advanced", Group.Advanced));
@@ -299,6 +308,13 @@ namespace Larp
             SaveStore();
             Changed();
             Say(changed.Count == 0 ? page + ": nothing to put back." : "Back to the default: " + string.Join(", ", changed.ToArray()) + ".");
+        }
+
+        // Ctrl+Tab / Ctrl+Shift+Tab (Shortcuts): the next or previous page, round.
+        partial void NextSettingsPage(int step)
+        {
+            if (settingsStrip == null) return;
+            ShowSettings(Shortcuts.Next(SettingsNames, settingsStrip.Current, step));
         }
 
         partial void SettingsPage(string name)
@@ -583,6 +599,7 @@ namespace Larp
         {
             advancedCard = card;
             extraBox = new SwitchBox();
+            extraBox.Box.AccessibleName = "Further switches";
             extraBox.Box.Text = store.Get("extra", "");
             Label problems = Theme.Label("", Theme.Small, Theme.Warn);
             extraProblems = problems;
@@ -608,6 +625,7 @@ namespace Larp
             // Owned add-ons: the store ids larp tells the game the player owns (Settings.OwnedIds; LARP_OWNED).
             const string ownedHelp = "Store IDs of add-ons you own on your Xbox account, separated by commas (e.g. 9PN4LLBR8RCH = Ultimate Edition Upgrade). larp.log lists every add-on the game asks about (search 'store:').";
             FieldBox owned = new FieldBox(false);
+            Speak.Name(owned.Box, "Owned add-ons", ownedHelp);
             owned.Box.Font = Theme.Mono;
             owned.Box.Text = store.Get("owned_addons", "");
             owned.Box.TextChanged += delegate { string dropped; store.Set("owned_addons", Settings.OwnedIds(owned.Box.Text, out dropped)); };
@@ -625,7 +643,7 @@ namespace Larp
             devBox = new CheckBox();
             devBox.Text = "On: LARP_DEV=1, every locked setting unlocked (testing only)";
             devBox.Font = Theme.Body; devBox.ForeColor = Theme.Text; devBox.BackColor = Theme.Surface; devBox.UseMnemonic = false;
-            devBox.FlatStyle = FlatStyle.Flat; devBox.FlatAppearance.BorderColor = Theme.BorderHot;
+            devBox.FlatStyle = FlatStyle.Flat; devBox.FlatAppearance.BorderColor = Theme.Edge;
             devBox.AutoCheck = false;
             devBox.Checked = Settings.Dev(store);
             devBox.Click += delegate { DevMode(!Settings.Dev(store)); };

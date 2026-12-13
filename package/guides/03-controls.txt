@@ -28,18 +28,18 @@ Classic scheme, press "Classic keys" on the Controls page.
   Mouse                look (1:1), point and click in menus, drag the map
   Left / right click   shoot / aim
   Space                jump, climb (handbrake in a vehicle)
-  Shift                run (twice: sprint)
+  Shift                run (twice: sprint); nitrous in a car, for as long as it is held
   Ctrl                 crouch
   F                    melee
   E                    interact, get in and out of vehicles
   R                    reload
-  Q                    cover
-  Tab                  weapon wheel
+  Q                    cover; next tab in the wardrobe and menus
+  Tab                  weapon wheel; previous tab in the wardrobe and menus
   Mouse wheel, 1-9     pick a weapon
   C                    look behind
   H                    headlights
   M                    map
-  Arrow keys           the D-pad (phone up)
+  Arrow keys           the D-pad (phone up); lock-picking, slim-jims and hot-wiring cars
   Esc                  pause
   Aircraft             W / S throttle, A / D yaw, Num8 / Num5 pitch, Num4 / Num6 roll
 

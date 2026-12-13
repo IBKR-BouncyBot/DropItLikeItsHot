@@ -27,8 +27,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("dilih-stable")]
 [assembly: AssemblyDescription("Settings and start for larp")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 namespace Larp
 {
@@ -182,7 +182,7 @@ namespace Larp
             if (ram > 0 && ram < 20) low.Add(string.Format("{0:0} GB of RAM", ram));
             if (card != null && vram > 0 && vram < 10) low.Add(string.Format("a {0:0} GB card", vram));
             if (low.Count == 0) return "";
-            return "This PC has " + string.Join(" and ", low.ToArray()) + ": less than larp needs to run smoothly. System > Check this PC says what helps; close other programs (browsers too) while you play.";
+            return "This PC has " + string.Join(" and ", low.ToArray()) + ": less than larp needs to run smoothly. The System tab says what helps; close other programs (browsers too) while you play.";
         }
     }
 
@@ -399,6 +399,7 @@ namespace Larp
                 ProcessStartInfo i = new ProcessStartInfo(larp, "pads");
                 i.WorkingDirectory = Path.GetDirectoryName(larp);
                 i.UseShellExecute = false; i.CreateNoWindow = true; i.RedirectStandardOutput = true;
+                AdminRun.NoVise(i);
                 using (Process p = Process.Start(i))
                 {
                     System.Threading.Tasks.Task<string> said = p.StandardOutput.ReadToEndAsync();
@@ -559,6 +560,7 @@ namespace Larp
                 said.SetBounds(16, 12, 328, 34);
                 said.AutoSize = false;
                 FieldBox field = new FieldBox(false);
+                Speak.Name(field.Box, "Custom resolution", "Width x height, for example 3440x1440.");
                 field.SetBounds(16, 50, 328, 28);
                 field.Box.Text = current;
                 Button ok = Theme.Button("OK", true), cancel = Theme.Button("Cancel", false);
@@ -666,16 +668,16 @@ namespace Larp
                 Settings.FrameGenHint + f10)
                 { Ini = "frame_generation", Kind = Kind.Segments });
             // 1.4 (owner): "smooth shouldn't be fps limited and cap should be". Frame rate cap below is used only with Cap
-            // (Opt.Idle greys it out with Smooth, Settings.FpsNeedsCap says why).
-            list.Add(new Opt(Group.FrameGen, "pacing", "Frame pacing", "smooth",
-                new string[] { "smooth", "cap" },
-                new string[] { "Smooth", "Cap" },
-                "Smooth (the default): no frame-rate cap, the game runs as fast as it can; a frame that comes out clearly quicker than the last few is held a little (a tenth of a frame at most), so frame times stay even. Cap: the game's frames are held to the Frame rate cap below, at even steps." + f10)
-                { Ini = "frame_pacing", Notes = new string[] { "No frame-rate cap; frame times evened out.", "Held to the Frame rate cap." } });
+            // (Opt.Idle greys it out with Off or Smooth, Settings.FpsNeedsCap says why). Off is the default since 1.4.1 (owner).
+            list.Add(new Opt(Group.FrameGen, "pacing", "Frame pacing", "off",
+                new string[] { "off", "smooth", "cap" },
+                new string[] { "Off", "Smooth", "Cap" },
+                "Off (the default): no frame-rate cap and no smoothing, the game runs as fast as it can and each frame shows as soon as it's ready. Smooth: no frame-rate cap either; a frame that comes out clearly quicker than the last few is held a little (a tenth of a frame at most), so frame times stay even. Cap: the game's frames are held to the Frame rate cap below, at even steps." + f10)
+                { Ini = "frame_pacing", Notes = new string[] { "No frame-rate cap and no smoothing; frames show as soon as they're ready.", "No frame-rate cap; frame times evened out.", "Held to the Frame rate cap." } });
             list.Add(new Opt(Group.FrameGen, "fps", "Frame rate cap", "60",
                 new string[] { "30", "40", "60", "72", "90", "100", "120", "144", "165", "180", "240", "300" },
                 new string[] { "30 fps", "40 fps", "60 fps", "72 fps", "90 fps", "100 fps", "120 fps", "144 fps", "165 fps", "180 fps", "240 fps", "300 fps" },
-                "Only with Frame pacing at Cap: the frames a second the game is held to, its frame interval and the least step of its game clock. The console's are 30, 40 and 60; above 60 larp's clock runs at the cap. 30 and 40 hold the game's real frames there however fast the card is: frame generation multiplies the pictures you see, not how the game responds. With Smooth pacing (the default) there is no cap and this value is kept for Cap." + f10)
+                "Only with Frame pacing at Cap: the frames a second the game is held to, its frame interval and the least step of its game clock. The console's are 30, 40 and 60; above 60 larp's clock runs at the cap. 30 and 40 hold the game's real frames there however fast the card is: frame generation multiplies the pictures you see, not how the game responds. With pacing Off (the default) or Smooth there is no cap and this value is kept for Cap." + f10)
                 { Ini = "frame_rate" });
             list.Add(new Opt(Group.Picture, "raytracing", "Ray tracing", "auto",
                 new string[] { "auto", "ultra", "high", "medium", "low", "custom" },
@@ -702,8 +704,9 @@ namespace Larp
                     Notes = new string[] { "The game's own for the console chosen (Series S or Series X).", "The most detailed ray-tracing structures (sun and lamp shadows stay Low).", "More detailed structures than Medium.", "Between Low and High.",
                         "Less detailed structures, no distant-light shadows; sun and lamp shadows stay Low.", "A mix chosen in the F10 menu: Play leaves it as it is." }
                 });
-            // 1.4: the denoisers' clarity, crisp by default (owner); rr_passthrough stays for Developer mode in F10 only.
-            list.Add(new Opt(Group.Picture, "rt_clarity", "RT denoiser clarity", "crisp",
+            // The denoisers' clarity: off by default since 1.4.1, crisp a choice (owner); rr_passthrough stays for Developer
+            // mode in F10 only.
+            list.Add(new Opt(Group.Picture, "rt_clarity", "RT denoiser clarity", "off",
                 new string[] { "crisp", "off" },
                 new string[] { "Crisp", "Off (the game's own)" },
                 "Tunes the game's reflection and global illumination denoisers. Crisp: a light two-pass reflection filter, shorter reflection and GI history, 1.5x reflection range and GI probes updated a little more often, for DLSS and DLSS Ray Reconstruction alike. Off: the game's own denoisers." + f10)
@@ -791,12 +794,13 @@ namespace Larp
                 new string[] { "On", "Off" },
                 "Off (the default): the game's menus as the game ships them. On: the game's own Graphics and Dev settings tabs (Dev has the game's FPS / CPU / GPU counter) and its First-Person control settings (ReVIctory's), for testing. The View button cycles third-person views only either way; first person is F7, or holding View on a controller (its own option). LARP_VIEW_FIRST_PERSON=1 in Further switches puts First Person back in the View cycle.")
                 { Env = "LARP_GRAPHICS_MENU", Sets = new string[] { "1", null } });
-            // On by default since 1.4 (owner 12-11: "we should ship with VISE", so its autosave script works out of the box):
-            // LARP_VISE=1, Off is LARP_VISE=0 (larp's own default is on too). 1.3 had it off.
-            list.Add(new Opt(Group.Addons, "vise", "VISE mods", "on",
+            // Off by default (owner 12-12: the player's choice; 1.4.0 had it on): On is LARP_VISE=1, Off LARP_VISE=0 (larp's
+            // own default is off too). Not in the package (owner 12-12): Add-ons > VISE > Install downloads it. A stored
+            // "on" (picked, or VISE's Install) stays on.
+            list.Add(new Opt(Group.Addons, "vise", "VISE mods", "off",
                 new string[] { "on", "off" },
                 new string[] { "On", "Off" },
-                "Starts VISE, a script extender and mod loader (someone else's, MIT licence, not part of larp), which comes with dilih-stable in bin\\vise\\: Luau scripts in bin\\vise\\scripts\\ (the autosave script: a save 2 minutes after loading, then every 5), C++ plugins in bin\\vise\\plugins\\, file overrides in bin\\vise\\mods\\, its menu on F4 or Insert. On (the default). Off: not started, so no autosave.")
+                "Starts VISE, a script extender and mod loader (someone else's, MIT licence, not part of larp and not in the package: Add-ons > VISE > Install downloads it into bin\\vise\\): Luau scripts in bin\\vise\\scripts\\ (the autosave script is installed there from the VISE page, only when you ask), C++ plugins in bin\\vise\\plugins\\, file overrides in bin\\vise\\mods\\, its menu on F4 or Insert. Off (the default): not started. On: started with the game, once it is installed.")
                 { Env = "LARP_VISE", Sets = new string[] { "1", "0" } });
             // 1.3.2 (owner: "in the launcher just have a simple keyboard and mouse or controller button to select mode
             // then the options for each"): the mode, then only its rows (Settings.ShownIn). Keyboard & Mouse is 1.3.1's
@@ -900,7 +904,7 @@ namespace Larp
                 new string[] { "auto", "on", "off" },
                 new string[] { "Before Play, when needed", "Before every Play (full check)", "Skip" },
                 "Before the game starts, with the game closed and on every core, larp translates the game's shaders and makes its pipelines, with a progress bar here; then the game starts. When needed: after a first install, a larp, game or driver update, other settings, or new pipelines the last session used; otherwise Play starts at once. A run cut short goes on where it stopped. Skip: the game makes what is missing itself, with stutter. The F10 menu's Display page has it too.") { Ini = "prepare_shaders" });
-            // larp.exe or larp-v3.exe (1.4, launcher\CpuLevel.cs).
+            // larp.exe or larp-avx2.exe (1.4, launcher\CpuLevel.cs).
             list.Add(CpuLevel.Row());
             list.Add(new Opt(Group.Advanced, "log", "Log", "info",
                 new string[] { "info", "full", "warn" },
@@ -1065,12 +1069,12 @@ namespace Larp
 
         // The value of the row `key` (null: this PC has no such row).
         // Frame generation's help, before the line about this card (Coherent.Notes) and F10's.
-        public const string FrameGenHint = "Pictures generated between the game's frames: smoother, not more responsive. Works with DLSS, FSR or Upscaler off (then from the game's own anti-aliasing, TAA). As many as the generator makes on the card: DLSS 4x on RTX 50; 2x on RTX 40, 4x with the MFG Unlocker; 2x on RTX 20/30 with the MFG Unlocker; FSR 2x and MVFG 4x on any card. A larger request gives what it can. On a base of about 30 fps the pictures come unevenly: keep Frame pacing at Smooth (the default). The generator and its backend are below.";
+        public const string FrameGenHint = "Pictures generated between the game's frames: smoother, not more responsive. Works with DLSS, FSR or Upscaler off (then from the game's own anti-aliasing, TAA). As many as the generator makes on the card: DLSS 4x on RTX 50; 2x on RTX 40, 4x with the MFG Unlocker; 2x on RTX 20/30 with the MFG Unlocker; FSR 2x and MVFG 4x on any card. A larger request gives what it can. On a base of about 30 fps the pictures come unevenly: Frame pacing at Smooth evens them out. The generator and its backend are below.";
 
         // The Frame rate cap row is used only with Frame pacing at Cap (1.4): its why while it is greyed out.
-        public const string FpsNeedsCap = "Only with Frame pacing at Cap: Smooth (the default) has no frame-rate cap, the game runs as fast as it can. The value is kept for Cap.";
+        public const string FpsNeedsCap = "Only with Frame pacing at Cap: Off (the default) and Smooth have no frame-rate cap, the game runs as fast as it can. The value is kept for Cap.";
 
-        // The Frame rate cap row greyed out while Frame pacing is Smooth (Opt.Idle, Idle.NeedsCap: the window's one rule
+        // The Frame rate cap row greyed out while Frame pacing is Off or Smooth (Opt.Idle, Idle.NeedsCap: the window's one rule
         // for rows that do nothing), offered with Cap. settings.ini still gets its value (larp uses it only with
         // frame_pacing = cap).
         public static string Paced(Opt[] opts, Store s)
@@ -1094,8 +1098,9 @@ namespace Larp
             return null;
         }
 
-        // The install's folder: the folder above larp.exe's bin folder, else larp.exe's own folder. Since 1.4 the cache and
-        // the saves are not kept there (UserDir); its data\ holds the default settings.ini the user folder is made from.
+        // The install's folder: the folder above larp.exe's bin folder, else larp.exe's own folder. Its data\ (saves and
+        // settings.ini; the package's default settings.ini comes in it) and cache\ are the default folders again (owner
+        // 12-12: "data folder back in the install folder"; 1.4.0 kept them in UserDir).
         public static string Root(string larp)
         {
             string dir = Path.GetDirectoryName(larp);
@@ -1155,29 +1160,37 @@ namespace Larp
         // The title whose settings.ini the launcher reads and writes (its data folder's subfolder).
         public const string TitleId = "7952987A";
 
-        // The user's own folder (1.4, owner: "have save games on the user PC alongside the cache"): %LOCALAPPDATA%\dilih-stable,
-        // shared by every install and version, with cache\ and data\ (saves and settings.ini) in it; larp.exe started
-        // without the launcher uses the same (larp-core's USER_DIR). DILIH_STABLE_HOME puts it elsewhere (the tests).
+        // The user folder: %LOCALAPPDATA%\dilih-stable (larp-core's USER_DIR), shared by every install and version. It holds
+        // the save backups and save sets (Saves), and the launcher's own folder is in it (Store.Dir). 1.4.0 kept cache\ and
+        // data\ here too; since the owner's 12-12 decision they are the install's (Default), and one left here from 1.4.0 is
+        // used until the start's question moves it or keeps it (Relocate). DILIH_STABLE_HOME puts it elsewhere (the tests).
         public static string UserDir()
         {
             string set = Environment.GetEnvironmentVariable("DILIH_STABLE_HOME");
             return !string.IsNullOrEmpty(set) ? set : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "dilih-stable");
         }
 
-        // The data folder a run is given (LARP_DATA_DIR): the one chosen on Game & Folders, else the user folder's.
-        public static string DataDir(Store s) { return Folder(s, "data_dir", DataDefault()); }
-        public static string DataDefault() { return Path.Combine(UserDir(), "data"); }
+        // This install's folder (Root of the larp.exe beside the launcher, else the launcher's own folder).
+        public static string Install() { return CarryOver.Here(); }
 
-        // The cache folder a run is given (LARP_CACHE_DIR): the one chosen on Game & Folders, else the install's own
-        // cache\ while it still has files (an older version's, until it is moved: Relocate), else the user folder's.
+        // The data folder a run is given (LARP_DATA_DIR): the one chosen on Game & Folders, else the install's data\
+        // (Default).
+        public static string DataDir(Store s) { return Folder(s, "data_dir", DataDefault()); }
+        public static string DataDir(Store s, string larp) { return Folder(s, "data_dir", Default(Root(larp), "data")); }
+        public static string DataDefault() { return Default(Install(), "data"); }
+
+        // The cache folder a run is given (LARP_CACHE_DIR): the one chosen on Game & Folders, else the install's cache\.
         public static string CacheDir(Store s, string larp) { return Folder(s, "cache_dir", CacheDefault(Root(larp))); }
-        public static string CacheDefault(string root)
+        public static string CacheDefault(string root) { return Default(root, "cache"); }
+
+        // The default folder `name` (data or cache) of the install `root`: root\name, as larp's own default (larp-core
+        // config.rs), except while it has none and the user folder's (1.4.0's) has: that one, until the start's question
+        // moves it here or keeps it (Relocate.Back). "Has": for data its saves (every install has the package's
+        // settings.ini), for the cache any file.
+        public static string Default(string root, string name)
         {
-            string old = Path.Combine(root, "cache");
-            try { if (Directory.Exists(old) && Directory.EnumerateFiles(old, "*", SearchOption.AllDirectories).GetEnumerator().MoveNext()) return old; }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            return Path.Combine(UserDir(), "cache");
+            string here = Path.Combine(root, name), old = Path.Combine(UserDir(), name);
+            return !Relocate.Has(here, name) && Relocate.Has(old, name) ? old : here;
         }
 
         // The package's BUILD.txt: in bin\ beside larp.exe (1.4), else beside the launcher (the layout before).
@@ -1201,7 +1214,7 @@ namespace Larp
         // shortcut: the title id is written here, not read from the game's MicrosoftGame.config; read it when dilih-stable runs a second game.
         public static string IniFile(Store s, string larp)
         {
-            return Path.Combine(Path.Combine(DataDir(s), TitleId), "settings.ini");
+            return Path.Combine(Path.Combine(larp == null ? DataDir(s) : DataDir(s, larp), TitleId), "settings.ini");
         }
 
         // settings.ini's values into the rows that have a key there (what the F10 menu saved). A value the
@@ -1214,6 +1227,8 @@ namespace Larp
         {
             Dictionary<string, string> file = GameIni.Read(ini);
             CarryHapticsOn(s, file, write ? ini : null);
+            CarryClarityOff(s, file, write ? ini : null);
+            CarryPacingOff(s, file, write ? ini : null);
             // Once, after a launcher that gave these rows as variables (which fixed them in the F10 menu, so
             // the file never had them): what was chosen there stays, spelled as settings.ini spells it.
             bool first = s.Get("synced", "") != "1";
@@ -1275,6 +1290,47 @@ namespace Larp
             s.Set("haptics_on_13", "1");
         }
 
+        // Once (1.4.1): RT denoiser clarity is off by default since 1.4.1, and 1.4 wrote its default, crisp, into
+        // launcher.ini and settings.ini; that crisp becomes off, in the file too (so a later read does not take it
+        // back), with a launcher.log line. Set to crisp again afterwards, it stays crisp. `ini` null (--print-env):
+        // nothing written or logged.
+        public static void CarryClarityOff(Store s, Dictionary<string, string> file, string ini)
+        {
+            if (s.Get("clarity_off_141", "") == "1") return;
+            bool changed = false;
+            string clarity;
+            if (file.TryGetValue("rt_clarity", out clarity) && clarity == "crisp")
+            {
+                file["rt_clarity"] = "off";
+                if (ini != null) GameIni.Write(ini, new Dictionary<string, string> { { "rt_clarity", "off" } });
+                changed = true;
+            }
+            if (s.Get("rt_clarity", "") == "crisp") { s.Set("rt_clarity", "off"); changed = true; }
+            if (changed && ini != null)
+                Store.Note("RT denoiser clarity set to Off, the new default; Crisp is still in Settings > Graphics (Picture and ray tracing) and F10 > Ray tracing");
+            s.Set("clarity_off_141", "1");
+        }
+
+        // Once (1.4.1): Frame pacing is off by default since 1.4.1, and 1.4 wrote its default, smooth, into
+        // launcher.ini and settings.ini; that smooth becomes off, in the file too, with a launcher.log line, as
+        // CarryClarityOff. Cap (never a default, so the player's) is left alone; smooth set again afterwards stays.
+        public static void CarryPacingOff(Store s, Dictionary<string, string> file, string ini)
+        {
+            if (s.Get("pacing_off_141", "") == "1") return;
+            bool changed = false;
+            string pacing;
+            if (file.TryGetValue("frame_pacing", out pacing) && pacing == "smooth")
+            {
+                file["frame_pacing"] = "off";
+                if (ini != null) GameIni.Write(ini, new Dictionary<string, string> { { "frame_pacing", "off" } });
+                changed = true;
+            }
+            if (s.Get("pacing", "") == "smooth") { s.Set("pacing", "off"); changed = true; }
+            if (changed && ini != null)
+                Store.Note("Frame pacing set to Off, the new default; Smooth and Cap are still in Settings > Upscaling & Frame generation and F10 > Display");
+            s.Set("pacing_off_141", "1");
+        }
+
         // settings.ini's keys the launcher writes only when they are not at their default (1.4's themes, Dark and orange;
         // the game's language, auto: a player who picks nothing gets no new lines). Pull reads a file without them, or
         // with default, as the default.
@@ -1321,7 +1377,7 @@ namespace Larp
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             string bin = Path.GetDirectoryName(larp);
             env["LARP_CACHE_DIR"] = CacheDir(s, larp);
-            env["LARP_DATA_DIR"] = DataDir(s);
+            env["LARP_DATA_DIR"] = DataDir(s, larp);
             // The F10 menu's About page: this version, and its "open the log folder".
             env["LARP_VERSION"] = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
             env["LARP_LOG_DIR"] = Store.LogDir;
@@ -1333,8 +1389,9 @@ namespace Larp
             // Controller (the Controls page's mode): no bindings.ini and none of the keyboard and mouse rows' variables
             // (LARP_CONTROLS=pad keeps the keyboard and the mouse out of the game).
             bool padOnly = PadOnly(s);
-            // Keyboard & Mouse (larp-frontier's launch.ps1): native, from bindings.ini; its menus' pointer unless the file
-            // says MenuMouse = off.
+            // Keyboard & Mouse (larp-frontier's launch.ps1): native, from bindings.ini; the map's mouse unless the file
+            // says MenuMouse = off. The menus' hover pointer (LARP_MENU_POINTER=hover) is no longer set (1.4.1: players
+            // crashed opening the pause menu, Options or F10 with it); a player opts in with it in Further switches.
             string bindings = padOnly ? null : BindingsFile(s, opts, larp);
             if (bindings != null)
             {
@@ -1342,7 +1399,7 @@ namespace Larp
                 env["LARP_MNK_BINDINGS"] = bindings;
                 env["LARP_NATIVE_INPUT"] = "1";
                 env["LARP_NATIVE_BINDINGS"] = bindings;
-                if (MenuMouseOff(bindings)) env["LARP_MAP_MOUSE"] = "0"; else env["LARP_MENU_POINTER"] = "hover";
+                if (MenuMouseOff(bindings)) env["LARP_MAP_MOUSE"] = "0";
             }
             foreach (Opt o in opts)
             {
@@ -1597,9 +1654,17 @@ namespace Larp
             // Pictures of every tab for a look at the layout (--shots <folder>; LARP_LAUNCHER_DIR and the test DPI and
             // text variables pick the store and the scaling): drawn off-screen, never shown, nothing started.
             if (args.Length > 1 && args[0] == "--shots") return Shots.Take(args[1]);
+            AdminRun.Remember();
             bool first;
             using (Mutex one = new Mutex(true, "LarpLauncher-3f9a", out first))
             {
+                // Started by Update & Restart (--updated <old version>): the old launcher may still be closing, so its
+                // hold on the mutex is waited for, 10 s at most (1.4 review: it said "running already").
+                if (!first && args.Length > 0 && args[0] == "--updated")
+                {
+                    try { first = one.WaitOne(10000); }
+                    catch (AbandonedMutexException) { first = true; }
+                }
                 if (!first)
                 {
                     MessageBox.Show("The dilih-stable " + MainForm.Version + " launcher is running already.", "dilih-stable " + MainForm.Version, MessageBoxButtons.OK, MessageBoxIcon.Information);

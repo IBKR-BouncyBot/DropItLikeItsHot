@@ -19,7 +19,7 @@ pub fn run(paths: Vec<PathBuf>, used_only: bool, if_needed: bool, jobs: Option<u
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     // As the game does: the replaced programs' blobs are of our code.
     shader_replace::open().map_err(anyhow::Error::msg)?;
-    let jobs = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    let jobs = precompile::jobs(jobs);
     let done = precompile::pipelines(used_only, if_needed, jobs, &files_stamp(&paths), || containers(&paths))
         .map_err(anyhow::Error::msg)?;
     if done.up_to_date {

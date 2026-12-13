@@ -201,6 +201,9 @@ fn flag(input: &str) -> Option<bool> {
 
 struct Bindings {
     buttons: Vec<(u8, u32)>,
+    /// The keys that hold the pad's shoulder (LB, RB) on the title's menus under native input
+    /// ([`menu_shoulders`]): the `LB` / `RB` lines' and the tab actions' by name.
+    shoulders: Vec<(u8, u32)>,
     axes: [Vec<u8>; 10],
     sensitivity: f32,
     /// Keys that sprint: the left stick clicked as the player starts moving with one held.
@@ -318,6 +321,7 @@ fn parse(file: &str) -> Result<Bindings, String> {
     let mut look_scale = 1.0f32;
     let mut b = Bindings {
         buttons: Vec::new(),
+        shoulders: Vec::new(),
         axes: Default::default(),
         sensitivity: DEFAULT_STICK_SPEED,
         sprint: Vec::new(),
@@ -343,6 +347,10 @@ fn parse(file: &str) -> Result<Bindings, String> {
         let upper = out.to_ascii_uppercase();
         if upper.starts_with("INPUT_") || upper.starts_with("AXIS ") || upper.starts_with("ALIAS ") || upper == "TURNCAP" || upper == "MOUSEPOINTING" || upper == "AIMEDSENSITIVITY" {
             b.alt_bound |= input.split(',').filter_map(key).any(is_alt);
+            if let Some(bit) = tab_shoulder(&upper) {
+                let keys = input.split('@').next().unwrap_or("");
+                b.shoulders.extend(keys.split(',').filter_map(key).map(|k| (k, bit)));
+            }
             continue;
         }
         if out.eq_ignore_ascii_case("Sensitivity") {
@@ -394,6 +402,9 @@ fn parse(file: &str) -> Result<Bindings, String> {
         if out.eq_ignore_ascii_case("Sprint") {
             b.sprint.extend(keys);
         } else if let Some((_, bit)) = BUTTONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(out)) {
+            if matches!(*bit, LEFT_SHOULDER | RIGHT_SHOULDER) {
+                b.shoulders.extend(keys.iter().map(|&k| (k, *bit)));
+            }
             b.buttons.extend(keys.into_iter().map(|k| (k, *bit)));
         } else {
             let index = AXES.iter().position(|s| s.eq_ignore_ascii_case(out)).ok_or_else(err)?;
@@ -431,6 +442,34 @@ fn config() -> Option<&'static Bindings> {
             }
         })
         .as_ref()
+}
+
+/// The pad shoulder a by-name tab line stands for (its keys switch menu tabs as LB / RB do).
+fn tab_shoulder(upper_name: &str) -> Option<u32> {
+    match upper_name {
+        "INPUT_GAME_MENU_TAB_LEFT" | "INPUT_FRONTEND_LB" => Some(LEFT_SHOULDER),
+        "INPUT_GAME_MENU_TAB_RIGHT" | "INPUT_FRONTEND_RB" => Some(RIGHT_SHOULDER),
+        _ => None,
+    }
+}
+
+/// Native input: the stand-in pad's shoulders the keys hold now (set each poll by [`sample`]).
+static MENU_SHOULDERS: AtomicU32 = AtomicU32::new(0);
+
+/// Native input leaves the stand-in pad empty (the game reads the keys itself), but some menus
+/// (the home wardrobe's tabs) read the pad's LB / RB themselves, not the controls the keys reach:
+/// on the title's menus the shoulder keys also hold the stand-in pad's LB / RB, for as long as they
+/// are held. Never in the world: there a shoulder key's by-name lines (`INPUT_PARACHUTE_BRAKE_LEFT =
+/// none, Q`) would get the pad button's actions back.
+pub(super) fn menu_shoulders() -> u32 {
+    MENU_SHOULDERS.load(Relaxed)
+}
+
+fn shoulders_held(b: &Bindings, ui: UiMode, held: impl Fn(u8) -> bool) -> u32 {
+    if ui != UiMode::Menu {
+        return 0;
+    }
+    b.shoulders.iter().filter(|(vk, _)| held(*vk)).fold(0, |v, (_, bit)| v | bit)
 }
 
 /// The keys `bindings.ini` binds to each pad control, first choice first, for the key-cap prompts
@@ -752,6 +791,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         *m = Mouse::default();
         *wheel() = Wheel::default();
         MENU_STICK.store(false, Relaxed);
+        MENU_SHOULDERS.store(0, Relaxed);
         crate::native::set_menu_stick([0.0; 2]);
         return Some(PadState::default());
     }
@@ -880,6 +920,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && (latched(vk) || physical & (1 << vk) != 0),
         _ => key_held(keys, vk),
     };
+    MENU_SHOULDERS.store(shoulders_held(b, ui, held), Relaxed);
     let axes = b.axes.each_ref().map(|keys| u8::from(keys.iter().copied().any(held)) as f32);
     let moving = axes[2..6].iter().any(|a| *a != 0.0);
     // Where the player sits (`crate::vehicle`): in a vehicle the left stick's
@@ -1221,7 +1262,7 @@ mod wheel_pointer_tests {
 
 #[cfg(test)]
 mod menu_stick_and_move_keys_tests {
-    use super::{AltGuard, UiMode, binds_movement, menu_stick_keys, menu_stick_wanted, parse};
+    use super::{AltGuard, LEFT_SHOULDER, RIGHT_SHOULDER, UiMode, binds_movement, menu_stick_keys, menu_stick_wanted, parse, shoulders_held};
 
     const DEFAULT: &str = include_str!("bindings.txt");
 
@@ -1268,6 +1309,24 @@ mod menu_stick_and_move_keys_tests {
         assert!(menu_stick_keys(&parse("INPUT_DUCK = Alt").unwrap()).is_empty());
         // StickMouse itself may be Alt.
         assert_eq!(menu_stick_keys(&parse("StickMouse = Alt").unwrap()), vec![0x12]);
+    }
+
+    #[test]
+    fn shoulder_keys_hold_the_pads_shoulders_on_menus_only() {
+        let b = parse(DEFAULT).unwrap();
+        let tab = |vk: u8| vk == 0x09;
+        assert_eq!(shoulders_held(&b, UiMode::Menu, tab), LEFT_SHOULDER, "Tab held: LB held");
+        assert_eq!(shoulders_held(&b, UiMode::Menu, |vk| vk == b'Q'), RIGHT_SHOULDER, "Q held: RB held");
+        assert_eq!(shoulders_held(&b, UiMode::Menu, |_| false), 0, "let go: let go");
+        assert_eq!(shoulders_held(&b, UiMode::None, tab), 0, "the world: the keys alone");
+        assert_eq!(shoulders_held(&b, UiMode::Map, tab), 0, "the map: the keys alone");
+        // Only the shoulder keys: Space (A), Esc (Menu), E (Y) press nothing.
+        assert_eq!(shoulders_held(&b, UiMode::Menu, |vk| matches!(vk, 0x20 | 0x1B | b'E')), 0);
+        // The tab actions' own keys by name, "none" and "@ context" left out.
+        let b = parse("LB = Tab\nINPUT_GAME_MENU_TAB_LEFT = none, 1\nINPUT_FRONTEND_RB = 2 @ INPUT_JUMP\nINPUT_RELOAD = R").unwrap();
+        assert_eq!(shoulders_held(&b, UiMode::Menu, |vk| vk == b'1'), LEFT_SHOULDER);
+        assert_eq!(shoulders_held(&b, UiMode::Menu, |vk| vk == b'2'), RIGHT_SHOULDER);
+        assert_eq!(shoulders_held(&b, UiMode::Menu, |vk| vk == b'R'), 0, "another action's key");
     }
 
     #[test]

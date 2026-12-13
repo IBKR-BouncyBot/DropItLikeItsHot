@@ -1,6 +1,6 @@
 // The Console tab (1.4): larp's newest log in a darker panel, as the game writes it: All, Warnings or Errors, a search
-// box (only the lines with the words) and Follow (keeps to the end while the log grows). With no log yet it says so,
-// with Open logs folder. Under it Open logs folder and Save a bug report.
+// box (only the lines with the words) and Follow (keeps to the end while the log grows). With no log yet it says so.
+// Under it Open logs folder and Save a bug report.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -15,19 +15,18 @@ namespace Larp
     {
         public readonly RichTextBox Text_ = new RichTextBox();
         public readonly Label Empty;
-        public readonly Button Open;
         public Func<int> Room;   // the height the window leaves for it
 
-        public LogPanel(Button open)
+        public LogPanel()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Theme.Deep;
+            Text_.AccessibleName = "larp's log";
             Text_.ReadOnly = true; Text_.BorderStyle = BorderStyle.None; Text_.BackColor = Theme.Deep; Text_.ForeColor = Theme.Text;
             Text_.Font = Theme.Mono; Text_.WordWrap = false; Text_.DetectUrls = false; Text_.ScrollBars = RichTextBoxScrollBars.Both;
             Text_.HandleCreated += delegate { Theme.DarkScroll(Text_); };
             Empty = Theme.Label("No log yet: larp writes one when the game starts.", Theme.Body, Theme.Text);
-            Open = open;
-            Controls.AddRange(new Control[] { Text_, Empty, open });
+            Controls.AddRange(new Control[] { Text_, Empty });
         }
 
         public int Flow(int width)
@@ -37,7 +36,6 @@ namespace Larp
             int pad = Theme.S(16);
             Text_.SetBounds(pad, pad, width - 2 * pad, h - 2 * pad);
             Empty.Location = new Point(Theme.S(26), Theme.S(24));
-            Open.SetBounds(Theme.S(24), Empty.Bottom + Theme.S(14), Math.Max(Theme.S(160), ButtonRow.Natural(Open)), Flows.ButtonH);
             return h;
         }
 
@@ -65,17 +63,20 @@ namespace Larp
         partial void PageConsole()
         {
             logFilter = new UnderTabs("All", "Warnings", "Errors");
+            logFilter.AccessibleName = "Log lines shown";
             logFilter.Picked += delegate { ReadLog(true); };
             logSearch = new FieldBox(false);
+            logSearch.Box.AccessibleName = "Search the log";
             logSearch.Box.TextChanged += delegate { ReadLog(true); };
             // "Search" in the empty box (Windows' cue banner, EM_SETCUEBANNER).
             logSearch.Box.HandleCreated += delegate { SendMessage(logSearch.Box.Handle, 0x1501, (IntPtr)1, "Search"); };
             logFollow = new CheckBox();
             logFollow.Text = "Follow"; logFollow.Font = Theme.Body; logFollow.ForeColor = Theme.Text; logFollow.BackColor = Theme.Base;
-            logFollow.FlatStyle = FlatStyle.Flat; logFollow.FlatAppearance.BorderColor = Theme.BorderHot; logFollow.AutoSize = true;
+            logFollow.FlatStyle = FlatStyle.Flat; logFollow.FlatAppearance.BorderColor = Theme.Edge; logFollow.AutoSize = true;
             logFollow.Checked = store.Get("log_follow", "on") == "on";
             logFollow.CheckedChanged += delegate { store.Set("log_follow", logFollow.Checked ? "on" : "off"); if (logFollow.Checked) ReadLog(false); };
-            logPanel = new LogPanel(Do("Open logs folder", OpenLogs, "Opens the folder of larp's logs in Explorer: one file a run, the last 8 kept."));
+            // (1.4 test: the empty log's own Open logs folder is gone; the one under the log stays.)
+            logPanel = new LogPanel();
             logPanel.Room = delegate { return content.ClientSize.Height - Px(260); };
             ButtonRow under = Buttons(Do("Open logs folder", OpenLogs, "Opens the folder of larp's logs in Explorer: one file a run, the last 8 kept. Send the newest with a bug report."),
                 Do("Save a bug report", SaveBugReport, BugReport.Help));
@@ -96,10 +97,16 @@ namespace Larp
         string NewestLog()
         {
             if (game != null && File.Exists(logPath)) return logPath;
+            return NewestLogIn(Store.LogDir);
+        }
+
+        // The newest larp-*.log in `dir` (null: none).
+        public static string NewestLogIn(string dir)
+        {
             try
             {
-                if (!Directory.Exists(Store.LogDir)) return null;
-                string[] logs = Directory.GetFiles(Store.LogDir, "larp-*.log");
+                if (!Directory.Exists(dir)) return null;
+                string[] logs = Directory.GetFiles(dir, "larp-*.log");
                 if (logs.Length == 0) return null;
                 Array.Sort(logs, StringComparer.Ordinal);
                 return logs[logs.Length - 1];
@@ -120,7 +127,7 @@ namespace Larp
         {
             if (logPanel == null || logPanel.IsDisposed) return;
             string path = NewestLog();
-            logPanel.Empty.Visible = logPanel.Open.Visible = path == null;
+            logPanel.Empty.Visible = path == null;
             logPanel.Text_.Visible = path != null;
             if (path == null) return;
             long length;

@@ -47,17 +47,21 @@ no resource compiler needed). There is no image file in the repository (docs/ass
 
 The release profile uses fat LTO with one codegen unit (whole-program optimisation, 1.4; `diag` and `tracy` inherit
 it). A release package has two programs of one commit, built one after the other: `larp.exe` for every x86-64
-processor, then `larp-v3.exe`, the same built for x86-64-v3 (AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE) into its own
+processor, then `larp-avx2.exe`, the same built for x86-64-v3 (AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE) into its own
 target folder (`scripts\package-testers.ps1`):
 
 ```powershell
 cargo build --release -p larp --target-dir target
 $env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
 cargo build --release -p larp --target-dir target-v3
-Copy-Item target-v3\release\larp.exe <package>\bin\larp-v3.exe
+Copy-Item target-v3\release\larp.exe <package>\bin\larp-avx2.exe
 ```
 
-`larp cpu-level` prints `v3` or `base`: whether this processor runs `larp-v3.exe` (ask `larp.exe`; in `larp-v3.exe`
+It was `larp-v3.exe` in 1.4.0 (renamed: "v3" read as an older program); the launcher never starts that name and
+deletes `bin\larp-v3.exe` where `bin\larp-avx2.exe` is there (`Relocate.Tidy`). `larp nvprofile` writes the NVIDIA
+shader heap for both programs in one run, and the System tab's Graphics for larp sets and checks both.
+
+`larp cpu-level` prints `v3` or `base`: whether this processor runs `larp-avx2.exe` (ask `larp.exe`; in `larp-avx2.exe`
 the answer is always `v3`). A run's log says which program runs (`cpu build`).
 
 ## Launcher
@@ -67,6 +71,11 @@ the answer is always `v3`). A run's log says which program runs (`cpu build`).
 (without it the launcher builds with no icon, and a warning). Put it beside `larp.exe`, or
 in the folder above a `bin` folder holding it. It asks for the game's exe once,
 and starts `larp.exe run "<exe>" --console <console> --execute -- -skipToIIS`
+Keys (`launcher\Shortcuts.cs`, 1.4): Ctrl+1 to Ctrl+6 the tabs in the sidebar's order, Ctrl+Enter Play (not while a
+text field has the focus), Esc a dialog's Cancel or Close (the key editor's only when it is not recording a key); the
+tabs' and Play's tooltips name them. Screen readers (`launcher\Accessible.cs`): each row's control is named by its
+label and described by its help's first sentence, the painted ones (`Picker`, `NavButton`, `UnderTabs`, `UnderList`)
+say their role and value, buttons add their help's first sentence.
 The main window has Play and what players change (resolution, display mode,
 HDR, upscaler and its quality, frame generation, frame rate cap, console,
 first person, the picture options and the game's screen effects); Advanced has
@@ -91,28 +100,38 @@ structures and the two switches (Ultra, High and Medium set values the consoles 
 a mix made in F10 shows as Custom and Play leaves it alone.
 1.4: every launcher row's default is the console's own (the tiers, the Low-end button and `LARP_SMALL_CARD_PROMPT`'s
 question are gone). Once, at the first start of 1.4 (`reset_14=done` in `launcher.ini`), a 30 fps cap becomes 60 and
-the upscaler quality Performance; the Play tab says what changed (`reset_14_note`, until closed). On a card with 8 GB or
-less the System tab's Card memory check offers Texture detail 2 levels down, Frame generation Off and
-`LARP_SMALL_CARD_TRIM=1`, after asking. Further switches marks a line without `=`, or with a name not in
+the upscaler quality Performance; the Play tab says what changed (`reset_14_note`, until closed). On a card under 9.5 GB (8 GB and
+less) the System tab's Card memory check offers Texture detail 2 levels down, Frame generation Off and
+`LARP_SMALL_CARD_TRIM=1`, after asking; its Texture detail check recommends 2 levels down under 9.5 GB, the same
+threshold and level (`SystemChecks.SmallCardGb`, `SystemChecks.TextureAdvice`; its button opens the row, nothing is changed by itself). Further switches marks a line without `=`, or with a name not in
 `launcher\known-switches.txt` (every `"LARP_..."` in larp's sources; `scripts\known-switches.ps1` writes it), in yellow.
 Theme (1.4): Settings > Advanced > Theme (Dark, Light, High contrast, OLED black) and Accent colour (orange, blue,
 green, purple, red, pink), `theme=` and `accent=` in `launcher.ini`, change the launcher's colours at once (every tab
 and pop-up) and are written to settings.ini as `ui_theme` / `ui_accent` and given as `LARP_THEME` / `LARP_ACCENT`
 (only when not Dark / orange). With Windows' High Contrast on the launcher uses Windows' colours whatever the theme;
 High contrast without it is black, white and yellow. `scripts\launcher-shots.ps1 -Theme light -Accent blue` draws the
-views in a theme. Updates: `update_check=off` in `launcher.ini` (or `LARP_LAUNCHER_NO_UPDATE_CHECK=1`) keeps the launcher from asking
-GitHub for the latest release at the start; since 1.4 that is the default, and `update_check=on` (Settings > Game &
-Folders > Check for updates at start) asks once at every start. Check for updates asks when pressed.
+views in a theme. Updates: the launcher's first start asks once "Check for updates when the launcher starts?" (Yes / No; Esc or
+closing is No; owner 12-12). Until it is answered no request is made. Yes (`update_check=on` in `launcher.ini`): the
+launcher asks GitHub's API for the latest release once at every start (network access: one anonymous request, a
+generic User-Agent, nothing of the PC sent). No (`update_check=off`, Settings > Game & Folders > Check for updates at
+start: Off) or `LARP_LAUNCHER_NO_UPDATE_CHECK=1` (which also skips the question): never by itself. A value already in
+`launcher.ini` is the answer: nothing is asked. A newer release shows a banner at the top of Play ("dilih-stable X.Y
+is available", the installed version, the download's size, "Checked against SHA256SUMS before install") with **Update &
+Restart** and **Later** (`update_later` in `launcher.ini`: hidden until a newer version than that one). Without a
+banner, Play's top line has this version and a small **Check for updates** link (the only such button; it shows a
+version put off with Later again).
 Console defaults (1.4, from Nipeno's launcher 1.3.4 PR): asked once at the first start of a player with no settings from
 before (`tier_chosen` in `launcher.ini`: the preset used, or `kept`), and from Settings > Graphics > Console
-defaults...: Series S, Series X, dilih (1.4's defaults, the settings dilih-stable is tested and tuned with), PlayStation
+defaults...: Series S, Series X, dilih (the settings dilih-stable is tested and tuned with, the benches' own: Series X with
+Upscaler quality Quality, Sharpening, Ray Reconstruction and frame generation off, frame pacing off, `bvh_quality=low`,
+`shadow_soft_shadows=low`, `reflex` at default: off without frame generation), PlayStation
 5 and PS5 Pro (from a datamine of the console versions' settings: PS5 as Series X; PS5 Pro with
 `global_illumination_quality=high`, Ray tracing Ultra: `bvh_quality=ultra`, `rt_lod_light_shadows=on`, sun and lamp
 shadows Low, soft shadows larp's Low). The button matching the card is picked first (Series S on a laptop GPU or a card
-under 9.5 GB). Each sets Console, Texture detail and Ray tracing and writes `global_illumination_quality` and
+under 9.5 GB). Each sets Console, Texture detail (full, the console's own, whatever the card) and Ray tracing and writes `global_illumination_quality` and
 `shadow_soft_shadows` (`default` takes the line out); the table is `launcher\Defaults.cs` `ConsolePresets`.
 CPU build (1.4): Settings > Advanced > CPU build (`cpu_build=` in `launcher.ini`), Auto (the default) or Standard.
-Auto: Play and Prepare shaders start `bin\larp-v3.exe` where the processor has AVX2 (`larp cpu-level` of `larp.exe`
+Auto: Play and Prepare shaders start `bin\larp-avx2.exe` where the processor has AVX2 (`larp cpu-level` of `larp.exe`
 says `v3`, asked once a session, hidden, at most 2 s), the file is there and is not over an hour older than `larp.exe`
 (one left from another version); otherwise, and on any error or timeout, `bin\larp.exe`. Standard always starts
 `larp.exe`. `launcher.log` says which and why (`CPU build: ...`), as does each run's log, the bug report's
@@ -121,36 +140,49 @@ profile names it), and Windows' graphics setting (System > Graphics for larp) is
 
 | Switch | Default | Effect |
 |---|---|---|
-| `LARP_CPU_BUILD=standard` | unset (Auto) | The launcher starts `larp.exe`, never `larp-v3.exe`: CPU build's Standard sets it for the run, and Further switches (`CPU_BUILD=standard`) or the launcher's own environment set it too. A run names it in its `cpu build` line. `apps/larp/src/cpu_level.rs`, `launcher/CpuLevel.cs` |
+| `LARP_CPU_BUILD=standard` | unset (Auto) | The launcher starts `larp.exe`, never `larp-avx2.exe`: CPU build's Standard sets it for the run, and Further switches (`CPU_BUILD=standard`) or the launcher's own environment set it too. A run names it in its `cpu build` line. `apps/larp/src/cpu_level.rs`, `launcher/CpuLevel.cs` |
 
 Settings: `%LOCALAPPDATA%\dilih-stable\launcher\launcher.ini`;
-logs (larp's output, `precompile.log`, and `launcher.log`: what the launcher did by itself, such as saves copied into the
-user folder): `%LOCALAPPDATA%\dilih-stable\launcher\logs`. Before 1.4 it was `%LOCALAPPDATA%\larp-launcher`: its
+logs (larp's output, `precompile.log`, and `launcher.log`: what the launcher did by itself, such as data and cache moved
+into the install): `%LOCALAPPDATA%\dilih-stable\launcher\logs`. Before 1.4 it was `%LOCALAPPDATA%\larp-launcher`: its
 `launcher.ini` and `backups\` are copied once (each file checked, none overwritten), the old folder left as it is.
 
-The player's folders (1.4): `LARP_CACHE_DIR` and `LARP_DATA_DIR` default to `%LOCALAPPDATA%\dilih-stable\cache` and
-`\data` (larp-core `config::USER_DIR`; larp's own default was `%LOCALAPPDATA%\larp`), every install's and version's.
-The launcher's Cache folder and Data folder (`cache_dir`, `data_dir`) choose others; an install's own `cache\` is used
-until it is moved (`launcher\Relocate.cs`: Move it / Keep it here / Not now at the start; Keep it here is offered
-first under 25 GB free on the user folder's drive). Where the user folder lacks them, saves (when it has none) and each
-title's `settings.ini` are copied from the install's `data\` (`launcher\Seed.cs`; larp.exe without `LARP_DATA_DIR`:
-`larp_core::seed`), each file checked, nothing overwritten, the install's copy left; with no `settings.ini` anywhere
-the launcher writes its built-in copy of `package\data\7952987A\settings.ini`. `DILIH_STABLE_HOME` moves the
-launcher's user folder (the tests).
+The player's folders: `LARP_CACHE_DIR` and `LARP_DATA_DIR` default to the install's `cache\` and `data\` again (owner
+12-12; the install is the folder above larp.exe's `bin\`; larp-core `config::default_dir`, launcher `Settings.Default`).
+1.4.0 used `%LOCALAPPDATA%\dilih-stable\cache` and `\data` (`config::USER_DIR`): while the install has none of its own
+(data: no saves, the package's `settings.ini` does not count; cache: no file) and that folder has, that one is used.
+The launcher asks once at the start (`launcher\Relocate.cs`, `launcher.ini` `install_folders` = `moved` or `kept`):
+Move here (a rename on the same drive; else copied, checked by file count and sizes, then deleted; the install's own
+folder replaced when it is only the package's (its `settings.ini` as packaged, no file in `cache\`), else moved aside
+into `update\<name>-before-move-<date>`; only when it fits with 2 GB to spare, Keep first under
+25 GB left) or Keep using AppData (sets `data_dir` and `cache_dir`). The launcher's Cache folder and Data folder
+(`cache_dir`, `data_dir`) choose others; a Data folder elsewhere gets saves (when it has none) and each title's
+`settings.ini` from the install's `data\` (`launcher\Seed.cs`; larp.exe: `larp_core::seed`), each file checked,
+nothing overwritten; with no `settings.ini` anywhere the launcher writes its built-in copy of
+`package\data\7952987A\settings.ini`. A `settings.ini` equal to that one is not "settings from before" (a fresh
+install is still asked for the console's defaults). Save backups, save sets, `launcher.ini` and the logs stay in
+`%LOCALAPPDATA%\dilih-stable` (shared by every install, kept when an install is deleted). `DILIH_STABLE_HOME` moves
+the launcher's user folder (the tests).
 
 ## The save manager (Saves tab)
 
 `launcher\Saves.cs` reads larp's XGameSave containers (`crates\larp-hle\src\modules\xgamesave.rs`):
 `<data>\7952987A\saves\<user>\<configuration>\<name made safe>~<FNV-1a of the name>\v<N>\{manifest,0,1}`. The game's
 slots are the `SARC####` containers (`SARC0015` its autosave); `Player` and `SettingsProfileSettings` are its profile.
-A slot's label is the UTF-16 text at the start of its `Save Game Header` blob, as the game wrote it ("(Autosave)
-Company Cars"), read only. The list is newest first by larp's container time (the manifest's), the time larp gives the
+A slot's label is the UTF-16 text in its `Save Game Header` blob, as the game wrote it ("(Autosave)
+Company Cars"), read only: after some binary bytes (at byte 36 in the game's headers), so `Saves.HeaderLabel` takes the
+longest plausible run (printable ASCII or Latin-1, mostly ASCII, two letters at least) read at both byte alignments,
+else the list shows "Slot N". The list is newest first by larp's container time (the manifest's), the time larp gives the
 game for each container; the game also keeps its own save time inside the header, so **Play this save** does not
 touch any file: it says the newest is what Continue loads and to load another from the game's Load Game. Export zips
 a slot's current version with its path from the saves folder; Import (a zip or a folder) is checked first
 (`Saves.Check`: every file a manifest or a numbered blob of one version, each folder the name larp gives its
 manifest's name, nothing more or less; #350) and refused with the reason otherwise. Duplicate copies the blobs as a new
-container in the first free `SARC0000`-`SARC0014` (only larp's manifest names it). Delete moves the container into a
+container in the first free `SARC0000`-`SARC0014` (only larp's manifest names it). Copy from another folder
+(`Saves.FindIn`, `Saves.CopyIn`; from Nipeno's launcher 1.3.4) finds the saves in a folder picked (`data\7952987A\saves`,
+`7952987A\saves`, `saves` or the folder itself), lists its slots to tick, and copies each as Duplicate does into the
+next free slot of the configuration folder here, never over a slot; too few free slots, or a slot of these saves, is
+refused before anything changes, and the other folder is only read. Delete moves the container into a
 backup of its own. Save sets: `%LOCALAPPDATA%\dilih-stable\save-sets\<name>\saves`; the set in use
 (`launcher.ini` `save_set`, Main by default) is the game's folder, Switch set moves it into its set's folder and the
 other in. Every change backs up all saves first into `%LOCALAPPDATA%\dilih-stable\backups\saves-<date>-<time>-before-<what>`;
@@ -158,21 +190,21 @@ Restore a backup lists those and the launcher's older `launcher\backups`. Nothin
 
 ## Updating
 
-Since 1.4 the saves, settings and cache are the user folder's (`%LOCALAPPDATA%\dilih-stable`), so a new version
-unzipped into a folder of its own, or put in place by **Update to X.Y**, finds them as they are. What is still an
-install's own is its keys (`bin\bindings.ini`). When the user folder has no saves yet and an older folder beside this
-one (a version before 1.4, with `data\`) has some, the launcher asks once a start: "Found dilih-stable <version> in
-<folder>, with saves. Copy its saves and settings into your user folder ...?" (Bring over, Not now, Don't ask again).
+The saves, settings and cache are the install's (`data\`, `cache\`): **Update to X.Y** keeps them in place. A new
+version unzipped into a folder of its own starts without them: when its data folder has no saves yet and an older
+folder beside it (with `data\`) has some, the launcher asks once a start: "Found dilih-stable <version> in <folder>,
+with saves. Copy its saves and settings into this version's data folder ...?" (Bring over, Not now, Don't ask again).
 That, or Settings > Game & Folders > **Bring over from an older version…** (a folder picker on the newest older
 folder beside this one), opens a dialog with what that folder holds:
 
-- Saves and settings (`data\`): only while the user folder has no saves; copied file by file and checked
-  (`Seed.Data`), nothing in the user folder overwritten, the old folder unchanged.
-- Compiled pipelines (`cache\pipelines\blobs-*`) the user cache lacks: moved when both are on the same drive
-  (instant), else copied with a progress bar and Cancel (unticked when the user folder's drive is short of space).
+- Saves and settings (`data\`): only while this data folder has no saves; copied file by file and checked
+  (`Seed.Data`), nothing here overwritten, the old folder unchanged.
+- Compiled pipelines (`cache\pipelines\blobs-*`) this cache lacks: moved when both are on the same drive
+  (instant), else copied with a progress bar and Cancel (unticked when the drive is short of space).
 - Keys (`bin\bindings.ini`, 1.4): offered only when the old one is 1.4's kind (it binds actions by name) and differs
   from the new version's; 1.3's `controls.ini` and simple layout are not brought over (see Keyboard and mouse). The
-  keys replaced here are kept as `bindings.ini.before-carry-over-<yyyyMMdd-HHmm>`.
+  keys replaced here are kept as `bindings.ini.before-carry-over-<yyyyMMdd-HHmm>` (not when they were a built-in
+  layout as shipped: those are replaced; the same for a `settings.ini` as packaged).
 
 A Cache folder or Data folder chosen inside the old folder goes back to the default first. Nothing in the old folder
 is deleted. A game folder (`shaders.rpf` or the game's `.exe` in it) or the launcher's own folder is refused. The
@@ -257,6 +289,44 @@ The log has one line: `cache: freed 3.21 GB (2 old set(s): ...); 9.80 GB left (c
 
 The launcher's Folders page shows the cache's size and has **Clean old cache**: `larp clean-cache` with the
 game's switches, the same rule with the sets used last as the current ones (`larp clean-cache --dry` only says).
+
+## The pipeline lists after an update (LARP_CACHE_LISTS_ON_UPDATE, off; 1.4 dev)
+
+The lists beside the blob folders (`cache\pipelines`: `created-pipelines.bin` and `created-shaders.bin`, the game's
+pipelines as it created them with its shaders; `used-pipelines.txt`, the ones a run drew or dispatched with;
+`quad-pipelines.txt`, the ones a draw asked a dithered-fade variant of; the chunks' `chunk-*.txt`) name each pipeline
+by the game's own bytes, not by a translation: they hold for every larp version and translator switch, and a new
+translator replays them. Nothing in them is deleted by larp. What a translator change makes stale is the stamp
+(`precompiled.txt`): its `mode all` says every listed pipeline has its compiled blob, and a blob is named by the
+translated code, so after the change only the pipelines whose translation came out the same have one (all of them
+when only the version number changed, none when every translation did).
+
+Unset, the first Prepare shaders after such a change (`larp precompile --if-needed`) makes every listed pipeline,
+the never-drawn ones too (some 90,000 with their variants), and in play the chunks make any listed pipeline ahead, compiling it, while the old stamp says `mode all`.
+
+`LARP_CACHE_LISTS_ON_UPDATE=trim` (off by default; `keep` or unset: as before):
+
+- every list is kept;
+- a `larp precompile --if-needed` with lists there whose stamp is of another translator (or none), or whose lists
+  were last checked for another (`lists-key.txt`), makes what `--used-only` makes: the used pipelines, their
+  variants and every compute pipeline, which is what the game's start holds for and what play draws (some 10,000).
+  Its stamp says `mode used`, so the next Prepare shaders makes the rest; one cancelled goes on where it stopped.
+  Advanced's Prepare shaders button (no `--if-needed`) still makes all;
+- in the game the stamp's `mode all` is believed (the chunks then make ahead pipelines no run used) only when it is
+  of this translator and this blob folder; else the chunks make ahead the used ones only;
+- `lists-key.txt` beside the lists keeps the translator they were last checked for (written by the run and by a
+  whole precompile). A change is said once: `pipeline lists: written for translator <old> (...), this run's is
+  <new> (LARP_CACHE_LISTS_ON_UPDATE=trim): every list kept (...)` in the game's log, `precompile: pipeline lists
+  written for translator <old> ..., this precompile makes the used ones and every compute pipeline (N of the
+  list), the next one the rest` in `precompile.log`.
+
+Timing lines, with the switch set (`keep` or `trim`): the end of the menu's hold (`pipelines: every queued one is
+made, the title gets its input`) says `held_s` (from the game's first pipeline), `compiled` and `from_blobs`
+(always); then `pipelines in play: the world is in` (`s_after_the_hold`), and at 1, 3, 5 and 10 minutes after it
+`pipelines in play: since the world came in` with `compiled`, `from_blobs`, `compiled_from_scratch_in_play`,
+`made_on_title_threads`, `title_waited_ms`, `title_waits_of_20ms_or_more` (hitches) and
+`draws_skipped_while_made` (pop-in). `precompile.log` says the translation's seconds (`N of them translate (S s)`)
+and the whole time (`precompile: N pipelines in S s`).
 
 ## The F10 menu and the performance panel (F1)
 
@@ -379,8 +449,11 @@ thread, the 1.3 live prompts) is gone; git history has it.
 the game reads the keys and mouse buttons itself, through its own keyboard-and-mouse device and controls
 (Night6767's native-truekeys, MIT), from `bin\bindings.ini` beside `larp.exe`. The launcher makes it from the
 default layout at the first Play and gives larp `LARP_MNK=1`, `LARP_MNK_BINDINGS`, `LARP_NATIVE_INPUT=1`,
-`LARP_NATIVE_BINDINGS` (the file) and `LARP_MENU_POINTER=hover` (`LARP_MAP_MOUSE=0` instead when the file says
-`MenuMouse = off`).
+`LARP_NATIVE_BINDINGS` (the file), and `LARP_MAP_MOUSE=0` when the file says `MenuMouse = off`. Since 1.4.1 it no
+longer gives `LARP_MENU_POINTER=hover` (the pointer that moves the focus in the game's menus): with it some players
+crashed opening the pause menu, Options or F10. `LARP_MENU_POINTER=hover` in Further switches turns it on; it now
+waits while the F10 menu is open and for a second after it opens or closes, waits for the game's screens to hold
+still, and calls the game's menu helpers only on objects whose vtable and called entry lie in the game.
 
 - **bindings.ini** (repository: `crates/larp-hle/src/modules/gameinput/bindings.txt`, the Default control scheme's
   layout, and `bindings-classic.txt`, Classic's): settings lines (`Sensitivity`, `InvertY`, `NativeAim`, `MenuMouse`,
@@ -674,7 +747,7 @@ are read too. From cuddlyblanket/larp-frontier (`apps/larp/src/ziplogs.rs`).
 The game itself is kept offline: it reaches nothing outside this PC, and its own crash reporter writes no dump and
 uploads nothing (the log has `network: the title's request to <host> refused (offline)` once per host, and
 `minidump not written (offline ...)` after a crash). Dumps from older versions (30 to 50 MB) can be deleted:
-`<LARP_DATA_DIR>\7952987A\temp\00000000-0000-0000-0000-000000000000.dmp`, by default under `%LOCALAPPDATA%\dilih-stable\data`.
+`<LARP_DATA_DIR>\7952987A\temp\00000000-0000-0000-0000-000000000000.dmp`, by default under the install's `data\`.
 `LARP_TITLE_NETWORK=1` lets the game reach the network again, for testing only.
 
 ## Saves (1.4)
@@ -809,16 +882,20 @@ settings.ini and F10's Display page (`frame_pacing` also the launcher's Frame ge
 (`crates/larp-gpu/src/framecap.rs`).
 
 - `frame_cap` (`LARP_FRAME_CAP`, off by default): a cap on the pictures the screen shows a second, frame generation's
-  included, with either frame pacing. `auto`
+  included, with any frame pacing. `auto`
   is just under the monitor's refresh (`refresh - refresh x refresh / 3600`: 144 Hz 138, 240 Hz 224), so a screen of
   variable refresh stays in its range; or a number (the variable takes 30 to 360). With frame generation the game's
   own frames are held to the cap over the pictures shown for each. The presents wait for their time (a sleep, then
   a short spin); Reflex's own limit is not used.
-- `frame_pacing` (`LARP_FRAME_PACING`; 1.4, owner: "smooth shouldn't be fps limited and cap should be"):
+- `frame_pacing` (`LARP_FRAME_PACING=off|smooth|cap`, any other text smooth; 1.4, owner: "smooth shouldn't be fps
+  limited and cap should be"):
+  - `off` (the default since dilih-stable 1.4.1, owner): **no frame-rate cap and no smoothing**. The title's
+    `frame_rate` is put at 300 as with `smooth` (start-up line `frame rate     off pacing: no frame-rate cap ...`),
+    and each frame is presented as soon as it is ready. A settings.ini that says `smooth` or `cap` keeps it.
   - `cap`: the game's frames are held to `frame_rate` (below: 30, 40, 60 up to 300), at even steps of its interval
     (the title's own interval and the layer's frame clock). The benches run this (`larp_run.py` sets
     `LARP_FRAME_PACING=cap`).
-  - `smooth` (the default): **no frame-rate cap**. The title's `frame_rate` is put at 300, the highest it takes, so
+  - `smooth` (the default from the 1.3 playtest to 1.4): **no frame-rate cap**. The title's `frame_rate` is put at 300, the highest it takes, so
     neither its interval nor its game clock's least step holds the game (the start-up line `frame rate     smooth
     pacing: no frame-rate cap ...` says so); `frame_rate` is kept for `cap`, and F10 and the launcher grey its row out.
     A frame that comes out clearly quicker than the game's last ones is held a little before its present: to 0.92 of
@@ -827,7 +904,7 @@ settings.ini and F10's Display page (`frame_pacing` also the launcher's Frame ge
     down within about 16 frames of a heavy scene. Even frames are never held.
   - Up to 1.3 `smooth` held every frame to the time 90 of 100 of the last 120 took (and 3 %), under `frame_rate` as
     well, so it held the game below its cap (#341) and came down from a heavy scene over half a minute.
-  - Frame generation needs no cap with either. Smooth pacing holds the frames the layer presents itself (no frame
+  - Frame generation needs no cap with any. Smooth pacing holds the frames the layer presents itself (no frame
     generation, or Streamline's and Skodar's, which then pace the held frame's pictures themselves); the layer's own
     frame generation (NGX, FSR, MVFG) spreads its pictures over the title's measured frame time (`crates/larp-gpu/src/dlssfg.rs`
     `pacer`), and only `frame_cap` holds there. Reflex sets no frame limit of its own with either.
@@ -837,7 +914,7 @@ Ported from cuddlyblanket/larp-frontier (70710131f, 9eda4bcbe, 3e28436d7, b5214a
 ## Frame-rate cap above 60 (larp-frontier, 1.3)
 
 `frame_rate` (settings.ini, F10, the launcher; `LARP_FRAME_RATE`, 30 to 300) takes 30, 40, 60, 72, 90, 100, 120, 144,
-165, 180, 240 and 300; it applies only with `frame_pacing = cap` (smooth runs the title at 300). The title's own frame interval table stops at its display mode's refresh, so above 60 the
+165, 180, 240 and 300; it applies only with `frame_pacing = cap` (off and smooth run the title at 300). The title's own frame interval table stops at its display mode's refresh, so above 60 the
 layer's frame clock runs at the cap itself (`crates/larp-gpu/src/frame.rs` `ask_frame_rate`; the log's
 `frame interval: frame-rate cap changed` line). `frame_cap` above still holds the shown pictures under the refresh.
 A `frame_rate` set in settings.ini (or by F10 or the launcher) wins over `LARP_FRAME_RATE`, which is used only while
@@ -945,17 +1022,20 @@ title's 2 only halved its own rate. A value chosen in settings.ini or F10 stays.
 ## VISE: scripts, plugins and file mods
 
 VISE (letilav0's script extender, MIT, github.com/letilav0/VISE) is a script extender and mod loader. It is
-not part of larp. Since 1.4 the package has it in `bin\vise\` and it is on by default (so `scripts\autosave.luau`
-works out of the box): `scripts\package-testers.ps1` takes the pinned
-release (`-ViseVersion`, 0.4.0; `-ViseSha`; cached in `-ViseCache`, `%USERPROFILE%\larp-play\vise`, downloaded there
-when missing) and checks it against the pinned SHA-256 and the release's `SHA256SUMS.txt`; `BUILD.txt` names it.
+not part of larp, and not in the package (owner 12-12; 1.4.0's package had it): the launcher's Add-ons > VISE >
+**Install** downloads the newest release only when pressed. Off by default (1.4.0 had it on). `scripts\package-layout.ps1`
+refuses any `bin\vise\` file in a package, and `BUILD.txt` says "VISE: not included".
 
-- **Autosave** (`bin\vise\scripts\autosave.luau`, ours): the game's own save (`MISC::_REQUEST_SCRIPT_SAVE`, so the
-  normal slots in the user folder's `data\`) 2 minutes after loading, then every 5 minutes of real time; a refused
-  or busy save is tried again 20 s later. Off: the launcher's Load with the game Off, or rename or delete the
-  script (an update keeps `bin\vise\scripts\` as the player left it).
-- **Install / update:** the launcher's Add-ons > **VISE** card (it shows "Included (version …)") downloads the
-  newest release, checks it against the release's `SHA256SUMS.txt` and unpacks only VISE's own files into
+- **Autosave** (ours, opt-in): the package keeps it in `bin\vise-scripts\autosave.luau`, a launcher-owned folder
+  outside VISE's (so VISE's Install, Update and Remove never touch it, and VISE never runs it from there); the VISE
+  page's Install autosave copies it (checked) into `bin\vise\scripts\` and turns it on like any script, within the
+  script limit; Off moves it into `scripts\.disabled\` (`launcher\Autosave.cs`). Nothing else installs it:
+  the package has no `bin\vise\` (`scripts\package-layout.ps1` refuses one) and VISE's release has none. A
+  copy already in `scripts\` (1.4.0 put it there) stays and shows as installed. What it does: the game's own save (`MISC::_REQUEST_SCRIPT_SAVE`, so the
+  normal slots in the data folder) 2 minutes after loading, then every 5 minutes of real time; a refused
+  or busy save is tried again 20 s later; the card's text is read from the script's own settings.
+- **Install / update:** the launcher's Add-ons > **VISE** card (it shows "Installed: …" or "Not installed.") downloads
+  the newest release when Install or Update is pressed, checks it against the release's `SHA256SUMS.txt` and unpacks only VISE's own files into
   `bin\vise\` (`vise_core.dll`, `vise.ini`, `profiles\`, `plugins\`, `scripts\`, `mods\` notes, `licenses\`). It
   never runs anything from the download and leaves out VISE's `xinput1_4.dll`, installer and tools. On an update
   your `vise.ini`, scripts and `mods\` files are kept, and each plugin stays where you put it.
@@ -963,18 +1043,29 @@ when missing) and checks it against the pinned SHA-256 and the release's `SHA256
   `plugins\` (a plugin in `plugins\disabled\` is not loaded), loose-file and streaming overrides in `mods\` and
   `mods\stream\`, VISE's log in `vise.log`.
 - **Menu:** F4 or Insert (with a pad: RB + D-pad Left) opens VISE's trainer menu in the game.
-- **Keyboard and mouse:** VISE's own keyboard-and-mouse plugin (`vise-mnk.asi`) is put in `plugins\disabled\`, so
-  larp's keyboard and mouse stay in charge. To use VISE's instead, move it up into `plugins\` (and turn larp's
-  native keyboard and mouse off: the two would both drive the game).
-- **On / off:** on by default since 1.4 (off in 1.3). The launcher's Add-ons > VISE > **Load with the game**, or
-  `LARP_VISE=0` for off. With no `bin\vise\vise_core.dll`, or a core that fails to load or start, the log says why
+- **Parts (the VISE page, Add-ons > VISE > Manage VISE; `launcher\PageVise.cs`, `launcher\ViseParts.cs`):** with
+  VISE installed, each plugin (`plugins\*.asi`) and script (`scripts\*.luau`) has a row with an On / Off switch. The
+  page is not a sidebar tab: it belongs to Add-ons (which stays lit) and has nothing to show before VISE is installed. VISE loads only the files directly in those folders (its core and
+  `vise-luau.asi` scan no subfolder), so off is VISE's own way: moved into `plugins\.disabled\` or
+  `scripts\.disabled\`, never deleted, never over another file. 1.4.0's `plugins\disabled\` counts as off and is moved
+  into `.disabled\` once. VISE's own plugins are the ones `VISE-files.txt` names; other plugins and every script but
+  `autosave.luau` show as "your own"; Open folder opens `bin\vise\`. The first time the page is shown (`launcher.ini`
+  `vise_parts`), all plugins are turned off and the player turns on each. Turning on a script past VISE's limit
+  (`[luau] max_scripts` in `vise.ini`, 8 by default) is refused, as VISE's menu does. The examples
+  (`scripts\examples\`) are never run by themselves and are left to VISE's in-game menu (Luau Scripts). VISE's Update
+  puts a new plugin in `plugins\.disabled\` and keeps each file where the player put it; a script turned off is not
+  put back on (`Vise.Place`).
+- **Keyboard and mouse:** VISE's own keyboard-and-mouse plugin (`vise-mnk.asi`) starts in `plugins\.disabled\`, so
+  larp's keyboard and mouse stay in charge; turning it on asks first (the two would both drive the game).
+- **On / off:** off by default (larp: on only with `LARP_VISE=1`; the launcher's Add-ons > VISE > **Load with the
+  game**, stored as `vise`, gives `LARP_VISE=1` or `0`). A player who turned it on (or pressed Install) keeps it on. With no `bin\vise\vise_core.dll`, or a core that fails to load or start, the log says why
   and the game goes on without it. The log says `VISE loaded (version …) from …`, or why not.
 - **Updates and bring over:** Update to X.Y replaces VISE's program files and keeps `vise.ini`, `mods\` and, once
   there, `scripts\` (`Updates.PlayersVise`); Bring over from an older version copies a hand install's own scripts,
   mods, plugins and their settings, and a `vise.ini` that differs (`CarryOver.ViseFiles`).
 - larp starts VISE's core itself (its `vise_core_bootstrap`, as VISE's `xinput1_4.dll` proxy would). A proxy put
-  beside larp.exe by hand still works and is left to start VISE from `bin\`; the launcher's Off also stops it
-  (`VISE_DISABLE_BOOTSTRAP=1`).
+  beside larp.exe by hand still works and is left to start VISE from `bin\`; the launcher's Off (the default) also
+  stops it (`VISE_DISABLE_BOOTSTRAP=1`).
 - Without its proxy, VISE's menu cannot hold the pad's D-pad, A, B and X back from the game while it is open.
 
 ## DLSS Ray Reconstruction
@@ -1212,8 +1303,8 @@ counts the builds it changed a frame.
 ## Ray-tracing tuning (PR #248 and #282, test switches, 1.3)
 
 sov87's tuning of the game's reflection and global illumination (GI) settings, in PR #282's form (Ultra RT 2.0).
-Not in the launcher. Since 1.4 `rt_clarity = crisp` (owner) and the GI Ultra guard (`LARP_RT_Q3_NAN_GUARD`, as in
-larp-frontier) are on by default, the rest off; with `rt_clarity = off`, the guard `=0` and none of the others set
+Not in the launcher. Since 1.4 the GI Ultra guard (`LARP_RT_Q3_NAN_GUARD`, as in larp-frontier) is on by default
+(`rt_clarity = crisp` was 1.4's default too; off since 1.4.1, a choice in the launcher and F10, owner), the rest off; with `rt_clarity = off`, the guard `=0` and none of the others set
 larp places no hook and writes nothing. Each is read
 at the start (the hooks are placed only then); `rt_clarity` can then be changed in F10. Every game address is
 checked against the game's own value at its first reflection reset, and a group that differs is left alone with
@@ -1232,7 +1323,7 @@ effect, larp's clarity mode included).
 
 | Setting or switch | Default | What it does |
 |---|---|---|
-| `rt_clarity = crisp` (`LARP_RT_CLARITY=crisp`) | **on (1.4 default)**; `off` is the game's own | Reflection and GI denoisers: shorter history (min alpha 2x, blend alpha 0.15, ramp 3), a two-pass reflection filter, 1.5x reflection range, GI probe hysteresis 0.94, GI probe updates 1x12 (the game's 1x8). For DLSS and DLSS Ray Reconstruction alike. Written again at each frame wherever a value differs from crisp's, whatever the game's time of day, weather or a scene put there (as larp-frontier; in 1.3 only where the game had put its own stock value back, so a scene that wrote 0.0 ended crisp in the world, #330); each value is made from the game's stock value (2x, 1.5x of stock), never from the live one, so nothing compounds. A log line a minute counts the rewrites by field with what the game had written (`rt clarity: rewrote min_alpha[0] 3412x (game wrote 0), ...`), and for the first five minutes a line gives the live GI values (`rt clarity: live GI screen probes hysteresis .. weight .., radiance cache hysteresis ../../.., update IxB`). |
+| `rt_clarity = crisp` (`LARP_RT_CLARITY=crisp`) | off since 1.4.1 (1.4's default); `off` is the game's own | Reflection and GI denoisers: shorter history (min alpha 2x, blend alpha 0.15, ramp 3), a two-pass reflection filter, 1.5x reflection range, GI probe hysteresis 0.94, GI probe updates 1x12 (the game's 1x8). For DLSS and DLSS Ray Reconstruction alike. Written again at each frame wherever a value differs from crisp's, whatever the game's time of day, weather or a scene put there (as larp-frontier; in 1.3 only where the game had put its own stock value back, so a scene that wrote 0.0 ended crisp in the world, #330); each value is made from the game's stock value (2x, 1.5x of stock), never from the live one, so nothing compounds. A log line a minute counts the rewrites by field with what the game had written (`rt clarity: rewrote min_alpha[0] 3412x (game wrote 0), ...`), and for the first five minutes a line gives the live GI values (`rt clarity: live GI screen probes hysteresis .. weight .., radiance cache hysteresis ../../.., update IxB`). |
 | `rt_clarity = gi` (`LARP_RT_CLARITY=gi`) | off | crisp's GI part alone: GI screen probe weight 5 and hysteresis 0.94, radiance cache hysteresis 0.94/0.90/0.90, GI probe updates 1x12. The reflections stay the game's own (from crisp they are put back). A clean A/B of GI history against the reflection changes (#330's indoor smear: if the trail behind people shortens from seconds to under a second it is GI history). |
 | `rt_clarity = max` (`LARP_RT_CLARITY=max`) | off | larp-frontier's `max` (1.x's high-end values): one reflection filter pass, sample cap 1, ramp 2, blend alpha 0.25, min alpha 3x, 3x reflection range; GI probe hysteresis 0.86 and weight 3.5, radiance cache hysteresis 0.90/0.82/0.85, GI updates 3x24 (nine times the game's 1x8); lamp shadow blends 0.88/0.35/0.82 (the game's 1.0/0.25/0.75). For fast cards. |
 | `rt_clarity = raw` (`rr_passthrough`, `rr`) | off | As crisp but the game's reflection denoiser and its filter passes off (sample cap 1, ramp 1.5, blend alpha 0.30, min alpha 4x): one sample straight to DLSS Ray Reconstruction. Only while Ray Reconstruction runs (checked each frame); without it crisp's values, said once in the log. |
@@ -1311,10 +1402,11 @@ that is not a choice, stay on.)
 `shadow_soft_shadows`) take any value of the game's list, in `settings.ini`, F10 and the launcher, but sun and lamp
 shadows: a player's run holds those two at Low (1.3.1; `HELD_BACK`), a developer's (`LARP_DEV=1`) takes any. Left at
 `default` the game's own for the console chosen runs (`--console series-s|series-x`), but for larp's own default:
-soft shadows Low (the consoles' High shows the #180 blocks). The ray-tracing structures follow the console's own
-value (1.4, owner: Low on Series S, High on Series X; 1.3 to 1.3.3 held them at Low). F10 marks a value that is
+soft shadows Low (1.3 to 1.4, and again from 1.4.1). The
+ray-tracing structures follow the console's own value (1.4: Low on Series S, High on Series X; 1.3 to 1.3.3 held them
+at Low). F10 marks a value that is
 neither larp's default nor Series S's or Series X's beside it: `non-console`, or `known issue` (lamp shadows above
-Low, #244; soft shadows above Low, #180; global illumination Ultra, PR #248; sun shadows above Low: hair casts no
+Low, #244; global illumination Ultra, PR #248; sun shadows above Low: hair casts no
 shadow in the sun); the row's description names the issue. Where the two consoles' defaults differ (the
 structures) F10 and the launcher tag each console's value: `low (Series S)`, `high (Series X)`. Picking such a value asks first, in F10 (A applies, B keeps the old value; once
 a setting a session, again for another known issue) and in the launcher (OK or Cancel, Cancel the default);
@@ -1332,7 +1424,7 @@ against it); a run whose game gives another value than its console's warns once.
 | `rt_local_shadows` | Low | Low | the console's | above Low: black 16 x 16 blocks in lamp shadows (#244) |
 | `rt_lod_light_shadows` | off | off | the console's | |
 | `rt_dynamic_shadows` | on | on | the console's | |
-| `shadow_soft_shadows` | High | High | **Low** | above Low: 16 x 16 shadow blocks (#180) |
+| `shadow_soft_shadows` | High | High | **Low** | |
 
 **Values that make no sense:**
 - A `settings.ini` value that is not one of the option's (a typo, a number not listed, garbage) runs as default.
@@ -1771,6 +1863,8 @@ game's bytes at every place first: on a mismatch nothing is placed and the log s
 | `LARP_SUBRENDER_LPT=1\|<n>\|all` | **on (1) since 1.4**; `0` turns it off | With the recording threads above five (`LARP_SUBRENDER_WORKERS`, or the automatic count): the workers' wakes at a batch of render phases wait until the batch is queued; then, under the queue's lock and before any worker has taken one, the `n` heaviest phases that wait on nothing (by their measured processor time, lighting first) move to the front (`1`: four; `all`: every phase by weight). The card's order of the phases is not changed. Two guards from GIMZZY's `LARP_RECORD_ORDER` (1.4) keep it from stalling: a task is taken first only while it is fewer than 60 numbers above the lowest still queued (a recording thread hands its list on through 64 places, and a task 64 or more ahead of one not yet done holds its thread), and at each row's start, after the game deals out the command chunks, the chunk reserve is raised to 1<<20 (a task taken ahead of its turn takes from it; empty, it would wait for the render thread). Below `LARP_SUBRENDER_LPT_MIN_DRAWS` draws a frame batches are left as queued. Log: `subrender LPT: the heaviest independent render phases first ..., within 60 task numbers ...`, and every minute `subrender LPT: batches left as queued so far` (`light`, `odd`). |
 | `LARP_SUBRENDER_LPT_MIN_DRAWS=<n>` | 6000 | With `LARP_SUBRENDER_LPT`: below `n` draws a frame (the last second's mean; 0 until the first second is measured) a batch keeps its queued order. `0`: reorder at any draw count. |
 | `LARP_LIGHTING_BOOST=1` | off | With the recording threads above five: the worker running the lighting phase (the longest) runs it at time-critical priority, then goes back to its own. |
+| `LARP_LPT_DYNAMIC_POP` | **on since 1.4.1**; `0` turns it off | With `LARP_SUBRENDER_LPT` on (it does nothing with the scheduler off): render phases that wait on a dependency can move too. At a batch's start, those whose dependency is already met count with the others; at each worker's pop, the heaviest phase that is ready by then (3 ms or more and heavier than the queue's head, or any ready one when the head still waits on its dependency) is taken first, and the rest keep their order. Weights are each phase's measured processor time (a moving average by phase and function; the fixed table until measured). Guards: only ready phases move, only within 60 task numbers of the lowest still queued, never past the batch's end, and at most the recording threads less two run out of turn at once, so two always take the queue in the game's order. Not on light frames (`LARP_SUBRENDER_LPT_MIN_DRAWS`). Log: `subrender LPT: dynamic pop (LARP_LPT_DYNAMIC_POP=1) ...`, and every minute `subrender LPT: dynamic pops so far` (`heavier_first`, `past_unready`, `out_of_turn_now`). |
+| `LARP_SUBRENDER_GANTT=<file>` | off | With the recording threads above five: writes every render phase a recording thread runs to the CSV `<file>` (`T` lines: frame, thread, task number, phase id, function, start and end in microseconds, moved: 1 at the batch's start, 2 at a pop), and a line a frame (`F`: tasks, threads, first start, last end, span, busiest and idlest thread's busy time, the spread of the threads' last ends, tasks moved). For looking at how the threads share the work; the file grows by about 5 KB a frame. |
 | `LARP_JOIN_WAKE=1\|all\|report` | off; **`1` and `all` refused** (1.4) | **Disabled: a known crash during world load.** cRxw21: `=1` crashed 2 runs of 2 within about 1.5 minutes (access violation at larp.exe+0x17aaab reading 0xffffffffffffffff), and LarpCeption's review saw it crash too. `1` and `all` now run as off with the warning `LARP_JOIN_WAKE is disabled: known crash during world load ...`; `report` (no wakes) is still allowed; `LARP_DEV=1` lets a developer try them. What it did: When the game's main thread waits for a task graph that is not done, the job workers of pools 0 and 1 are woken (the game's own wake call) for the work queued in them, instead of that work waiting until Windows runs a worker signalled earlier. `1`: as many as there is work queued (and pool 0's overflow pool); `all`: every worker of both pools; `report`: no wakes. A `join wake:` line every 60 s counts joins, joins with work queued, workers woken and joins over `LARP_JOIN_WAKE_MS` (12). |
 | `LARP_WRITEBACK_SKIP=1` | off | The game's `xmem_cache_writeback_range` (a `clwb` loop over up to several MB a frame, for the console's card) is not run after its range is announced to the fed heap, and 0 is returned; the host card reads the fed heap's copies, and the loop only pushed hot lines out of the processor's caches. |
 | `LARP_HEAPFEED_WAIT=block` | off | With `LARP_HEAPFEED_UNLOCKED=1`: a send waiting for an epoch's copies to take their bytes spins 64 times, then sleeps until the last copy taken wakes it, instead of spinning 2,000 times and then yielding in a loop (on Windows a yield gives the processor only to threads of the same or higher priority, which can keep a lower-priority game thread holding the bytes waiting). |
@@ -1782,7 +1876,7 @@ game's bytes at every place first: on a mismatch nothing is placed and the log s
 | `LARP_HEAP_HELD_SNAP=1` | off | With `LARP_FAST_HEAP_PASS=1` (not in diagnostics builds): the copies the pass only holds (the layer's own card buffers) go to a list as one shared set of 64 buckets, made again only where a copy came or went, instead of one entry each; the submission's overlap check reads the set. Such copies are then held even by a second pass in a frame. |
 | `LARP_TEXHEAP_FAST=1\|cache\|late` | off | Streamed textures' placement: `cache`, the card's sizes of a texture description (and whether it goes on 4 KiB) kept per thread for the last 128 descriptions, instead of one or two `GetResourceAllocationInfo` calls a texture; `late`, the card's budget asked only when the heaps there are have no room for the texture, instead of before each. `1`: both. The textures land where they did. |
 
-Fixes from LarpCeption to try, off by default (each read once at start):
+Fixes from LarpCeption to try, off by default unless the row says otherwise (each read once at start):
 
 | Switch | Default | What it does |
 |---|---|---|
@@ -1790,6 +1884,16 @@ Fixes from LarpCeption to try, off by default (each read once at start):
 | `LARP_PLACE_ATOMIC=1` | off | The check that copies placed in the card's memory stay under four fifths of its budget, and the count of what it allowed, are one atomic step: copies made at once on several threads could each pass on the same count. |
 | `LARP_SHADER_FLAGS_EXACT=1` | off | After the shader clean-up, the rasterizer-ordered-views flag is cleared when no ordered view is left and the wave operations flag is set when the code has one, so the flags match the code (the validator's rule). Translates the shaders again. |
 | `LARP_RT_NULL_GUARD=1` | off | The reads of the game's ray-tracing and BVH structures refuse any address under 64 KiB (a null pointer plus a field's offset) without asking the kernel, as they refuse 0. |
+| `LARP_HEAP_INDEX_GUARD=1` | off | The shader clean-up's merges (`LARP_SHADER_OPT` passes 4, 16 and 64) keep two view-heap indices apart when one makes a uniform handle and the other a non-uniform one (a buffer's size query and its loads, which the translation gives handles of their own). Merged into one index, AMD's shader compiler faults while making the pipeline (`amdxc64.dll+0x861b9f`, read 0x8; LarpCity #1723) and the pipeline is left out. Programs without such a pair translate as without it. Part of the shader cache key: its first run translates every shader again. Without the switch, one program is held to the clean-up without those three merges (`c1eee35dbc50a9ef`, CS_UpdateSkinnedAttachMeshTreeParticles, seen faulting on an RX 9070 XT); `LARP_SHADER_OPT=43` does the same for every program. From LarpCeption (`heap_index_kinds`). |
+| `LARP_AMD_COPY_BARRIER_GUARD=1` | off | On an AMD card: copy-queue copies that overlap earlier ones of the same submission go in `ExecuteCommandLists` calls of their own, in order, instead of on one list with an enhanced global barrier between them (LarpCeption names device hangs, 0x887A0006, on AMD's copy engine). Other cards, and copies on the graphics queue, are unchanged; on AMD `LARP_COPY_PARALLEL` then takes the one-thread path. |
+
+Second set, being tested (off by default, each read once at start):
+
+| Switch | Default | What it does |
+|---|---|---|
+| `LARP_PIPELINE_BUDGET_FIX` | on since 1.4.1; `0` turns it off | The half-second a frame may wait for pipelines belongs to the newest frame a wait began in: a recording thread still on an older frame gets none of it and does not start that frame's budget again. Without it, threads on two adjacent frames each found the other's frame in the count and began it anew, so one frame could wait longer than the budget. |
+| `LARP_RT_LEAN` | on since 1.4.1; `0` turns it off | The table of bottom-level ray-tracing structures that the top-level builds read is made in one pass, holding each buffer the structures lie in once; and a build call's decoded inputs, instance arrays and build scratch reuse buffers that earlier lists have finished with (up to 32 kept, 64 MB in all) instead of making new ones each call. |
+| `LARP_RT_POST_BUILD_SYNC` | on since 1.4.1; `0` turns it off | With `LARP_RT_ENHANCED_BARRIERS` (on by default): the barrier after the ray-tracing builds also waits for the position copies recorded beside them, and on graphics lists orders every shader stage after it (pixel and vertex shaders that read a structure), not compute alone. |
 
 ## PR #272 ports (1.3)
 
@@ -1934,6 +2038,50 @@ row says otherwise; unset, the layer does what it did before.
 | `LARP_WARM_MANIFEST=1\|verify` | off | The warm manifest (`warm-manifest-v1.bin` beside the pipeline blobs): for each listed pipeline made at a start only for its blob (not used by a draw of an earlier run, not asked for yet: under `LARP_WARM=used` and the chunks mostly the quad mask variants no draw asked for), the name of its blob, so that the next start passes it over without translating its shaders or describing it when that blob is on disk. The file holds a hash of everything a name follows from (larp.exe, the translator's key, the shader replacements, the static samplers' places, `d3d12.dll` and `D3D12Core.dll`, and every `LARP_`/`VKD3D_` switch but logging, folders, controls, language and the live ones); another build's file is not read and is written anew. `verify`: each such pipeline is described anyway and an entry naming another blob is warned of (16 at most) and replaced. A pipeline passed over is made as before when a draw asks for it, so a wrong entry costs a compile then, never a picture. The menu's "every queued one is made" line and the drained line count `manifest_skipped`. From vodka 0.5.5, after LarpCity. |
 | `LARP_HIDE_PIPELINE_BANNER=1` | off | The "Compiling pipelines" / "Loading cached pipelines" panel across the top of the picture is not shown. The pipelines are made as before and the game is held at its menu until they are; only the panel is left out. Launcher: Settings > Advanced > Pipeline progress. |
 
+## Shader clean-up passes and mesh counts (vodka 0.6.1, on since 1.4.1)
+
+Ported from skuza-oss/vodka 0.6.1 (a3afc7a, GPL-3.0-or-later; CREDITS.md). On by default since 1.4.1; `0` turns each
+off. Each changes the translation, so each is part of the shader cache key: the first run with one changed translates
+every shader again (precompile with the same switches). With both `0`, the translation is byte for byte what it was in
+1.4. Every pass computes the same values and has the same
+effects as the program it cleans up; where vodka's form held only for some programs, ours asks for more first (each
+pass's comment in `crates/larp-shader/src/emit/bitcode/opt/vodka.rs` says what).
+
+| Switch | What it does |
+|---|---|
+| `LARP_VODKA_PASSES` | On by default since 1.4.1; `=0` turns it off. Every pass below on top of the clean-up `LARP_SHADER_OPT` gives (with `0`: the default passes, or those of `LARP_SHADER_OPT`'s number). |
+| `LARP_SHADER_OPT=<n>` with these bits | One pass at a time, with `LARP_VODKA_PASSES=0` (decimal or `0x` hex; the number is the whole set of passes, so add the default 127: `LARP_SHADER_OPT=4223` is the default and 4096): 4096 a loop of one block that reads one lane's values at a time (`waveReadLaneFirst`) until its own match, the payload made before the loop, is the payload made once; 8192 reads of consecutive dwords of one read-only raw buffer in a block, with no write between and an address that cannot wrap, one read of up to 4 dwords; 16384 the 176-byte interval lookup loop, in compute programs that require waves of 32, shared out over the lanes that run; 32768 a heap handle made the same way in two blocks beside each other, its index alike in every lane, made once in the block above both; 65536 a first-lane read of a value every lane holds alike is the value, and a heap handle whose index every lane holds alike is not marked non-uniform (not one a size query reads); 131072 a raw read of more dwords than are used reads up to the last used one; 262144 a branch to one block both ways is a jump, a block reached by one jump joins the block before it, jumps through empty blocks go on to where they lead; 524288 a two-armed branch whose arms hold a few instructions without an effect runs them in the block above and selects at the join; 1048576 a block reached by one jump alone joins the block before it; 2097152 selects of selects under two conditions are one select under both, and an operation both sides of a select share comes out of it; 4194304 a barrier right after one that covers it, with no memory access between, is left out. (2048 is the heap index guard's, `LARP_HEAP_INDEX_GUARD`.) |
+| `LARP_MESH_EXACT` | On by default since 1.4.1; `=0` turns it off (the declared maxima, as in 1.4). Mesh programs give the host their own vertex and primitive counts (the console's allocation request, clamped to the declared maxima) instead of the declared maxima, where the counts are made in the block before the request's branch and every lane runs it once before any output; a lane at or past a count writes no vertex or primitive, and a primitive naming a vertex at or past the vertex count is culled. Other mesh programs keep the maxima. vodka's `report` and `verify` forms are not ported. |
+
+## Fast float translation (vodka 0.6.1, on since 1.4.1)
+
+From skuza-oss/vodka 0.6.1 (GPL-3.0-or-later; CREDITS.md). On by default since 1.4.1; `=0` turns it off. It changes the
+translation, so it is part of the shader cache key: the first run with it changed translates every shader again
+(precompile with the same switch). With `0`, the translation is byte for byte what it was in 1.4.
+
+| Switch | Default | What it does |
+|---|---|---|
+| `LARP_FAST_FP` | on since 1.4.1; `0` turns it off | vodka's fast float lowering (its `FAST_FP` and `FAST_MUL_LEGACY`). LLVM `fast` math flags on 32-bit float adds, subtractions, products and quotients, except in what the position, depth, render-target or viewport index, clip and cull outputs are computed from, what a NaN or infinity test reads, quotients, and sums or products of a value that may be an infinity (a reciprocal, `log2`, `exp2`, `rsqrt`); the multiply and add `LARP_FMA_SPLIT` makes keep no flags either. 16-bit float narrowings as one `f32tof16` (rounded as the card likes: toward zero on NVIDIA, where the console rounds to nearest even; the card's own NaN). Float `max`/`min` without the test that orders -0 below +0. `med3` as a clamp where two of its operands are finite constants (`saturate` for 0 and 1), else a median without the NaN rule. Sine and cosine without the exact zero at a half or quarter turn and the sign of a zero angle. A legacy multiply (0 times anything is 0) as a plain product where the program tests no float class and neither factor comes from a quotient, `log2`, `exp2`, `rsqrt` or an infinite constant (vodka's water foam fix); elsewhere as `LARP_LEGACY_MUL` and the other switches give it. Takes the place of `LARP_MINMAX_NONZERO`, `LARP_F16_NATIVE` and `LARP_F16_HOST_ROUND` at those sites. Changes the picture wherever a NaN, an infinity, the sign of a zero or a last bit matters: check water foam, skin and clothing (depth-equal passes), shadows and reflections. vodka's clean-up folds under fast math and its multiply-add contraction are not ported. |
+
+## Alias pool overlaps: water and edge fringes (vodka ports, 1.4.1, off by default)
+
+For purple, blue, red or other coloured fringes and halos along water, shorelines and object edges, and coloured
+shadows near water. Both change only where the title's render targets lie in the shared alias pool heap, which is
+used on cards whose budget is under 10 GB (`LARP_ALIAS_SHARE=1` uses it on any card, `0` on none); with the pool not
+shared they change nothing. Read once at start. Unset, the layout is 1.4's. With either on, each layout writes
+`alias pool: ... laid out with the overlap rules switched on` with the pairs split and the overlaps refused. From
+vodka (skuza-oss, GPL-3.0-or-later; CREDITS.md names each source).
+
+| Switch | Default | What it does |
+|---|---|---|
+| `LARP_ALIAS_OVERLAP_LIMIT=1` | off | Two textures of the alias pool that the title gives a common memory page overlap in the shared heap by no more than the bytes they really have in common, scaled to the host copies' sizes. Off, two that share any page may overlap by their whole size, while the title keeps reading the bytes of one that the other does not cover (also across a barrier from the undefined layout); the other's writes then show as bright outlines along water and silhouettes. Can make the pool's heap larger. vodka issue #215, from larpcity/larp #1816 (hasmangreg, ivorycrayon). |
+| `LARP_SHORELINE_ALIAS_SPLIT=1` | off | The shoreline pass's RGBA32F texture of unordered access (written by `691c456b95e4519f`, sampled by `ee153b918d4ef2c9`) and the R11G11B10 float render target that the title lays over part of it are never overlapped in part in the shared heap. Each has a host layout of its own that the driver does not show, so the target's writes land on other texels of the RGBA32F texture than on the console: a coloured fringe along shorelines, even where the overlap follows the title's own bytes. A pair the title overlaps whole still shares. vodka PR #443 (rison1337; vodka issues #295, #322). |
+
+To check either: a shoreline with the sun low (dawn or dusk) and the same place at night, with plants, tree trunks and
+posts at the water's edge; the camera still for a minute, then a slow pan along the shore. Look for pink, purple, blue,
+red or green outlines and halos on the edges against the water and on the sand line. On a card of 10 GB or more, run
+with `LARP_ALIAS_SHARE=1`, or the switches have nothing to change.
+
 ## Profiling (DILIH port)
 
 `LARP_CPU_SAMPLE=250` (looks a second; off by default) samples every thread
@@ -2020,6 +2168,8 @@ while every compute pipeline and the other pipelines it is held for are compiled
 | Variable | Default | Effect |
 |---|---|---|
 | `LARP_DEFER_UNUSED_COMPUTE` | off | `1`: compute pipelines no earlier run dispatched with (not in `used-pipelines.txt`, about half of the 2,682) are made in the background, behind the rest, by at most a quarter of the workers, and the menu is not held for them (the PR's default; its `LARP_HOLD_UNUSED_COMPUTE=1` was the way back). A dispatch that needs one not made yet asks for it ahead of the queue. A first start (no used list) still holds for all. Log: `pipelines: listed compute pipelines no earlier run dispatched with are made in the background` (`deferred`), `pipelines: a deferred compute pipeline was asked for before it was made` (`in_play`, `so_far`; the first 20, then every 50th), `pipelines: a dispatch dropped, its deferred compute pipeline not made yet` (first 10, then every 100th), `pipelines: deferred compute at the end of the hold` and `pipelines: the deferred compute pipelines are made` (totals) |
+| `LARP_PRECOMPILE_MEMORY_CAP` | on | On (`0` turns it off): `larp precompile` (Prepare shaders) without `--jobs` runs on at most as many threads as the game's pipeline workers may on this PC's installed memory (4 on 16 GB, 6 on 24, 12 on 32, 16 on 64, 24 above), not on every logical processor: each compile holds some 400-600 MB, and the game's workers ran a 16 GB PC out of memory before they were capped. Fewer threads make a precompile slower on PCs with many processors and little memory. Log: `precompile: workers held to the installed memory's cap (LARP_PRECOMPILE_MEMORY_CAP)` |
+| `LARP_HOLD_LARGEST_FIRST` | off | `1`: while the game is held at its menu, the workers take the queued pipelines compute first and the largest programs first, whatever order they were queued in. The listed ones are queued that way already; the game's own creations (all the hold waits for on a start with no lists: a fresh install, its 2,682 compute pipelines) were taken in the game's order, so a long compile could start last and hold the menu alone. Only the order changes. Log: `pipelines: at the menu the queued ones are made compute first, the largest first (LARP_HOLD_LARGEST_FIRST)` |
 | `LARP_DXIL_SALT` | off | developer switch: `<text>` adds a salt to every translated program's DXIL (its `llvm.ident`), so neither larp's translation and pipeline caches nor the driver's own shader cache (NVIDIA's DXCache) have anything for it and every pipeline is compiled cold, as on a first start after a translator change; a new value for each cold test run. New cache entries are written beside the old ones (more disk). Not for play |
 | `LARP_PSO_CSV` | off | `larp translate --pipelines`: `<file>` gets one CSV row per program (stage, label, DXIL bytes, translation ms, host pipeline creation ms, ok); with `--pipelines` the summary also says the creation ms summed by kind and the process's user and kernel processor time |
 
@@ -2057,7 +2207,9 @@ general set) are made at the menu and kept; place-bound ones are released once e
 |---|---|---|
 | `LARP_CHUNKS` | on | `0` turns the system off (learning, making ahead, release) |
 | `LARP_CHUNKS_RELEASE` | on with the chunks | `0` keeps everything made ahead |
+| `LARP_PIPELINES_REASK` | off | `1`: a pipeline released out of range and asked for again before it was made ahead is waited for (made from its blob, as under `LARP_PIPELINES_RELEASE`) instead of its draw being skipped, and is held 10 minutes with its place instead of joining the general set for good (also a late re-ask after a release under memory pressure); `chunk-general.txt` is written whole as `key why day misses` and an entry not asked for in 20 runs in a row and 30 days is dropped, at most 20,000 kept (stalest first). The shipped cutscene list's pipelines (`LARP_CUTSCENE_PIPELINES`) stay general and are not written to the file. Log: `pipelines re-ask: ...` once at the start, `pipeline chunks: general pipelines read (pruned: ...)`, and a line a minute when an ask waited (`pipelines re-ask: asked again after an out-of-range release, waited for`: waits, waited_ms, longest_ms, totals) |
 | `LARP_CHUNKS_MAX` | 8000 | most pipelines held made ahead at once |
+| `LARP_PIPELINES_CAP` | off | Being tested. A bound on the host pipelines held for draws, whatever the PC's RAM (`LARP_PIPELINES_RELEASE` acts only at commit 85% or private bytes 70% of the RAM, which a PC with much RAM may never reach). `1`: 20,000 (about 2.6 GB at 134 KB each); `<n>`: n; `<n>mb`: about n MB; at least 2,000. Every 30 s, while more are held than the cap, the least recently used go down to a tenth under it, at most 2,048 a pass: first those not in the general set, unused 2 minutes and with no known cell within 150 m (250 m in a vehicle), then general ones unused 5 minutes. One asked for again waits for its blob (the draw is not skipped) and no longer joins the general set, so it can go again. Never released: compute pipelines, bakes, quad mask variants. Needs the chunks on. Log: `LARP_PIPELINES_CAP: host pipelines held over the cap` / `back under the cap`; the memory watch's summary adds `cap (LARP_PIPELINES_CAP=N): held H at the last look, released R`; a warning once if a pass over the cap could release nothing |
 | `LARP_CHUNKS_ACTIVE` | off | `1`: the first-ask counts and the timeline and usage lists, also with the chunks off (for an A/B) |
 | `LARP_CHUNKS_PROBE` | off | `1` writes raw memory words (`chunk-probe.csv`), to find the position field in another exe |
 | `LARP_CHUNKS_ATLAS` | on (`1`) | `1`: the Atlas beside the learned library; `only`: the Atlas alone (the library is not read, learned or written; the general set stays); `0` off |
@@ -2234,6 +2386,20 @@ Not taken from the same commits: its BVH Ultra+ (`bvh_quality` level 4 offered i
 reflection range guard (larp already has one, `LARP_RT_Q3_NAN_GUARD`), its tile classifier rule as lane pairs (larp
 keeps the whole-wave rule, `LARP_LOCAL_SHADOW_CLASSIFIER`), and the rest of bb6e5732e (not ray-tracing picture fixes).
 
+## Replacement shader variants from VODKA and without `precise` (1.4.1)
+
+`LARP_VODKA_SHADERS` is on by default since 1.4.1 (`=0` turns it off); `LARP_FAST_REPLACE` is off by default. With
+`LARP_VODKA_SHADERS=0` and `LARP_FAST_REPLACE` unset, the replacements read are those of 1.4. Each is read once at start. The files are
+compiled from `LARP_SHADERS_DIR`'s `replace-vodka` and `replace-fast` folders (local, not in the repository; the build
+compiles them when the folders are there) into the same `shader-replace` folder as the others; without them these
+switches change nothing. A replacement that does not fit the program's translation is refused at its first use and
+the translation runs, as for any replacement.
+
+| Switch | Default | What it does |
+|---|---|---|
+| `LARP_VODKA_SHADERS` | on since 1.4.1; `0` turns it off | Reads `<hash>.compute.vodka.dxil`: nine compute replacements from VODKA 0.6.1 (skuza-oss/vodka; CREDITS.md) for programs larp otherwise runs translated: the screen-space GI probe sampling (`2dc364df5d3278b8`) and its subsurface/translucent tile pass (`940c2635dc1312f4`), the temporal GI resolve (`34fb51b8a0312e82`), the cloud density field (`0908c3a85098c08c`), a fluid projection step (`a25ed0e3d4d521ba`), the material masks (`f0c91b4d2578f5bf`), the water's tile lists (`1aa247ed3653b616`), a radix sort (`b1317a69b11072be`) and the raster classification counts (`eae3498e6553afa8`). The material masks and the subsurface tile pass leave out material branches their author found unused (material ids 11/24/25 and 21/22/29): check those surfaces against `=0` if they look wrong. The log has one `shader replacement: VODKA's` line a file, and `shader replaced` lines naming `.vodka.dxil` when the programs run. |
+| `LARP_FAST_REPLACE=1` | off | Reads the `.fast` twin of a replacement where there is one: the same source with every `precise` qualifier taken out, so the shader compiler may reorder and fuse float math. Made for the ray-traced shadow, reflection and GI tracing replacements (the plain ones and their `.atlas`, `.lamp` and `.leaf` variants, each with a twin of its own such as `<hash>.compute.lamp.fast.dxil`), so it goes with whichever of those `LARP_SHADOW_ATLAS_LAYOUT`, `LARP_LAMP_SHADOW_FIX` and `LARP_SUN_LEAF_ALPHA` choose. The particle light atlas (`2561af9577c47289`), the tiled cascade shadows (`191ecaed66eea3b1`), the shadow atlas writers that trace nothing, the pixel replacements and the other compute ones keep `precise` (no twin). Picture risk: small float differences, shadow acne or NaN specks. The start line `the .fast twins ... taken` gives the count. |
+
 ## Periodic frame reset (A/B)
 
 `LARP_FRAME_RESET_MINUTES=<n>` (off; 1 to 600): every `n` minutes of play the title's frame reset is
@@ -2277,6 +2443,77 @@ Not ported: larpcity/larp #936 (small fed-heap writes coalesced): `LARP_HEAP_DIR
 writes the fed heap in place. #4178 and #5664 (the heap pass's spans cached and
 its frame gate): the cached spans and unchanged slots are `LARP_FAST_HEAP_PASS=1` and `LARP_PICKS_SAME=1` here
 already, and the frame gate goes with the #5504 port.
+
+## ATLAS ports (dilih-stable 1.4.1)
+
+From the ATLAS package (ciips/ATLAS, GPL-3.0-or-later; its Loom layer and Shader D2 passes), ported onto 1.4 by
+WhoTookCiips (CREDITS.md). Every switch is read once at start. `LARP_RT_PARALLEL_BUILDS`, `LARP_DEEP_BARRIERS`,
+`LARP_SHADER_D2` and `LARP_WDDM_BATCH` are on by default since 1.4.1 (`=0` turns each off); the others are off by
+default, and with them unset nothing changes. The
+barrier pieces from 1.2 (`LARP_NARROW_INDIRECT`, `LARP_CLAMP_WAIT_NARROW`, `LARP_SYNC_AFTER_COPY`) and the
+counters are in their own sections below.
+
+| Switch | What it does |
+|---|---|
+| `LARP_RT_PARALLEL_BUILDS` | (on since 1.4.1, `0` turns it off; with `LARP_RT_ENHANCED_BARRIERS`) The global barrier after a build call of one level (bottom levels alone or top levels alone, no compacted size copied on the card) is held on the list with the address ranges its builds wrote (structures and scratch). The next such call of the same level with ranges that meet none of them and nothing recorded between leaves out its barrier before the builds, so both calls' builds run side by side. The held barrier is recorded before any title call that records work, a title barrier, a wait of the layer's own, a structure copy, a call of the other level or with ranges that meet, and the list's close (`crates/larp-gpu/src/barriers/rtpar.rs`); it has the syncs of the barrier it stands for (with `LARP_RT_POST_BUILD_SYNC`, on by default: the position copies' compute writes before, every shader stage after on a direct list). Its post-build buffer then takes no transitions (promoted from common at the builds' write). Line every 30 s with the Loom line: `LARP_RT_PARALLEL_BUILDS per frame` (overlapped bottom and top calls, calls with nothing held, of the other level, with ranges met). The Atlas package's Loom C50A/C65A/C66/C67A. Check ray-traced shadows and reflections on moving cars and people. |
+| `LARP_ENTRY_CACHE=1` | (off) A walk of a table's list keeps the entries it found from a record (a staged view's slot or the null slot, bytes' place, constants read in place) in a two-way cache of 512 by record and view kind on the title list's state; the same record in another slot or table of the same host list, live staging, heap and staging moves takes its word from there, as its lasting allows at the counts now (`crates/larp-gpu/src/draw/entrycache.rs`). A slot of the list's own is never cached. Line every 30 s: `LARP_ENTRY_CACHE per frame` (entries, carried, from the cache, bytes' places, walked anew). The Atlas package's Loom C61. |
+| `LARP_DEEP_BARRIERS` | (on since 1.4.1, `0` turns it off) Three narrowings of the title's barriers on top of Loom (`crates/larp-gpu/src/barriers/deep.rs`): a global entry Loom buffers that a wider buffered one covers in both syncs and both accesses is left out (split barriers and no-access ones only when identical); before a dispatch, a texture entry into GENERIC_READ after shading stages and the host's copy stage gets SyncAfter COMPUTE_SHADING with the copy stage kept, its graphics read owed as Loom's own narrowing does (with `LARP_SYNC_AFTER_COMPUTE`); a title call's texture entry from read-only accesses to read-only accesses in one layout (no discard) is left out, and SyncBefore of one leaving a render target or depth write that names all work or all shading becomes the render target or depth stage. The Atlas package's Loom C46 and C51A/C51B. Check for flicker or missing effects. |
+| `LARP_COPY_BATCH_BARRIERS=1` | (off) The wait after a copy of the layer's (copy stage to all work) is held in Loom's buffer of the list instead of recorded (`crates/larp-gpu/src/barriers/copybatch.rs`); when the next thing on the list is the wait before another copy of the layer's, the two become one copy-to-copy barrier (copy reads and writes on both sides); anything else records the held wait first, as Loom does for the title's barriers. Needs Loom's buffering (on by default with `LARP_SYNC_AFTER_COMPUTE`). A line every 30 s says how many per frame. The Atlas package's Loom C56. Check for corrupted or flickering textures. |
+| `LARP_SHADER_D2` | (on since 1.4.1, `0` turns it off) Five more clean-up passes over the translated DXIL (`crates/larp-shader/src/emit/bitcode/d2.rs`): group barriers a shader does not need left out or narrowed (and adjacent ones merged), LDS bounds checks a proven index range makes true left out, wave operations on wave-uniform values folded, descriptor and address work hoisted out of loops (capped for occupancy) and adjacent scalar SRV loads merged, adjacent memory fences coalesced. Part of the translation (in the shader cache's key): turning it on or off translates every pipeline again. The Atlas package's C47/C64/C65B (after VIKit), with two fixes for 1.4: a group sync left with no fence keeps group shared memory's (DXIL needs one), and a first-lane read a heap handle's index is made of is kept. Check for missing or wrong effects. |
+| `LARP_WDDM_BATCH` | (on since 1.4.1, `0` turns it off) The lists of the layer's own that the texture events close for the graphics queue each submission (the mip handles' copies and the texture events' uploads) go to the queue in one `ExecuteCommandLists` call at the end of the texture events' drain, in their order, instead of one call each (`crates/larp-gpu/src/host/preludes.rs`). Line every 30 s: `LARP_WDDM_BATCH: ... calls a frame left out`. The Atlas package's Loom C63, narrowed (the title objects' uploads and the prepend onto the title's submission are left out). |
+| `LARP_RECORD_PACK=1` | (off) Two recording savings (`crates/larp-gpu/src/draw/iacache.rs`): a draw's vertex and index buffer views that are the same as those last set on the host list are not set again (forgotten where the host list loses the title's state, at a reset or the tables' end, on another list, after the rectangle expansion); a staged view kept by address and not met by a change is found under its map's read lock instead of the write lock (`descriptor/stage.rs`; the maps are read-write locks either way). The Atlas package's C48. |
+| `LARP_RETIRE_BUCKETS=1` | (off) Objects let go while a submission may still use them wait in one bucket per submission number instead of one list (`crates/larp-gpu/src/host/retirebuckets.rs`): each drain (every submission) takes only the finished buckets from the front instead of taking the whole list and splitting it with the lock held while the title's threads wait to retire. Same order out (by submission, ties by arrival). The objects line then says the drains' lock hold and the retiring threads' lock waits. The Atlas package's C11 (after Darner #274). |
+| `LARP_SKIP_EMPTY_WORK=1` | (off) A dispatch with a zero group count, a mesh dispatch of no groups, a draw of no vertices, indices or instances and an indirect execution of at most no commands return at once, before their pipeline, tables and barriers are set (`crates/larp-gpu/src/draw/emptywork.rs`); what was set stays owed to the next call. A line every 30 s says how many per frame. The Atlas package's Loom C52. |
+| `LARP_ROOT_SIG_DEDUP=1` | (off) Host pipelines whose root signatures serialize to the same bytes share one `ID3D12RootSignature` (`crates/larp-gpu/src/pipeline/rootsigs.rs`), so a draw or dispatch moving between them sets no root signature again and keeps the root arguments sent; the shader-visible heaps are set from an array on the stack. Line every 30 s while new ones come: root signatures made and taken again since the start. The Atlas package's Loom C59A/C59C (its C59B is `LARP_DRAW_DEDUP`). |
+| `LARP_VRS_CACHE=1` | (off) A shading rate image bound again on the same list, not used in a write state since (a count on its texture, `HostList::uses`), at the same scale, binds the downsample already made from it on that list: no barriers, heap sets or dispatch (`crates/larp-gpu/src/vrs.rs`); unbinding with none bound is left out. A line every 30 s says how many per frame. The Atlas package's Loom C57. Check for wrong shading-rate blocks. |
+| `LARP_CARD_COMPARE_RUNS=1` | (off) In the compare of host copies in the card's memory, the spans of one buffer whose pieces meet or touch are compared by one dispatch over their joined pieces and share flag slots, instead of a dispatch and slots per span. Atlas Loom C69 (from larpcity/larp PR #3392). |
+| `LARP_SCOPED_DIFFERS_BARRIER=1` | (off) In the compare of host copies in the card's memory, the UAV barrier between the compares and the in-flight fetch names the flags buffer they share instead of every UAV (`crates/larp-gpu/src/host/scopedbarrier.rs`). The Atlas package's Loom C69B. |
+
+## Drive bench (the standard bench route)
+
+`LARP_DRIVE_BENCH=1` (off by default: nothing is installed) plays the game for you: Enter through the menus, the clock
+frozen at 12:00, a warp to a fixed start, then a noclip fly round a fixed 4,698.6 m loop at 20 m/s, with the lap
+times in `tp-log.txt` and every frame of the fly in `frames.csv`. `drive_score.py` (on the dev branch `1.4-atlas`; the file policy takes no Python) scores one run or an A/B.
+One build of the game only: every address is checked first, and on another build it stops with a `STOP:` line and
+writes nothing. All of it, with the output files and how to score them: docs/DRIVE-BENCH.md.
+
+| Switch | What it does |
+|---|---|
+| `LARP_DRIVE_BENCH=1` | Turns the bench on. Read once at start. |
+| `LARP_DRIVE_LAPS=<n>` | Laps of the loop, 1-100 (default 2). |
+| `LARP_DRIVE_SPEED=<m/s>` | Speed in metres a second of real time (default 20). |
+| `LARP_DRIVE_STEP=<m>` | A fixed number of metres a frame instead of a speed (a frame-locked route). |
+| `LARP_DRIVE_UP=<m>` | Metres above the road during the fly (default 6). |
+| `LARP_DRIVE_SETTLE=<s>` | Seconds at the start point before the fly (default 60). |
+| `LARP_DRIVE_TAPS=0` | No short W/S taps every 5 s during the fly (they keep the player awake; on by default). |
+| `LARP_DRIVE_BOOT=<s>` | Seconds allowed to reach the world before giving up (default 600). |
+| `LARP_DRIVE_GOD=1` | Stop the fly at once if a death or respawn is seen (damage itself is not blocked). |
+| `LARP_DRIVE_DIR=<folder>` | Output folder (default: the folder of `LARP_DRIVE_DONE`). |
+| `LARP_DRIVE_DONE=<file>` | File written at the end, with the reason (finished, or a `STOP:` line). |
+
+## Barrier and drain counters (from 1.2, measuring only)
+
+Off by default; with all of them off nothing changes but one relaxed load per counted call. From 1.2's C15-C31,
+fitted to 1.4's barrier code (`crates/larp-gpu/src/drains.rs`, `barriers/drainmap.rs`, `draw/drainsbind.rs`,
+`drains/hooks.rs`). Lines every 30 s, per frame. Use them with the drive bench (docs/DRIVE-BENCH.md).
+
+| Switch | What it does |
+|---|---|
+| `LARP_DRAIN_COUNT=1` | What may drain the card: the title's `Barrier` calls and their global and texture entries, its full waits, the layer's own waits (copies, the clamp), graphics/compute switches inside a list, view heap, root signature and pipeline sets, mesh switches, indirect draws and dispatches, Loom's narrowings (chain, coalesced, sync after), and per host queue lists, submits, draws and dispatches (`gpu drains:`); the compute segments between draws and how many draws follow before a wait for compute (`gpu compute segments:`); title calls whose every entry is UAV to UAV with no store since (`gpu barrier bits:`). |
+| `LARP_BARRIER_NEED=1` | With the counter: whether each title barrier orders anything the list's draws and dispatches touched since the last broad barrier (`gpu barrier need:`). |
+| `LARP_BARRIER_TAGS=1` | With the counter: the barrier map. Each barrier counted under the last pipeline that could store before it and the first that runs after it, with its scopes, targets (buffer sizes, textures by `mip:`/`tex:` identity), the player's cell and cross-queue waits. Costs a lock per barrier call: CPU numbers of such a run are not comparable. |
+| `LARP_BARRIER_TAGS_FILE=<path>` | Where the map is written every 30 s (tab-separated, plus `-pairs.tsv`, `-scopes.tsv` and the other tables beside it). |
+
+## Barrier pieces from 1.2
+
+Three parts of 1.2's Loom that 1.4's has no counterpart for (`crates/larp-gpu/src/barriers/clampwait.rs`).
+`LARP_NARROW_INDIRECT` is on by default since 1.4.1 (`=0` turns it off); the other two are off by default.
+
+| Switch | What it does |
+|---|---|
+| `LARP_NARROW_INDIRECT` | (1.2's C24; on since 1.4.1, `0` turns it off) The title's barriers that order execute-indirect keep their own scopes (not widened to compute shading and shader resource for the indirect clamp), so later compute dispatches do not wait on them; the clamp waits for its own read of the record before it runs. |
+| `LARP_CLAMP_WAIT_NARROW=1` | (1.2's C51C, with `LARP_NARROW_INDIRECT`) That wait names what can write a record before it (compute, copies, UAV clears) instead of all work. |
+| `LARP_SYNC_AFTER_COPY=1` | (1.2's C67B, with `LARP_SYNC_AFTER_COMPUTE`) A buffered global barrier right before a dispatch whose SyncAfter is shading and copy, read by compute or copies, is narrowed to compute shading and copy, the graphics side owed as for shading alone; the clamp's wait flushes buffered barriers as before a dispatch. |
 
 ## Live switches (bench A/B in one run, 1.4)
 
@@ -2351,7 +2588,7 @@ program's DXIL digest and size (`dxil <digest> <n> bytes`); two runs, one with t
 `CHANGELOG.md`, `CREDITS.md`, `LICENSE` (GPL-3.0 wants the licence with the
 program; it stays at the top), `guides\` (`package\guides`: seven user
 guides, plain text), `data\7952987A\settings.ini` (`package\data`: the
-default settings a new user folder is made from; never saves) and `bin\`:
+default settings a new install's data folder starts with; never saves) and `bin\`:
 `larp.exe` and its runtime, `bindings.ini`, `BUILD.txt` (commit, date, what is
 in it), `SOURCE-OFFER.txt` (GPL-3.0 section 6(b): the package holds no source)
 and `licenses\` (`package\bin\licenses`: the runtime's official licence texts;

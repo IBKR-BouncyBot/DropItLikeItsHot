@@ -191,6 +191,15 @@ pub(crate) fn copy_parallel() -> bool {
     env_opt_in(&ON, "LARP_COPY_PARALLEL", "copy-queue copies recorded on four threads")
 }
 
+/// `LARP_AMD_COPY_BARRIER_GUARD=1`: on an AMD card, overlapping runs of copy-queue copies are
+/// ordered by sending each run in its own `ExecuteCommandLists` call instead of one list with an
+/// enhanced global barrier between them (LarpCeption 4489814, larpalpatin: they name SDMA
+/// `0x887A0006` hangs). Other cards and the graphics queue are as before (`crate::host`).
+pub(crate) fn amd_copy_barrier_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_opt_in(&ON, "LARP_AMD_COPY_BARRIER_GUARD", "AMD: copy-queue runs sent one by one, no global barrier")
+}
+
 /// `LARP_OPT_SKIP_UNTOUCHED_LISTS=1`: a title list with nothing recorded (no work, barrier, query
 /// or step) is left out of its submission (Logan, larpcity/larp #1230).
 pub(crate) fn skip_untouched_lists() -> bool {

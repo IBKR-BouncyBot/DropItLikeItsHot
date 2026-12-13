@@ -77,6 +77,20 @@ impl Host {
             .is_some_and(|d| d.VendorId == 0x1002)
     }
 
+    /// `LARP_AMD_COPY_BARRIER_GUARD=1` on an AMD card (read once): the copy queue's runs are
+    /// sent one by one, with no global barrier between them (`Host::copies_send`).
+    pub(crate) fn amd_copy_barrier_guard(&self) -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            let asked = crate::perf_flags::amd_copy_barrier_guard();
+            let on = asked && self.is_amd();
+            if asked {
+                tracing::info!(on, "LARP_AMD_COPY_BARRIER_GUARD: copy-queue runs one by one on an AMD card");
+            }
+            on
+        })
+    }
+
     /// Whether the host GPU adapter is a discrete NVIDIA GPU (`VendorId == 0x10de`).
     pub(crate) fn is_discrete_nvidia(&self) -> bool {
         self.adapter

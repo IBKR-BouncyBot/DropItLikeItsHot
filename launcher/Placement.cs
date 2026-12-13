@@ -3,7 +3,8 @@
 // never more than 85% of the working area (the taskbar left out) of the display with the mouse, centred there. Smaller
 // than the layout, the tabs scroll. The last size, place and maximised state are kept in launcher.ini ("window":
 // x,y,width,height with the width and height in pixels of a 96-DPI layout, so a display of another scaling keeps the
-// size the player saw; "window_max": 1) and used again only while they are still wholly on a connected display.
+// size the player saw; "window_max": 1) and used again while they are on a connected display, held to it: a window
+// partly off the display, or larger than it, is moved and shrunk onto it (1.4 layout pass; it was dropped).
 using System;
 using System.Drawing;
 using System.Globalization;
@@ -25,13 +26,6 @@ namespace Larp
             return new Rectangle(work.X + (work.Width - w) / 2, work.Y + (work.Height - h) / 2, w, h);
         }
 
-        // The smallest size where nothing is cut off (`layout`: the cards' full width, the bar, the help and some of
-        // the page), held to 85% of the working area: on a small screen at a large scaling the tabs scroll instead.
-        public static Size Least(Size layout, Rectangle work)
-        {
-            return new Size(Math.Min(layout.Width, (int)(work.Width * Share)), Math.Min(layout.Height, (int)(work.Height * Share)));
-        }
-
         // launcher.ini's text for a window at `bounds` (scaled by `k` from the 96-DPI layout).
         public static string Save(Rectangle bounds, float k)
         {
@@ -39,8 +33,8 @@ namespace Larp
                 (int)Math.Round(bounds.Width / k), (int)Math.Round(bounds.Height / k));
         }
 
-        // The saved place at scale `k`, or null when it is not wholly on one of `works` (each display's working
-        // area) or smaller than `min`.
+        // The saved place at scale `k`, held to the working area (of `works`, each display's) it overlaps most and to
+        // at least `min`; null when it is on none of them or not a place.
         public static Rectangle? Restore(string saved, float k, Rectangle[] works, Size min)
         {
             string[] p = (saved ?? "").Split(',');
@@ -49,9 +43,19 @@ namespace Larp
                 || !int.TryParse(p[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out w) || !int.TryParse(p[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out h))
                 return null;
             Rectangle r = new Rectangle(x, y, (int)Math.Round(w * k), (int)Math.Round(h * k));
-            if (r.Width < min.Width || r.Height < min.Height) return null;
-            foreach (Rectangle work in works) if (work.Contains(r)) return r;
-            return null;
+            Rectangle? best = null;
+            long most = 0;
+            foreach (Rectangle work in works)
+            {
+                Rectangle both = Rectangle.Intersect(work, r);
+                long area = (long)both.Width * both.Height;
+                if (area > most) { most = area; best = work; }
+            }
+            if (best == null) return null;
+            Rectangle on = best.Value;
+            int cw = Math.Min(Math.Max(r.Width, min.Width), on.Width), ch = Math.Min(Math.Max(r.Height, min.Height), on.Height);
+            int cx = Math.Max(on.Left, Math.Min(r.X, on.Right - cw)), cy = Math.Max(on.Top, Math.Min(r.Y, on.Bottom - ch));
+            return new Rectangle(cx, cy, cw, ch);
         }
     }
 }

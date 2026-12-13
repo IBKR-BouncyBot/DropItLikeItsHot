@@ -48,9 +48,9 @@ NVIDIA does not offer it on: 2x on RTX 20 and 30, 3x and 4x on RTX 40. RTX 50 ca
 
 Tips
 ----
-- On a base of about 30 fps the generated pictures come unevenly: keep Frame pacing at Smooth (the
-  default).
+- On a base of about 30 fps the generated pictures come unevenly: Frame pacing at Smooth evens them
+  out.
 - With Frame pacing at Cap and the cap at 30 or 40, the game's real frames stay at that rate; frame
-  generation only multiplies the pictures. Use Smooth, or a cap of 60, if the game feels sluggish.
+  generation only multiplies the pictures. Use Off or Smooth, or a cap of 60, if the game feels sluggish.
 - Generated frames do not count as the game running faster; the performance panel (F1 or F9) shows both.
 - If the game closes with a GPU crash, try frame generation at 2x or off first (06-troubleshooting.txt).

@@ -41,6 +41,154 @@ namespace Larp
             return true;
         }
 
+        // 1.4.1's keyboard fixes (and the hot-wire ring's arrows, which files from before 1.4 lack): the default
+        // layout's lines of these names, added to a file of the Default scheme that has no line of that name.
+        public static readonly string[] TopUp141 = {
+            "INPUT_VEH_CAR_BOOST", "INPUT_GAME_MENU_TAB_LEFT", "INPUT_GAME_MENU_TAB_RIGHT", "INPUT_FRONTEND_LB", "INPUT_FRONTEND_RB",
+            "INPUT_SCRIPT_PAD_UP", "INPUT_SCRIPT_PAD_DOWN", "INPUT_SCRIPT_PAD_LEFT",
+            "INPUT_SCRIPT_PAD_RIGHT", "INPUT_MINIGAME_MOVE_PAD_UP", "INPUT_MINIGAME_MOVE_PAD_DOWN", "INPUT_MINIGAME_MOVE_PAD_LEFT",
+            "INPUT_MINIGAME_MOVE_PAD_RIGHT", "Axis INPUT_0xBD2044F6", "Axis INPUT_0x1AAAE62A", "Axis INPUT_LOCKPICK_SINGLE_STICK_LR",
+            "Axis INPUT_LOCKPICK_SINGLE_STICK_UD" };
+
+        // A line's name (left of "="), spaces made single, or null for a line that binds nothing.
+        static string LineName(string line)
+        {
+            string t = line.Split('#')[0].Trim();
+            int eq = t.IndexOf('=');
+            if (eq <= 0) return null;
+            return string.Join(" ", t.Substring(0, eq).Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        // `text` with the default layout's lines named in `names` added at its end where it has no line of that name
+        // (a player's own keys, "none" too, stay as written); a Classic file is left as it is. `added` counts them.
+        public static string TopUp(string text, string[] names, out int added)
+        {
+            added = 0;
+            if (Classic(text)) return text;
+            HashSet<string> have = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string line in text.Replace("\r\n", "\n").Split('\n')) { string n = LineName(line); if (n != null) have.Add(n); }
+            Dictionary<string, string> pad = PadKeys(text);
+            List<string> add = new List<string>();
+            foreach (string line in Default(false).Replace("\r\n", "\n").Split('\n'))
+            {
+                string n = LineName(line);
+                if (n == null || have.Contains(n) || !Array.Exists(names, x => x.Equals(n, StringComparison.OrdinalIgnoreCase))) continue;
+                add.Add(WithPlayersKeys(line.Split('#')[0].Trim(), n, pad));
+                have.Add(n);
+            }
+            if (add.Count == 0) return text;
+            added = add.Count;
+            string nl = text.Contains("\r\n") || !text.Contains("\n") ? "\r\n" : "\n";
+            string body = text.Length == 0 || text.EndsWith("\n") ? text : text + nl;
+            return body + "# Added by 1.4.1 (outfit tabs, nitrous held, car minigames' arrow keys); your own lines are kept." + nl + string.Join(nl, add.ToArray()) + nl;
+        }
+
+        // The keys of the player's controller-button lines (LB = Q, DpadDown = Down, ...), by button name.
+        static Dictionary<string, string> PadKeys(string text)
+        {
+            Dictionary<string, string> keys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string line in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                string n = LineName(line);
+                if (n == null) continue;
+                string t = line.Split('#')[0];
+                string v = t.Substring(t.IndexOf('=') + 1).Trim();
+                if (v.Length > 0 && !v.Equals("none", StringComparison.OrdinalIgnoreCase)) keys[n] = v;
+            }
+            return keys;
+        }
+
+        // The controller button whose keys a 1.4.1 line takes: the wardrobe and shop tabs follow LB/RB, nitrous LS,
+        // the minigames' pad lines the d-pad, so a player who moved those buttons gets the lines on their own keys (the
+        // shop lines: as the first 1.4.1 top-up wrote them, for DropShop141).
+        static string ButtonOf(string name)
+        {
+            string u = name.ToUpperInvariant();
+            if (u.EndsWith("TAB_LEFT") || u.EndsWith("FRONTEND_LB") || u.EndsWith("SHOP_MENU_LEFT")) return "LB";
+            if (u.EndsWith("TAB_RIGHT") || u.EndsWith("FRONTEND_RB") || u.EndsWith("SHOP_MENU_RIGHT")) return "RB";
+            if (u.EndsWith("VEH_CAR_BOOST")) return "LS";
+            if (u.EndsWith("PAD_UP")) return "DpadUp";
+            if (u.EndsWith("PAD_DOWN")) return "DpadDown";
+            if (u.EndsWith("PAD_LEFT")) return "DpadLeft";
+            if (u.EndsWith("PAD_RIGHT")) return "DpadRight";
+            return null;
+        }
+
+        static string FirstKey(string keys) { return keys.Split(',')[0].Trim(); }
+
+        // The default `line` (named `name`) on the player's keys for its button, where the player has that button's
+        // line; else the default line as it is. "none" and a trailing Mouse are kept.
+        static string WithPlayersKeys(string line, string name, Dictionary<string, string> pad)
+        {
+            int eq = line.IndexOf('=');
+            string left = line.Substring(0, eq).TrimEnd(), right = line.Substring(eq + 1).Trim();
+            List<string> parts = new List<string>(right.Split(',')); for (int i = 0; i < parts.Count; i++) parts[i] = parts[i].Trim();
+            if (name.StartsWith("Axis ", StringComparison.OrdinalIgnoreCase))
+            {
+                // plus key, minus key[, Mouse]: Right/Left or Down/Up on the player's d-pad keys
+                string[][] pairs = { new[] { "Right", "DpadRight" }, new[] { "Left", "DpadLeft" }, new[] { "Down", "DpadDown" }, new[] { "Up", "DpadUp" } };
+                for (int i = 0; i < parts.Count && i < 2; i++)
+                    foreach (string[] pr in pairs)
+                        if (parts[i].Equals(pr[0], StringComparison.OrdinalIgnoreCase) && pad.ContainsKey(pr[1])) { parts[i] = FirstKey(pad[pr[1]]); break; }
+                return left + " = " + string.Join(", ", parts.ToArray());
+            }
+            string button = ButtonOf(name);
+            if (button == null || !pad.ContainsKey(button)) return line;
+            bool none = parts.Count > 0 && parts[0].Equals("none", StringComparison.OrdinalIgnoreCase);
+            return left + " = " + (none ? "none, " : "") + pad[button];
+        }
+
+        // The first 1.4.1 top-up's shop lines, as it wrote them (on the player's LB / RB keys): Tab and Q then fired
+        // both of the shop's d-pad steps at once in the wardrobe. Taken out again; a line the player changed is kept.
+        static readonly string[] Shop141 = { "INPUT_SHOP_MENU_LEFT = Tab", "INPUT_SHOP_MENU_RIGHT = Q" };
+
+        // `text` without the lines of Shop141 still as the default layout or the top-up wrote them; a Classic file is
+        // left as it is. `dropped` counts them.
+        public static string DropShop141(string text, out int dropped)
+        {
+            dropped = 0;
+            if (Classic(text)) return text;
+            Dictionary<string, string> pad = PadKeys(text);
+            List<string> keep = new List<string>();
+            foreach (string line in text.Replace("\r\n", "\n").Split('\n'))
+            {
+                string n = LineName(line);
+                string was = n == null ? null : Array.Find(Shop141, s => LineName(s).Equals(n, StringComparison.OrdinalIgnoreCase));
+                if (was != null && (SameKeys(line, was) || SameKeys(line, WithPlayersKeys(was, n, pad)))) { dropped++; continue; }
+                keep.Add(line);
+            }
+            if (dropped == 0) return text;
+            string nl = text.Contains("\r\n") ? "\r\n" : "\n";
+            return string.Join(nl, keep.ToArray());
+        }
+
+        // Whether two lines bind the same keys (spaces and case aside).
+        static bool SameKeys(string a, string b)
+        {
+            Func<string, string> keys = l => { string t = l.Split('#')[0]; return string.Join(",", Array.ConvertAll(t.Substring(t.IndexOf('=') + 1).Split(','), k => k.Trim().ToUpperInvariant())); };
+            return keys(a) == keys(b);
+        }
+
+        // DropShop141 on the file at `path`, written only when something is taken out. The number of lines taken out.
+        public static int DropShop141File(string path)
+        {
+            if (!File.Exists(path)) return 0;
+            int dropped;
+            string text = DropShop141(File.ReadAllText(path), out dropped);
+            if (dropped > 0) File.WriteAllText(path, text, new UTF8Encoding(false));
+            return dropped;
+        }
+
+        // TopUp on the file at `path`, written only when something is added. The number of lines added.
+        public static int TopUpFile(string path, string[] names)
+        {
+            if (!File.Exists(path)) return 0;
+            int added;
+            string text = TopUp(File.ReadAllText(path), names, out added);
+            if (added > 0) File.WriteAllText(path, text, new UTF8Encoding(false));
+            return added;
+        }
+
         // `path` set to a built-in layout; a file that differs is kept as bindings.ini.bak. True if one was kept.
         public static bool Reset(string path, bool classic)
         {
@@ -203,6 +351,45 @@ namespace Larp
             return string.Join(", ", have.ToArray());
         }
 
+        // A row's keys without its context, one name each.
+        static List<string> KeysOf(string keys)
+        {
+            List<string> have = new List<string>();
+            foreach (string k in (keys ?? "").Split('@')[0].Split(','))
+                if (k.Trim().Length > 0) have.Add(k.Trim());
+            return have;
+        }
+
+        // The other rows of `row`'s situation that have `name` among their keys (1.4, as Nipeno's launcher 1.3.4 asked,
+        // PR #2): a key given to one of them is asked about first, Swap, Keep both or Cancel.
+        public static List<string[]> Meets(List<string[]> rows, string[] row, string name)
+        {
+            string at = Situation(row[0]);
+            return rows.FindAll(r => r != row && !r[0].Equals(row[0], StringComparison.OrdinalIgnoreCase) && Situation(r[0]) == at
+                && KeysOf(r[1]).Exists(k => k.Equals(name, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        // Swap: the keys a row that had `name` keeps (`keys`, its value): its own without `name`, and, when the key took
+        // the place of the changed row's keys (`old`, its keys before; null when it was added beside them), those too, so
+        // the two rows trade keys. Its context stays out of it, as Recorded's.
+        public static string GaveUp(string keys, string name, string old)
+        {
+            List<string> have = KeysOf(keys).FindAll(k => !k.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (old != null)
+                foreach (string k in KeysOf(old))
+                    if (!k.Equals(name, StringComparison.OrdinalIgnoreCase) && !have.Exists(x => x.Equals(k, StringComparison.OrdinalIgnoreCase))) have.Add(k);
+            return string.Join(", ", have.ToArray());
+        }
+
+        // The question before `name` goes to a row (labelled `label`) while `others` of its situation have it.
+        public static string InUse(string name, string label, List<string[]> others, bool classic)
+        {
+            List<string> names = others.ConvertAll(r => Label(r[0], classic));
+            string them = string.Join(", ", names.ToArray());
+            return name + " is already the key of " + them + " in this situation. Swap gives " + (names.Count == 1 ? "it" : "them") + " the keys "
+                + label + " had instead; Keep both makes " + name + " do both.";
+        }
+
         // The situation a row's keys work in, for the editor's list (1.4: "per situation, like F10's Controls page"): a
         // controller button's row in every situation the button works in; an action by its name's part.
         public static readonly string[] Situations = { "General (every situation)", "On foot", "Driving", "Cycling", "Flying", "Parachute", "Menus and map", "Unnamed actions" };
@@ -228,7 +415,8 @@ namespace Larp
         }
 
         // The editor: the situations at the left; at the right a line an action of the one picked: its keys (click, then
-        // a key, mouse button or wheel notch; Esc cancels, Backspace clears), + to add a key, Reset to the layout's.
+        // a key, mouse button or wheel notch; Esc cancels, Backspace clears), + to add a key, Reset to the layout's. A key
+        // another action of the situation has is asked about first (Swap, Keep both, Cancel).
         // Each change is written to `path` at once (the lines it does not show kept). Returns why the file could not be
         // written (null: every change was).
         // The screenshots (Shots): the editor made and handed over instead of shown.
@@ -256,9 +444,10 @@ namespace Larp
 
                 CardStack left = new CardStack();
                 UnderList situations = new UnderList(Situations);
+                situations.AccessibleName = "Situations";
                 left.Add(situations);
                 Label head = Theme.Label("", Theme.Strong, Theme.Text);
-                Label hint = Theme.Label("Click an action's keys and press a key or mouse button: Esc cancels, Backspace clears. + adds a key. Letters count by their place on a US keyboard (the same keys on every layout). Written to bindings.ini at once; F10's Controls page shows the same.", Theme.Small, Theme.Dim);
+                Label hint = Theme.Label("Click an action's keys and press a key or mouse button: Esc cancels, Backspace clears. + adds a key. A key another action of the situation has asks first: Swap, Keep both or Cancel. Letters count by their place on a US keyboard (the same keys on every layout). Written to bindings.ini at once; F10's Controls page shows the same.", Theme.Small, Theme.Dim);
                 Panel scroll = new Panel();
                 scroll.AutoScroll = true; scroll.BackColor = Theme.Surface;
                 scroll.HandleCreated += delegate { Theme.DarkScroll(scroll); };
@@ -283,7 +472,16 @@ namespace Larp
                 {
                     if (recording == null) return;
                     string[] row = (string[])recording.Tag;
-                    string now = name == null ? "" : Recorded(row[1].Split('@')[0].Trim(), name, adding);
+                    string before = row[1].Split('@')[0].Trim();
+                    string now = name == null ? "" : Recorded(before, name, adding);
+                    // A key another action of the situation has: Swap, Keep both or Cancel.
+                    List<string[]> meets = name == null || now == before ? new List<string[]>() : Meets(rows, row, name);
+                    if (meets.Count > 0)
+                    {
+                        int picked = Ask.Choose(f, name + " is in use", InUse(name, Label(row[0], classic), meets, classic), "Swap", "Keep both", "Cancel");
+                        if (picked != 0 && picked != 1) { recording = null; show(); return; }
+                        if (picked == 0) foreach (string[] o in meets) write(o, GaveUp(o[1], name, adding ? null : before));
+                    }
                     write(row, now);
                     recording = null;
                     show();
@@ -309,6 +507,8 @@ namespace Larp
                         name.SetBounds(Theme.S(16), y, labelW, h);
                         Button keys = Theme.Button(r[1].Split('@')[0].Trim().Length == 0 ? "(none)" : r[1].Split('@')[0].Trim(), false);
                         keys.Tag = row;
+                        // Screen readers: the action and its keys (the button shows only the keys).
+                        Speak.Name(keys, Label(r[0], classic) + ": " + keys.Text, "Enter to change, then press a key: Esc cancels, Backspace clears.");
                         keys.SetBounds(Theme.S(16) + labelW, y, keyW, h);
                         keys.Click += delegate { recording = keys; adding = false; keys.Text = "Press a key…"; };
                         keys.MouseUp += delegate(object o, MouseEventArgs e) { if (recording == keys && e.Button != MouseButtons.Left) take(ButtonName(e.Button)); };
@@ -328,7 +528,9 @@ namespace Larp
                 situations.Picked += delegate { recording = null; show(); };
                 f.KeyDown += delegate(object o, KeyEventArgs e)
                 {
-                    if (recording == null) return;
+                    // Esc closes the editor when no key is being recorded (every key is written at once); while one
+                    // is, it cancels the recording.
+                    if (recording == null) { if (e.KeyCode == Keys.Escape) { e.Handled = true; f.Close(); } return; }
                     e.Handled = true; e.SuppressKeyPress = true;
                     if (e.KeyCode == Keys.Escape) { recording = null; show(); return; }
                     if (e.KeyCode == Keys.Back && !adding) { take(null); return; }

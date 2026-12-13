@@ -42,6 +42,7 @@ namespace Larp
                     if (e.Key.ToString().StartsWith("LARP_", StringComparison.OrdinalIgnoreCase)) inherited.Add(e.Key.ToString());
                 foreach (string k in inherited) i.EnvironmentVariables.Remove(k);
                 foreach (KeyValuePair<string, string> p in env) i.EnvironmentVariables[p.Key] = p.Value;
+                AdminRun.NoVise(i);
                 using (Process p = Process.Start(i))
                 {
                     System.Threading.Tasks.Task<string> said = p.StandardOutput.ReadToEndAsync();

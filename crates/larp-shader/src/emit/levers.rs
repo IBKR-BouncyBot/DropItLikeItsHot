@@ -60,6 +60,23 @@
 //!   modifier) is narrowed without rounding (GIMZZY's exact `f16_short`). The same switch
 //!   adds `bitcode::opt::EXACT`. Exact: the same bits for every input.
 //!
+//! From vodka (skuza-oss, a3afc7a; GPL-3.0-or-later; CREDITS.md), on since 1.4.1 unless `0`:
+//!
+//! - `LARP_FAST_FP`: vodka's `FAST_FP` (`LARP_SHADER_OPT` bit 512) and `FAST_MUL_LEGACY`
+//!   (bit 256) lowering. LLVM `fast` on f32 adds, subtractions, products and quotients
+//!   outside the strict cone (`bitcode::fastfp`: what position, depth, render-target and
+//!   viewport index, clip and cull outputs, NaN/infinity tests and quotients read, and
+//!   arithmetic on a possible infinity); a 16-bit narrowing as one `legacyF32ToF16` (the
+//!   host rounds as it likes: NVIDIA toward zero); `max`/`min` without the two-zeros test;
+//!   `med3` as a clamp by two finite constants (`saturate` for 0 and 1) or a median without
+//!   the NaN test; sine and cosine of turns without the zero and exact half/quarter-turn
+//!   tests; a legacy multiply as a plain product where the program has no class test and
+//!   neither operand comes from a quotient, `log2`, `exp2`, `rsqrt` or an infinite constant
+//!   (vodka's water foam fix), else as our other switches give it. The multiply and add of
+//!   `LARP_FMA_SPLIT` keep no flags. Changes the picture where a NaN, an infinity, a zero's
+//!   sign or a last bit matters. vodka's clean-up folds under fast math and its `FMad`
+//!   contraction are not ported.
+//!
 //! From the bandaid larp fork (GPL-3.0; CREDITS.md), on unless `0`:
 //!
 //! - `LARP_FMA_SPLIT`: the console's fused f32 multiply-adds (`v_fma_f32`, `v_fmaak_f32`,
@@ -119,6 +136,11 @@ fn fma_split() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| on_unless_zero("LARP_FMA_SPLIT"))
+}
+
+/// `LARP_FAST_FP` (on since 1.4.1; `=0` turns it off): see the module comment (vodka's `FAST_FP` and `FAST_MUL_LEGACY`).
+pub(super) fn fast_fp() -> bool {
+    crate::emit::fast_fp()
 }
 
 /// Whether the maximum or minimum of `a` and `b` needs no two-zeros test
@@ -239,7 +261,13 @@ impl Lower<'_> {
         }
         let blk = self.cur;
         let m = self.s.m.bin(blk, Bin::Mul, a, b);
-        self.s.m.bin(blk, Bin::Add, m, c)
+        let r = self.s.m.bin(blk, Bin::Add, m, c);
+        if fast_fp() {
+            // (`LARP_FAST_FP`: the pair keeps no flags, or the driver may fuse it again.)
+            self.s.m.keep_strict(m);
+            self.s.m.keep_strict(r);
+        }
+        r
     }
 
     /// [`Lower::bfe`] with DXIL's bit field extract: `[iu]bfe` takes width and offset
@@ -741,8 +769,12 @@ mod tests {
             prims: Vec::new(),
             mesh_stride: 0,
         };
+        // `LARP_FAST_FP` off (on by default since 1.4.1): it gives `v_mad_f32`'s multiply and
+        // add `fast` flags, which the split's pair keeps off.
         let was = TEST_FMA_SPLIT.replace(Some(split));
+        let was_fast = crate::emit::TEST_FAST_FP.replace(Some(false));
         let (lowered, ops) = crate::emit::shader::recording(|| super::super::lower(&parts).expect("lower"));
+        crate::emit::TEST_FAST_FP.set(was_fast);
         TEST_FMA_SPLIT.set(was);
         (ops.iter().filter(|op| *op == "tertiary.f32").count(), lowered.dxil)
     }

@@ -28,16 +28,16 @@ $env:DILIH_STABLE_HOME = Join-Path ([IO.Path]::GetTempPath()) ("larp-launcher-te
 try {
     # A window program: its output is read through a pipe, which also waits for it.
     $said = (& (Join-Path $out 'dilih-stable.exe') --print-env | Out-String)
-    # 1.4: VISE on by default (it comes with the package: the autosave script).
-    foreach ($want in '--console series-x --execute -- -skipToIIS', 'resolution = 2560x1440', 'upscaler_mode = performance', 'window = borderless', 'LARP_VISE=1') {
+    # VISE off by default (owner 12-12: the player's choice), its proxy stopped too.
+    foreach ($want in '--console series-x --execute -- -skipToIIS', 'resolution = 2560x1440', 'upscaler_mode = performance', 'window = borderless', 'LARP_VISE=0', 'VISE_DISABLE_BOOTSTRAP=1') {
         if (-not $said.Contains($want)) { throw "--print-env does not say '$want':`n$said" }
     }
-    # Vignette on (as the game ships), the game's hidden menus off, VISE's proxy not stopped, Developer mode off (a fresh install).
-    foreach ($not in 'LARP_NO_VIGNETTE', 'LARP_GRAPHICS_MENU', 'VISE_DISABLE_BOOTSTRAP', 'LARP_DEV') {
+    # Vignette on (as the game ships), the game's hidden menus off, Developer mode off (a fresh install).
+    foreach ($not in 'LARP_NO_VIGNETTE', 'LARP_GRAPHICS_MENU', 'LARP_DEV') {
         if ($said.Contains($not)) { throw "--print-env says '$not' by default:`n$said" }
     }
-    # The folders a run is given: the user folder's (1.4).
-    foreach ($want in "LARP_CACHE_DIR=$($env:DILIH_STABLE_HOME)\cache", "LARP_DATA_DIR=$($env:DILIH_STABLE_HOME)\data") {
+    # The folders a run is given: the install's own (owner 12-12; here the launcher's folder, with no larp.exe beside it).
+    foreach ($want in "LARP_CACHE_DIR=$out\cache", "LARP_DATA_DIR=$out\data") {
         if (-not $said.Contains($want)) { throw "--print-env does not say '$want':`n$said" }
     }
     'launcher --print-env: as expected'

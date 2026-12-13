@@ -5,6 +5,17 @@ First: use the newest version and a current graphics driver, and look at the Sys
 If a run ends in an error, the Play tab says the error code, what it means and what to try.
 
 
+larp.exe and larp-avx2.exe
+--------------------------
+- bin\ has two copies of larp: larp.exe runs on every x86-64 processor; larp-avx2.exe is the same,
+  built for newer processors with AVX2 (most from 2013 on).
+- CPU build on Auto (Settings > Advanced > CPU build) starts larp-avx2.exe where the processor
+  supports it, else larp.exe.
+- If the game crashes only with larp-avx2.exe, or on an unusual processor: set CPU build to Standard
+  (always larp.exe).
+- The bug report and the launcher's log (launcher.log) say which one ran.
+
+
 The controller does not work
 ----------------------------
 - Settings > Controls: "Play with" set to Controller (Keyboard & Mouse also takes a controller, but
@@ -34,7 +45,6 @@ Black or blocky patches
 -----------------------
 - Square blocks on lit floors, walls or people, or black blocks in shadows: put the ray-tracing and shadow
   settings back to their defaults (Graphics > Ray tracing: Auto; right-click a setting for its default).
-  Soft shadows on Low (F10) helps against the 16 x 16 tiles.
 - Blocks that show only in the first minutes and then go: the shaders were still being made. Let
   "Prepare shaders" finish before Play.
 - Still there: save a bug report with a screenshot and say where it happens.
@@ -64,15 +74,15 @@ The game crashes or closes
 - Update the graphics driver; check the System tab (page file, free space, RAM).
 - "memory allocation of N bytes failed": the page file is too small. Let Windows manage it (System tab).
 - Turn frame generation off to see whether it stops.
-- Turn VISE off (Add-ons > VISE > Load with the game: Off) to see whether it stops; that also stops the
-  autosave.
+- If you turned VISE on: turn it off (Add-ons > VISE > Load with the game: Off) to see whether it stops;
+  that also stops the autosave.
 - Save a bug report (below) and send it.
 
 
 It runs at 30 fps, or feels slow
 --------------------------------
 Check Frame pacing: with "Cap", the Frame rate cap holds the game's real frames (at 30 or 40 however fast
-your card is), and frame generation only adds pictures. Set Frame pacing to Smooth (the default) or the
+your card is), and frame generation only adds pictures. Set Frame pacing to Off (the default), Smooth or the
 cap to 60.
 
 

@@ -74,7 +74,7 @@ debug = "line-tables-only"
 # line; fat LTO with one codegen unit inlines and lays out across every
 # crate at once (thin LTO before 1.4). Slower to build. The release
 # package has two programs of this profile: `larp.exe` for any x86-64
-# processor and `larp-v3.exe`, built with `-C target-cpu=x86-64-v3` into
+# processor and `larp-avx2.exe`, built with `-C target-cpu=x86-64-v3` into
 # its own target folder (scripts\package-testers.ps1); the launcher picks
 # (launcher\CpuLevel.cs).
 lto = "fat"

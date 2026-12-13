@@ -296,7 +296,7 @@ impl Target {
             Target::Monitor => Some("primary"),
             Target::MfgUnlock => Some("off"),
             Target::FrameCap => Some("off"),
-            Target::FramePacing => Some("smooth"),
+            Target::FramePacing => Some("off"),
             Target::HdrTonemap { field: 0 } => Some("off"),
             Target::HdrTonemap { field: 1 } => Some("the display's peak"),
             Target::HdrTonemap { .. } => Some("neutral (hdr-larp's Reference preset)"),
@@ -311,7 +311,7 @@ impl Target {
             Target::World(World::FieldOfView) => Some("1.00x, the game's"),
             Target::World(World::HideCursor) => Some("off"),
             Target::World(World::CrowdDensity | World::TrafficDensity) => Some("100%, the game's"),
-            Target::RtTuning(RtKnob::Clarity) => Some("crisp"),
+            Target::RtTuning(RtKnob::Clarity) => Some("off"),
             Target::RtTuning(RtKnob::HighPlus) => Some("off"),
             Target::DualSense(knob) => Some(match knob {
                 DsKnob::MenuQuiet => "on",
@@ -849,14 +849,14 @@ pub const CONSOLE_DEFAULTS: &[ConsoleDefault] = &[
     },
     ConsoleDefault { key: "rt_lod_light_shadows", series_s: 0.0, series_x: 0.0, larp: None, known: None },
     ConsoleDefault { key: "rt_dynamic_shadows", series_s: 1.0, series_x: 1.0, larp: None, known: None },
-    // Above Low the 16 x 16 shadow blocks came back for players (#180); both consoles' own is High, larp's
-    // default Low (owner, 1.3).
+    // Both consoles' own is High; larp's default is Low, the value dilih-stable is tested with (1.3 to 1.4,
+    // and again from 1.4.1, owner 12-13: the defaults match the dilih bench). No known issue marked (owner 12-12).
     ConsoleDefault {
         key: "shadow_soft_shadows",
         series_s: 2.0,
         series_x: 2.0,
         larp: Some(0.0),
-        known: Some(KnownIssue { from: 1.0, issue: "#180", what: "16 x 16 shadow blocks" }),
+        known: None,
     },
 ];
 
@@ -1001,7 +1001,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Only with Frame pacing at cap: the frames a second the game is held to, the frame interval the title asks for and the least step of its game clock. The console's are 30, 40 and 60; above 60 the layer's clock runs at the cap (the log's \"frame interval\" lines show it). With smooth pacing (the default) there is no frame-rate cap: the title's is put at 300 and this value is kept for cap. frame_cap can still hold the shown pictures under the refresh with either.",
+        about: "Only with Frame pacing at cap: the frames a second the game is held to, the frame interval the title asks for and the least step of its game clock. The console's are 30, 40 and 60; above 60 the layer's clock runs at the cap (the log's \"frame interval\" lines show it). With pacing off (the default) or smooth there is no frame-rate cap: the title's is put at 300 and this value is kept for cap. frame_cap can still hold the shown pictures under the refresh with either.",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
         // every apply. The title's interval table stops at its display
@@ -1152,7 +1152,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "rt_clarity",
         page: Page::Picture,
         label: "RT denoiser clarity",
-        about: "How the game's ray-traced reflections and global illumination (GI) are cleaned up, changed live. Default: crisp. off: the game's own (long GI history: light trails behind moving things for seconds indoors). crisp: for DLSS and DLSS Ray Reconstruction alike: a light two-pass reflection filter, shorter reflection and GI history, 1.5x reflection range, GI probe updates 1x12 (the game's 1x8). gi: crisp's GI part alone (shorter GI probe and cache history, GI probe updates 1x12), the reflections the game's own: to tell GI history from the reflection changes. max: for fast cards: one reflection filter pass, 3x reflection range, the shortest GI history, GI probe updates 3x24 (nine times the game's), softer lamp shadow blends. raw: the game's reflection denoiser off, one sample straight to DLSS Ray Reconstruction; only while Ray Reconstruction runs, crisp otherwise. auto: raw while Ray Reconstruction runs, else crisp. The values are written again each frame wherever the game's time of day, weather or a scene changed them. Each address is checked first; the hooks are placed at the start (always, unless LARP_RT_Q3_NAN_GUARD=0 and nothing here is asked).",
+        about: "How the game's ray-traced reflections and global illumination (GI) are cleaned up, changed live. Default: off. off: the game's own (long GI history: light trails behind moving things for seconds indoors). crisp: for DLSS and DLSS Ray Reconstruction alike: a light two-pass reflection filter, shorter reflection and GI history, 1.5x reflection range, GI probe updates 1x12 (the game's 1x8). gi: crisp's GI part alone (shorter GI probe and cache history, GI probe updates 1x12), the reflections the game's own: to tell GI history from the reflection changes. max: for fast cards: one reflection filter pass, 3x reflection range, the shortest GI history, GI probe updates 3x24 (nine times the game's), softer lamp shadow blends. raw: the game's reflection denoiser off, one sample straight to DLSS Ray Reconstruction; only while Ray Reconstruction runs, crisp otherwise. auto: raw while Ray Reconstruction runs, else crisp. The values are written again each frame wherever the game's time of day, weather or a scene changed them. Each address is checked first; the hooks are placed at the start (always, unless LARP_RT_Q3_NAN_GUARD=0 and nothing here is asked).",
         target: Target::RtTuning(RtKnob::Clarity),
         choices: &[c("off", 0.0), c("crisp", 1.0), c("gi", 3.0), c("max", 4.0), c("raw", 2.0), c("auto", 5.0)],
         when: When::Now,
@@ -1383,9 +1383,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_pacing",
         page: Page::Picture,
         label: "Frame pacing",
-        about: "smooth (the default): no frame-rate cap, the game runs as fast as it can; a frame that comes out clearly quicker than the last ones (under 0.92 of their median) is held a little (a tenth of that median at most), so frame times stay even. cap: the game's frames held to the Frame-rate cap, at even steps of it (what the benches use). The pictures-shown cap holds with either.",
+        about: "off (the default): no frame-rate cap and no smoothing, the game runs as fast as it can and each frame shows as soon as it is ready. smooth: no frame-rate cap either; a frame that comes out clearly quicker than the last ones (under 0.92 of their median) is held a little (a tenth of that median at most), so frame times stay even. cap: the game's frames held to the Frame-rate cap, at even steps of it (what the benches use). The pictures-shown cap holds with any of them.",
         target: Target::FramePacing,
-        choices: &[c("cap", 0.0), c("smooth", 1.0)],
+        choices: &[c("off", 2.0), c("smooth", 1.0), c("cap", 0.0)],
         when: When::Restart("read once, at the start"),
         env: Some("LARP_FRAME_PACING"),
     },
@@ -2064,7 +2064,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("shadow_grass_shadows", "Grass shadows", "Quality of grass shadows.", 0x5a4, Kind::I32, QUALITY, When::Now),
     untested("shadow_long_shadows", "Long shadows", "Long shadows.", 0x5a8, Kind::Bool, SWITCH, When::Now),
     untested("shadow_particle_shadows", "Particle shadows", "Shadows of particles.", 0x5a9, Kind::Bool, SWITCH, When::Now),
-    console_field("shadow_soft_shadows", "Soft shadows", "Soft shadows. larp's default: Low (the console's High shows #180 blocks). The console's own (Series S and X: high). Known issue #180 above Low: 16 x 16 shadow blocks, which can grow over a session. Picking a value the consoles don't use asks first.", 0x5ac, Kind::I32, QUALITY, When::Reset),
+    console_field("shadow_soft_shadows", "Soft shadows", "Soft shadows. larp's default: Low, as dilih-stable is tested. The console's own (Series S and X: high). Picking a value the consoles don't use asks first.", 0x5ac, Kind::I32, QUALITY, When::Reset),
     untested("sharpen_intensity", "Sharpening strength (adv.)", "A second sharpening strength, of the advanced part; no reader of it was found.", 0x5b4, Kind::F32, &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0)], When::Now),
     untested("ssro_sample_count", "Screen-space samples", "Samples of the screen-space reflection and occlusion.", 0x5b8, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("4", 4.0), c("8", 8.0)], When::Now),
     untested("transfer_queues_enabled", "Transfer queues", "Lets the title use its transfer queues.", 0x5c4, Kind::Bool, SWITCH, When::Now),
@@ -2124,11 +2124,11 @@ mod tests {
         let of = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap().experimental();
         assert!(of("water_quality") && of("gi_high_plus"));
         assert!(!of("upscaler") && !of("frame_rate") && !of("ds_bt_haptics"));
-        // RT denoiser clarity is a player's row since 1.4 (crisp by default, owner).
+        // RT denoiser clarity is a player's row since 1.4 (off by default since 1.4.1, crisp a choice; owner).
         assert!(!of("rt_clarity"));
         let clarity = SETTINGS.iter().find(|s| s.key == "rt_clarity").unwrap();
         assert_eq!(clarity.label, "RT denoiser clarity");
-        assert_eq!(clarity.target.layer_default(), Some("crisp"));
+        assert_eq!(clarity.target.layer_default(), Some("off"));
         assert_eq!(
             clarity.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(),
             [("off", 0.0), ("crisp", 1.0), ("gi", 3.0), ("max", 4.0), ("raw", 2.0), ("auto", 5.0)]
@@ -2248,8 +2248,8 @@ mod tests {
         let d = |key: &str| console_default(key).unwrap();
         // (Series S, Series X): only the ray-tracing structures differ.
         let both = |key: &str| (d(key).on(true), d(key).on(false));
-        // What runs left at default: the title's own, but larp's Low soft shadows on both (the structures run
-        // the console's own since 1.4: Series S Low, Series X High).
+        // What runs left at default: the title's own (the structures: Series S Low, Series X High), but larp's Low
+        // soft shadows on both (1.4.1, as 1.3 to 1.4).
         let runs = |key: &str| (d(key).runs(true), d(key).runs(false));
         assert_eq!(runs("bvh_quality"), (0.0, 2.0));
         assert_eq!(runs("shadow_soft_shadows"), (0.0, 0.0));
@@ -2276,7 +2276,7 @@ mod tests {
         // Either console's default: no mark (the structures: Series S's Low and Series X's High).
         assert_eq!(short("bvh_quality", 0.0), None);
         assert_eq!(short("bvh_quality", 2.0), None);
-        assert_eq!(short("shadow_soft_shadows", 2.0), None, "the consoles' own High, though #180 is named in the row");
+        assert_eq!(short("shadow_soft_shadows", 2.0), None, "the consoles' own High");
         assert_eq!(short("shadow_soft_shadows", 0.0), None, "larp's default Low");
         assert_eq!(short("rt_dynamic_shadows", 1.0), None);
         assert_eq!(short("global_illumination_quality", 1.0), None);
@@ -2289,6 +2289,8 @@ mod tests {
             ("global_illumination_quality", 2.0),
             ("rt_dynamic_shadows", 0.0),
             ("rt_lod_light_shadows", 1.0),
+            ("shadow_soft_shadows", 1.0),
+            ("shadow_soft_shadows", 3.0),
         ] {
             assert_eq!(mark(key, v), Some(Mark::NonConsole), "{key} {v}");
         }
@@ -2299,8 +2301,6 @@ mod tests {
             assert_eq!(short("rt_local_shadows", v), Some("known issue"), "{v}");
             assert_eq!(short("rt_directional_shadows", v), Some("known issue"), "{v}");
         }
-        assert_eq!(short("shadow_soft_shadows", 1.0), Some("known issue"));
-        assert_eq!(short("shadow_soft_shadows", 3.0), Some("known issue"));
         // In words; never "untested", which is the experimental rows'.
         assert_eq!(mark("rt_local_shadows", 2.0).unwrap().long(), "known issue #244: black 16 x 16 blocks in lamp shadows");
         assert_eq!(mark("global_illumination_quality", 3.0).unwrap().long(), "known issue PR #248: an 8 x 8 grid on cars and glass");

@@ -17,19 +17,23 @@ System      Checks this PC (driver, game files, shader heap, Windows Developer M
             which graphics larp runs on, RAM, page file, free space, overlays, card memory). Each has an
             OK, Warning or Problem tag; a fix says what it changes and asks first.
 Settings    Five pages: Graphics, Upscaling & Frame generation, Controls, Game & Folders, Advanced.
-Add-ons     The MFG Unlocker (install, update, verify, remove) and VISE, which comes with dilih-stable and
-            is on ("Load with the game"); it runs the autosave (08-mods-and-autosave.txt).
+Add-ons     The MFG Unlocker and VISE (install, update, verify, remove; downloaded only when you press
+            Install). VISE is off until you turn it on ("Load with the game"); Manage VISE turns its plugins
+            and scripts on or off and installs the autosave if you want it (08-mods-and-autosave.txt).
 Saves       Your save slots, "Back up all", "Restore a backup".
 Console     larp's newest log, with Warnings / Errors filters and a search box.
 
 Play and "Prepare shaders" are at the bottom of every tab.
+
+Keys: Ctrl+1 to Ctrl+6 show the tabs in this order, Ctrl+Enter is Play, and Esc closes a dialog (in
+Change keys..., Esc first stops listening for a key, then closes).
 
 
 Console defaults
 ----------------
 Settings > Game & Folders > Console: Xbox Series X (the default) or Xbox Series S (lighter settings and
 a smaller texture budget). The ray-tracing and shadow settings follow the console you pick (sun and lamp
-shadows stay Low, soft shadows Low by default). Picking a value the consoles don't use asks first and
+shadows stay Low, as on both consoles; soft shadows run Low by default). Picking a value the consoles don't use asks first and
 names its known problem.
 Settings > Graphics > Console defaults... sets the console, texture detail and ray tracing in one go:
 Series S, Series X, dilih (the settings dilih-stable is tested and tuned with on our PCs), PlayStation 5
@@ -56,16 +60,17 @@ Frame generation (Off, 2x, 3x, 4x)
   Pictures generated between the game's frames: smoother motion, not a faster response. 2x is a good
   start. See 04-frame-generation.txt for which cards can do what.
 
-Frame pacing (Smooth or Cap)
-  Smooth, the default: no frame-rate cap; the game runs as fast as it can and frames that come out
-  early are held a little so frame times stay even.
+Frame pacing (Off, Smooth or Cap)
+  Off, the default: no frame-rate cap and no smoothing; frames show as soon as they're ready.
+  Smooth: no frame-rate cap either; frames that come out early are held a little so frame times
+  stay even.
   Cap: the game's frames are held to the "Frame rate cap" row (30, 40, 60 and up). At 30 or 40 the game
   runs at that rate however fast your card is, and frame generation only adds pictures between them.
-  If the game feels stuck at 30, check that Frame pacing is Smooth or the cap is 60.
+  If the game feels stuck at 30, check that Frame pacing is Off or Smooth, or the cap is 60.
 
 RT denoiser clarity (Graphics)
-  Crisp, the default: sharper ray-traced reflections and bounce light, and light no longer trails behind
-  people and objects indoors. Off is the game's own denoising.
+  Off, the default: the game's own denoising. Crisp: sharper ray-traced reflections and bounce light, and
+  light no longer trails behind people and objects indoors.
 
 Ray tracing (Graphics)
   Auto (the default) is the console's own: Low structures on Series S, High on Series X.
@@ -76,7 +81,8 @@ Global illumination quality (the F10 menu; global_illumination_quality in settin
 
 Texture detail
   Full by default. "1 level down" takes about three quarters off the nearest textures' memory: use it on
-  8 to 12 GB cards if memory fills (stutter, the frame rate falls after a while).
+  8 to 12 GB cards if memory fills (stutter, the frame rate falls after a while). The System tab's
+  Texture detail line recommends a level for your card (it changes nothing by itself).
 
 HDR
   HDR10 output when Windows' HDR is on for your display. Then pick an HDR tone mapper (RenoDRT is the

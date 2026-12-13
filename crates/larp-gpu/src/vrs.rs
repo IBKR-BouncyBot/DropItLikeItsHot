@@ -444,7 +444,7 @@ pub(crate) fn set_shading_rate_image(
         scale,
         caps.additional_rates,
     ) {
-        Some(dst) => (true, Some(dst)),
+        Some((ran_pass, dst)) => (ran_pass, Some(dst)),
         None => {
             // If downsampling fails (e.g. out of memory), unbind the rate image rather
             // than binding a misaligned 8x8 image to a 16x16 tile rasterizer.
@@ -514,6 +514,66 @@ struct DownsamplePass {
     targets: Mutex<Vec<DownsampleTarget>>,
 }
 
+/// `LARP_VRS_CACHE=1` (off by default): a rate image bound again on the same
+/// list, not written since (its texture's write count, `HostList::uses`),
+/// at the same scale, binds the downsample already made from it on that list:
+/// no barriers, heaps or dispatch. The Atlas package's Loom C57. Logged once.
+pub(crate) fn cache_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch::on("LARP_VRS_CACHE");
+        if on {
+            tracing::info!("LARP_VRS_CACHE (off by default): a rate image's downsample kept per list until it is written (Atlas C57)");
+        }
+        on
+    })
+}
+
+/// `LARP_VRS_CACHE`'s counts: `[calls, downsamples, same_list_hits, cross_list_same_frame]`.
+static VRS_CACHE_STATS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// `LARP_VRS_CACHE`'s counts per frame over the last 30 s at most.
+pub(crate) fn cache_report(frames: f64) {
+    if !cache_on() {
+        return;
+    }
+    static SPAN: std::sync::Mutex<Option<(std::time::Instant, f64)>> = std::sync::Mutex::new(None);
+    let mut span = SPAN.lock().unwrap_or_else(|e| e.into_inner());
+    let (since, total) = span.get_or_insert_with(|| (std::time::Instant::now(), 0.0));
+    *total += frames;
+    if since.elapsed().as_secs() < 30 {
+        return;
+    }
+    let f = total.max(1.0);
+    let [calls, made, kept, other_list] =
+        VRS_CACHE_STATS.each_ref().map(|v| v.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / f);
+    tracing::info!(
+        "LARP_VRS_CACHE per frame over the last 30 s: rate image binds {calls:.1}, downsampled {made:.1}, kept from the same list {kept:.1}, made again on another list {other_list:.1}"
+    );
+    *span = None;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct VrsCacheTag {
+    list_id: u64,
+    frame: u64,
+    epoch: u64,
+    scale: u32,
+    additional_rates: bool,
+}
+
+impl VrsCacheTag {
+    #[inline]
+    fn same_list_hit(&self, list_id: u64, epoch: u64, scale: u32, additional_rates: bool) -> bool {
+        self.list_id != 0
+            && self.list_id == list_id
+            && self.epoch == epoch
+            && self.scale == scale
+            && self.additional_rates == additional_rates
+    }
+}
+
 struct DownsampleTarget {
     /// The source image's host texture, by address: each source has its own
     /// target, so one source's downsample never overwrites what another
@@ -522,6 +582,8 @@ struct DownsampleTarget {
     width: u32,
     height: u32,
     texture: ID3D12Resource,
+    /// Loom C57: tag of the last recorded downsample into `texture`.
+    cache: VrsCacheTag,
 }
 
 // SAFETY: D3D12 objects are free-threaded; mutable `targets` is guarded by a `Mutex`.
@@ -672,13 +734,29 @@ fn target_texture(
     source: usize,
     width: u32,
     height: u32,
-) -> Option<ID3D12Resource> {
+    tag: VrsCacheTag,
+) -> Option<(bool, ID3D12Resource)> {
+    let VrsCacheTag { list_id, frame, epoch, scale, additional_rates } = tag;
     let mut targets = pass.targets.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(found) = targets
-        .iter()
+        .iter_mut()
         .find(|t| t.source == source && t.width == width && t.height == height)
     {
-        return Some(found.texture.clone());
+        if cache_on()
+            && found.cache.same_list_hit(list_id, epoch, scale, additional_rates)
+        {
+            VRS_CACHE_STATS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Some((true, found.texture.clone()));
+        }
+        if found.cache.frame != 0
+            && found.cache.frame == frame
+            && found.cache.epoch == epoch
+            && found.cache.list_id != list_id
+        {
+            VRS_CACHE_STATS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        found.cache = tag;
+        return Some((false, found.texture.clone()));
     }
     let device10 = host.device10()?;
     let desc = D3D12_RESOURCE_DESC1 {
@@ -725,8 +803,9 @@ fn target_texture(
         width,
         height,
         texture: texture.clone(),
+        cache: tag,
     });
-    Some(texture)
+    Some((false, texture))
 }
 
 /// Builds the batched before/after `D3D12_TEXTURE_BARRIER` arrays for a VRS
@@ -824,11 +903,34 @@ fn downsample_rate_image(
     src_h: u32,
     scale: u32,
     additional_rates: bool,
-) -> Option<ID3D12Resource> {
+) -> Option<(bool, ID3D12Resource)> {
+    VRS_CACHE_STATS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let pass = downsample_pass(host)?;
     let dst_w = src_w.div_ceil(scale);
     let dst_h = src_h.div_ceil(scale);
-    let dst = target_texture(host, pass, Arc::as_ptr(src) as usize, dst_w, dst_h)?;
+    let (cached, dst) = target_texture(
+        host,
+        pass,
+        Arc::as_ptr(src) as usize,
+        dst_w,
+        dst_h,
+        VrsCacheTag {
+            list_id: list.id(),
+            frame: crate::frame::current(),
+            epoch: src.write_epoch(),
+            scale,
+            additional_rates,
+        },
+    )?;
+    if cached {
+        // SAFETY: `dst` was already downsampled earlier in this exact command list
+        // with the same `write_epoch`, so it rests in `SHADING_RATE_SOURCE` with
+        // up-to-date contents. No barriers, no `SetDescriptorHeaps`, no Dispatch!
+        unsafe { list5.RSSetShadingRateImage(Some(&dst)) };
+        list.keep(&dst);
+        return Some((false, dst));
+    }
+    VRS_CACHE_STATS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     let pair = pass.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % DOWNSAMPLE_SLOTS;
     let base_idx = pair * 2;
@@ -922,7 +1024,7 @@ fn downsample_rate_image(
     crate::capture::op(std::ptr::from_ref(list) as usize, || {
         format!("VRS IMAGE {src_w}x{src_h} -> {dst_w}x{dst_h} (conservative {scale}x downsample)")
     });
-    Some(dst)
+    Some((true, dst))
 }
 
 #[cfg(test)]
@@ -1182,5 +1284,21 @@ mod tests {
         assert_eq!(before2.len(), 1);
         assert_eq!(after2.len(), 1);
         assert_eq!(before2[0].SyncBefore, D3D12_BARRIER_SYNC_PIXEL_SHADING);
+    }
+
+    #[test]
+    fn c57_vrs_cache_tag_invalidation() {
+        let empty = VrsCacheTag::default();
+        assert!(!empty.same_list_hit(1, 0, 2, true));
+
+        let tag = VrsCacheTag { list_id: 42, frame: 100, epoch: 7, scale: 2, additional_rates: true };
+        assert!(tag.same_list_hit(42, 7, 2, true));
+        // Bumped write_epoch invalidates immediately.
+        assert!(!tag.same_list_hit(42, 8, 2, true));
+        // Different command list never reuses across parallel recording threads.
+        assert!(!tag.same_list_hit(43, 7, 2, true));
+        // Different scale or additional_rates invalidates.
+        assert!(!tag.same_list_hit(42, 7, 4, true));
+        assert!(!tag.same_list_hit(42, 7, 2, false));
     }
 }

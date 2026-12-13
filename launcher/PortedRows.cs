@@ -34,12 +34,13 @@ namespace Larp
                 new string[] { "Shown", "Hidden" },
                 "The \"Compiling pipelines\" or \"Loading cached pipelines\" panel across the top of the picture while the game's pipelines are made at its menu and in play. Hidden leaves the panel out; the pipelines are made and the menu waits for them all the same.")
                 { Env = "LARP_HIDE_PIPELINE_BANNER", Sets = new string[] { null, "1" } });
-            // Off by default (1.4; Nipeno's launcher 1.3.4 PR asked at every start): no network without a button press
-            // (AGENTS.md). Check for updates on Game & Folders still asks when pressed.
-            list.Add(new Opt(Group.Game, "update_check", "Check for updates at start", "off",
-                new string[] { "off", "on" },
-                new string[] { "Off", "On" },
-                "Off (the default): the launcher asks for a newer release only when you press Check for updates. On: once at every start it asks GitHub's API for the public repository's latest release (anonymous: nothing about this PC is sent); a newer one shows Update to X.Y above Play. Nothing is installed without your click."));
+            // Asked once at the first start (owner 12-12; Updates.Unanswered): Off until the player says Yes. This is network
+            // access: one anonymous request to GitHub's API a start. Off here, or LARP_LAUNCHER_NO_UPDATE_CHECK=1, asks
+            // only when Check for updates (Play, under the banner's place) is pressed.
+            list.Add(new Opt(Group.Game, Updates.CheckKey, "Check for updates at start", "off",
+                new string[] { "on", "off" },
+                new string[] { "On", "Off" },
+                "Asked once, at the launcher's first start. On: once at every start the launcher asks GitHub's API for the public repository's latest release (one anonymous request: nothing about this PC is sent); a newer one shows a banner at the top of Play with Update & Restart and Later. Off: it never goes online by itself; it asks only when you press Check for updates on the Play tab. Nothing is installed without your click."));
         }
     }
 }

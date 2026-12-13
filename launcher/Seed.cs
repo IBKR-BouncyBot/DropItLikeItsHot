@@ -1,7 +1,7 @@
-// The user folder made from the install where it lacks something (1.4, owner: "have save games on the user PC alongside
-// the cache, that way users don't need to copy everything over, and if they don't exist make them from the install").
-// %LOCALAPPDATA%\dilih-stable\data is every install's and version's; at each start and Play, what it lacks comes from the
-// install's data\ (an older version's saves, or the package's default settings.ini):
+// A data folder made from the install where it lacks something (1.4: "if they don't exist make them from the install").
+// Since the owner's 12-12 decision the data folder is the install's own data\ by default, where this does nothing; it
+// still fills a Data folder chosen elsewhere, or 1.4.0's %LOCALAPPDATA%\dilih-stable\data while that is used (Relocate),
+// from the install's data\ (an older version's saves, or the package's default settings.ini):
 // - saves: when the user folder has no save files and the install's data\ has some, its files are copied in (not its
 //   temp\ folders and logs), each checked (size and SHA-256). The install's copy is left as it is.
 // - settings.ini: a title's settings.ini the user folder lacks is copied from the install's; with none there either, the
@@ -28,6 +28,17 @@ namespace Larp
             public bool Settings, BuiltIn, OtherSaves;
             public string Error;
             public readonly List<string> Lines = new List<string>();
+        }
+
+        // Whether settings.ini `ini` holds settings from before: it is there and is not the package's default one (which
+        // every install's data\ has since the data folder is the install's again: a fresh install is still asked).
+        public static bool FromBefore(string ini)
+        {
+            if (!File.Exists(ini)) return false;
+            string builtIn = BuiltInIni();
+            if (builtIn == null) return true;
+            try { return File.ReadAllText(ini).Replace("\r\n", "\n").Trim() != builtIn.Replace("\r\n", "\n").Trim(); }
+            catch (IOException) { return true; }
         }
 
         // The user folder `to` made from the install's data folder `from` (null or missing: none) where it lacks something;

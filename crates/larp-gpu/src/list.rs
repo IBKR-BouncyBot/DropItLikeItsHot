@@ -284,8 +284,9 @@ pub(crate) fn with_recording<R>(
     // SAFETY: one of our lists, by its table.
     let list = unsafe { &*this.cast::<List>() };
     let host = list.host.as_ref()?;
-    // (the layer's work in the middle of the list: Loom's buffer first, its chain ends)
-    crate::barriers::loom_work(host);
+    // (the layer's work in the middle of the list: Loom's buffer first, its chain ends; a
+    // barrier held after ray-tracing builds stays held for the next build call)
+    crate::barriers::loom_layer(host);
     let mut state = list.state.lock().unwrap_or_else(|e| e.into_inner());
     Some(f(host, &mut state))
 }
@@ -1220,6 +1221,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             list.noted_barrier();
             #[cfg(feature = "diagnostics")]
             crate::barriers::other_barrier(list);
+            crate::drains::hooks::legacy_barrier(list);
             use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
             const _: () = assert!(size_of::<Barrier>() == size_of::<D3D12_RESOURCE_BARRIER>());
             // SAFETY: the same layout; borrowed resource pointers, never
@@ -1374,6 +1376,10 @@ extern "system" fn copy_buffer_region(
     if let Some(list) = host_list(this)
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
+        && {
+            crate::drains::hooks::copy_bytes(list, "op:copy_buf", to as u64, from as u64, len);
+            true
+        }
         && !crate::rt::size_copied(list, to as usize, from as usize, len)
         && !copy_owned(list, to as u64, from as u64, len)
     {
@@ -1404,6 +1410,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         return;
     };
     crate::cardzones::copies(list);
+    crate::drains::hooks::copy_resources(list, "op:copy_res", dst, src, true);
     if let (Some(to), Some(from)) = (
         crate::resource::host_resource(dst),
         crate::resource::host_resource(src),
@@ -1472,6 +1479,7 @@ extern "system" fn copy_texture_region(
         return;
     };
     crate::cardzones::copies(list);
+    crate::drains::hooks::copy_resources(list, "op:copy_tex", dst.resource, src.resource, false);
     let Some(to) = crate::resource::host_resource(dst.resource) else {
         // Texture to buffer: a read back. The list copies the texels
         // into a host buffer of ours; once it has run they go to the
@@ -1866,6 +1874,7 @@ extern "system" fn resolve(
         )
     {
         crate::cardzones::copies(list);
+        crate::drains::hooks::textures(list, "op:resolve", &[dst as usize], &[src as usize]);
         use windows::Win32::Foundation::RECT;
         use windows::Win32::Graphics::Direct3D12::D3D12_RESOLVE_MODE_AVERAGE;
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
@@ -1934,6 +1943,7 @@ extern "system" fn clear_rtv(
         return;
     };
     crate::cardzones::copies(list);
+    crate::drains::hooks::textures(list, "op:clear_rtv", &[record.resource as usize], &[]);
     let (Some(texture), Some(host)) = (
         crate::resource::host_resource(record.resource),
         crate::host::host(),
@@ -1988,6 +1998,7 @@ extern "system" fn clear_dsv(
         return;
     };
     crate::cardzones::copies(list);
+    crate::drains::hooks::textures(list, "op:clear_dsv", &[record.resource as usize], &[]);
     let (Some(texture), Some(host)) = (
         crate::resource::host_resource(record.resource),
         crate::host::host(),
@@ -2037,6 +2048,10 @@ extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags:
     if let Some(list) = host_list(this)
         && dst != 0
         && src != 0
+        && {
+            crate::drains::hooks::copy_bytes(list, "op:copy_mem", dst, src, len);
+            true
+        }
         && !copy_owned(list, dst, src, len)
     {
         let len = len as usize;
@@ -2780,6 +2795,9 @@ impl ValueWait {
 fn wait_for(this: This, address: u64, comparison: u32, reference: u64, mask: Option<u32>) {
     loom_work(this);
     let _zone = larp_tracy::zone_fine!("list: wait for a memory value");
+    if let Some(list) = host_list(this) {
+        crate::drains::hooks::value_wait(list, address, reference);
+    }
     let wait = ValueWait {
         address,
         comparison,
@@ -2868,6 +2886,9 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
 extern "system" fn write32(this: This, address: u64, value: u32, _flush: u32, _flags: u32) {
     loom_work(this);
     crate::queues::write(crate::queues::WRITE_VALUE32);
+    if let Some(list) = host_list(this) {
+        crate::drains::hooks::value_write(list, address, u64::from(value));
+    }
     value_written(this, address, u64::from(value));
     write_value(this, address, Written::Value(u64::from(value)), 4);
 }
@@ -2886,6 +2907,9 @@ extern "system" fn write64(this: This, address: u64, value: u64, _flush: u32, fl
         _ => crate::queues::WRITE_VALUE64,
     });
     if let Written::Value(value) = what {
+        if let Some(list) = host_list(this) {
+            crate::drains::hooks::value_write(list, address, value);
+        }
         value_written(this, address, value);
         write_value(this, address, what, 8);
     } else {

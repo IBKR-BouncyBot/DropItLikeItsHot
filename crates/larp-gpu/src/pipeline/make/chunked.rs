@@ -71,6 +71,9 @@ pub(super) struct Use {
     /// Released under memory pressure (`chunks::pressure`): its next ask
     /// waits for it to be made again from its blob instead of skipping the draw.
     pressed: AtomicBool,
+    /// Released out of range with `LARP_PIPELINES_REASK` on
+    /// (`chunks::reask`): waited for at its next ask as [`Use::pressed`].
+    reask: AtomicBool,
     name: OnceLock<String>,
 }
 
@@ -111,24 +114,54 @@ pub(super) fn used(p: &Pending, frame: u64) {
                 u.pressed.store(false, Ordering::Relaxed);
             }
         }
-        chunks::note_back(&p.key, made, pressed);
+        let reasked = u.reask.load(Ordering::Relaxed);
+        if reasked && made {
+            u.reask.store(false, Ordering::Relaxed);
+        }
+        chunks::note_back(&p.key, made, pressed, reasked);
     }
 }
 
-/// Whether `p`, released under memory pressure and not made again yet, is
-/// to be waited for at its ask (`make::ready`) rather than its draw skipped.
+/// Why an ask waits for a released pipeline not made again yet ([`waits_back`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Back {
+    /// Released under memory pressure (`chunks::pressure`).
+    Pressed,
+    /// Released out of range with `LARP_PIPELINES_REASK` on (`chunks::reask`).
+    Reask,
+}
+
+/// Whether `p`, released under memory pressure (or out of range with
+/// `LARP_PIPELINES_REASK` on) and not made again yet, is to be waited for at
+/// its ask (`make::ready`) rather than its draw skipped.
 #[inline]
-pub(super) fn waits_back(p: &Pending) -> bool {
-    p.chunk.pressed.load(Ordering::Relaxed)
+pub(super) fn waits_back(p: &Pending) -> Option<Back> {
+    if p.chunk.pressed.load(Ordering::Relaxed) {
+        Some(Back::Pressed)
+    } else if p.chunk.reask.load(Ordering::Relaxed) {
+        Some(Back::Reask)
+    } else {
+        None
+    }
 }
 
-/// The ask that waited for `p` ([`waits_back`]) is through, `waited` long.
-pub(super) fn back_waited(p: &Pending, waited: std::time::Duration) {
+/// The ask that waited for `p` ([`waits_back`]: `back`) is through, `waited` long.
+pub(super) fn back_waited(p: &Pending, back: Back, waited: std::time::Duration) {
     let made = matches!(p.made.get(), Some(Some(_)));
-    if made {
-        p.chunk.pressed.store(false, Ordering::Relaxed);
+    match back {
+        Back::Pressed => {
+            if made {
+                p.chunk.pressed.store(false, Ordering::Relaxed);
+            }
+            chunks::pressure::waited(waited, made, &p.key, p.name());
+        }
+        Back::Reask => {
+            if made {
+                p.chunk.reask.store(false, Ordering::Relaxed);
+            }
+            chunks::reask::waited(waited, made);
+        }
     }
-    chunks::pressure::waited(waited, made, &p.key, p.name());
 }
 
 /// A draw or dispatch asked for `p` the first time in the run (`make::ready`).
@@ -454,10 +487,13 @@ pub(crate) fn window(prev: &mut HashMap<usize, u64>, frames: u64) -> Window {
 /// used, first frame asked): each stands as not queued again, and its next
 /// ask makes it again from its blob, as at a first use (or the chunks make
 /// it ahead when the player comes back). Never compute pipelines, nor
-/// those whose loss would last (`Pending::lasting`). Returns the keys.
+/// those whose loss would last (`Pending::lasting`). `wait`
+/// (`LARP_PIPELINES_REASK`): each is marked so that its next ask waits for
+/// it instead of skipping its draw ([`waits_back`]). Returns the keys.
 pub(crate) fn release_idle(
     keep: &mut dyn FnMut(&str, u64, u64) -> bool,
     idle_frames: u64,
+    wait: bool,
 ) -> Vec<String> {
     let frame = crate::frame::current();
     bury(frame);
@@ -478,8 +514,18 @@ pub(crate) fn release_idle(
         ) {
             continue;
         }
+        if !wait {
+            if take_back(p, frame) {
+                released.push(p.key.clone());
+            }
+            continue;
+        }
+        // Marked before it is taken (as `release_oldest`): an ask between the two finds it made or waits.
+        let was = p.chunk.reask.swap(true, Ordering::Relaxed);
         if take_back(p, frame) {
             released.push(p.key.clone());
+        } else {
+            p.chunk.reask.store(was, Ordering::Relaxed);
         }
     }
     released
@@ -565,6 +611,13 @@ pub(crate) fn release_oldest(keep: &mut dyn FnMut(&str) -> bool, cutoff: u64, ma
         }
     }
     released
+}
+
+/// Graphics pipelines a draw asked for whose host pipeline is held made now
+/// (`chunks::cap`, `LARP_PIPELINES_CAP`): what the cap bounds.
+pub(crate) fn held_for_draws() -> usize {
+    let asked: Vec<Arc<Pending>> = ASKED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    asked.iter().filter(|p| !p.computes() && matches!(p.made.get(), Some(Some(_)))).count()
 }
 
 /// Drops the released host pipelines [`GRAVE_FRAMES`] old (frame `now`).

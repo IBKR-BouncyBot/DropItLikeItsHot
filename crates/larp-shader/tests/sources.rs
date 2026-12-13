@@ -12,7 +12,11 @@ fn left_out(rel: &str) -> bool {
     rel.starts_with("emit/by_hash/")
         || matches!(
             rel,
-            "emit/sites/table.rs" | "emit/approx_survey.rs" | "emit/f16host_tests.rs" | "emit/user_zero_tests.rs"
+            "emit/sites/table.rs"
+                | "emit/approx_survey.rs"
+                | "emit/f16host_tests.rs"
+                | "emit/user_zero_tests.rs"
+                | "emit/fastfp_tests.rs"
         )
 }
 
@@ -60,6 +64,7 @@ fn files_left_out_exist() {
         "emit/approx_survey.rs",
         "emit/f16host_tests.rs",
         "emit/user_zero_tests.rs",
+        "emit/fastfp_tests.rs",
     ] {
         assert!(src.join(rel).exists(), "{rel} is left out in tests/sources.rs but no longer exists");
     }

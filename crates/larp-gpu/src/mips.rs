@@ -507,6 +507,11 @@ struct Mips {
 
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
 
+/// (C29, `LARP_BARRIER_TAGS`) The streamed texture identity (`Content`: path hash and index) of `handle`, if known.
+pub(crate) fn content_of(handle: u64) -> Option<Content> {
+    with_mips(|m| record(m, handle).ok().and_then(|r| r.range.content))
+}
+
 fn with_mips<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
     let mut g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(Mips::default))

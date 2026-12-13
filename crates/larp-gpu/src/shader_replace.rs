@@ -34,6 +34,10 @@
 //! view heap by index, which the layer shows in their slots (`crate::rt`
 //! "heap slots").
 //!
+//! Variants of a program's file, `<hash>.<stage>.<variant>.dxil`, are read in its place where
+//! their switch is on (`.atlas`, `.novig`, `.hdr`, `.lamp`, `.leaf`, `.vodka`), and with
+//! `LARP_FAST_REPLACE=1` the `.fast` twin of whichever file is chosen ([`Extras`]).
+//!
 //! A program that does not translate has no interface to take. Its
 //! replacement comes with `<hash>.<stage>.interface` ([`Interface`]): the
 //! interface is made from the console's layout and that file
@@ -408,6 +412,14 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     if !lamp && port_switch_on(lamp_switch.as_deref()) {
         tracing::info!("shader replacement: the lamp shadow fix (LARP_LAMP_SHADOW_FIX) needs the shadow atlas layout (LARP_SHADOW_ATLAS_LAYOUT=0 is set): left out");
     }
+    // `<hash>.<stage>.vodka.dxil` (`LARP_VODKA_SHADERS`, on since 1.4.1, `=0` turns it off) and
+    // the `.fast` twins (`LARP_FAST_REPLACE=1`, off by default): [`extra_choice`].
+    let extras = Extras {
+        vodka: vodka_on(std::env::var_os("LARP_VODKA_SHADERS").as_deref()),
+        fast: opt_in(std::env::var("LARP_FAST_REPLACE").ok().as_deref()),
+    };
+    let (twins, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| is_fast_twin(p));
+    let mut fast_taken = 0u64;
     for path in paths {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let hdr = name.ends_with(".hdr.dxil");
@@ -443,8 +455,17 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         if leaf_alpha && !leaf {
             continue;
         }
+        let vodka = name.ends_with(".vodka.dxil");
+        let Some(path) = extra_choice(&path, &twins, extras) else {
+            continue;
+        };
+        let fast = is_fast_twin(&path);
         match load(&path) {
             Ok((key, file)) => {
+                if vodka {
+                    tracing::info!(file = %path.display(), "shader replacement: VODKA's (LARP_VODKA_SHADERS, on by default (=0 turns it off), skuza-oss/vodka)");
+                }
+                fast_taken += u64::from(fast);
                 if hdr {
                     tracing::info!(file = %path.display(), "shader replacement: the HDR tone mapping's (crate::tonemap)");
                 }
@@ -460,7 +481,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
                 if leaf_alpha {
                     tracing::info!(file = %path.display(), "shader replacement: the sun shadows' alpha test's (LARP_SUN_LEAF_ALPHA, zeldapkmn/larp-RT)");
                 }
-                if variant || unvignetted || lamp_fix || leaf_alpha || !(atlas && files.contains_key(&key)) {
+                if takes_place(variant || unvignetted || lamp_fix || leaf_alpha || vodka, atlas, files.contains_key(&key)) {
                     files.insert(key, file);
                 }
             }
@@ -469,6 +490,13 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
                 tracing::warn!(file = %path.display(), "shader replacement refused: {why}; the translation is used");
             }
         }
+    }
+    if extras.fast {
+        tracing::info!(
+            taken = fast_taken,
+            "shader replacements: the `.fast` twins (LARP_FAST_REPLACE=1: compiled without `precise`) taken in place \
+             of their programs' files"
+        );
     }
     for path in declarations {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -733,6 +761,68 @@ fn no_vignette_variant(value: Option<&str>, tonemap: bool) -> bool {
     !tonemap && value.is_some_and(|v| v.trim() == "1")
 }
 
+/// `LARP_VODKA_SHADERS`' value (on since 1.4.1; `0` or `off` turns it off).
+fn vodka_on(value: Option<&std::ffi::OsStr>) -> bool {
+    larp_core::switch::value_on_by_default("LARP_VODKA_SHADERS", value)
+}
+
+/// A switch that is off unless `1`.
+fn opt_in(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+/// The two sets of extra files [`read`] takes with their switches:
+/// - `vodka`, `LARP_VODKA_SHADERS` (on since 1.4.1; `=0` or `=off` turns it off, [`vodka_on`]):
+///   `<hash>.<stage>.vodka.dxil`, VODKA's own replacements
+///   (skuza-oss/vodka; the local shaders' `replace-vodka`). Mostly for programs with no
+///   replacement of ours: such a file is the program's replacement alone. Sorted after the plain
+///   file and the `.lamp`/`.leaf` ones, it would take their place where there is one. Off, the
+///   files are not read at all, and the replacements read are 1.4's.
+/// - `fast`, `LARP_FAST_REPLACE=1` (off by default): the `.fast` twin of a file (`<name>.fast.dxil` beside
+///   `<name>.dxil`: the same source without `precise`, the local shaders' `replace-fast`) is
+///   read in that file's place. It goes with whichever file the other switches choose: a
+///   `.lamp`, `.leaf` or `.atlas` file has its own twin (`<hash>.compute.lamp.fast.dxil`), and a
+///   file without a twin is read as it is. Off, the twins are not read at all.
+#[derive(Debug, Clone, Copy, Default)]
+struct Extras {
+    vodka: bool,
+    fast: bool,
+}
+
+/// Whether `path` names a `.fast` twin ([`Extras`]).
+fn is_fast_twin(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".fast.dxil"))
+}
+
+/// The file [`read`] loads for the folder's file `path` (not itself a twin), after the other
+/// switches took it: `None` for a `.vodka` file with `LARP_VODKA_SHADERS` off; its `.fast` twin
+/// where `LARP_FAST_REPLACE` is on and the folder has one (`twins`); else `path` ([`Extras`]).
+fn extra_choice(path: &Path, twins: &[PathBuf], extras: Extras) -> Option<PathBuf> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if name.ends_with(".vodka.dxil") && !extras.vodka {
+        return None;
+    }
+    let twin = name.strip_suffix(".dxil").map(|stem| path.with_file_name(format!("{stem}.fast.dxil")));
+    Some(twin.filter(|t| extras.fast && twins.contains(t)).unwrap_or_else(|| path.to_owned()))
+}
+
+/// Whether a file read for program `key` takes the place of the one read before it: a variant
+/// always (it is read after the file it replaces, or there is none: a `.vodka` file for a
+/// program without a replacement of ours), a plain file unless the `.atlas` variant was read
+/// first with the layout on.
+fn takes_place(variant: bool, atlas: bool, read_before: bool) -> bool {
+    variant || !(atlas && read_before)
+}
+
+/// The (hash, stage name, stage) of a replacement file `<hash>.<stage>[.<variant>][.fast].dxil`.
+fn file_key(name: &str) -> Option<(String, &'static str, ShaderKind)> {
+    let plain = name.strip_suffix(".fast.dxil").map(|stem| format!("{stem}.dxil"));
+    let name = plain.as_deref().unwrap_or(name);
+    [".hdr.dxil", ".atlas.dxil", ".novig.dxil", ".lamp.dxil", ".leaf.dxil", ".vodka.dxil", ".dxil"]
+        .iter()
+        .find_map(|v| key(name, v))
+}
+
 /// The game's PQ output (`PS_BlitHDRACES`, the HDR10 encode with the game's own highlight shoulder)
 /// under the hashes of a rebuild of the program hdr-larp's replacement was written for
 /// (`6c948c6e56430fb7.pixel.hdr.hlsl`, the local shaders' `replace-hdr`). larp-frontier's 2026.12.09
@@ -756,9 +846,7 @@ fn rebuilt_pq_taken(name: &str, switch: bool) -> bool {
 /// refused.
 fn load(path: &Path) -> Result<((String, &'static str), File), String> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let Some((hash, stage, kind)) =
-        [".hdr.dxil", ".atlas.dxil", ".novig.dxil", ".lamp.dxil", ".leaf.dxil", ".dxil"].iter().find_map(|v| key(name, v))
-    else {
+    let Some((hash, stage, kind)) = file_key(name) else {
         return Err(
             "not named <16 lower-case hex digits>.<vertex|pixel|compute|mesh>.dxil (or .views, a declaration)".to_owned()
         );
@@ -1370,5 +1458,81 @@ mod tests {
         assert_eq!(port_variants(Some(" 0 "), Some("0"), true), (false, false));
         assert_eq!(port_variants(Some("1"), Some("0"), false), (false, false));
         assert_eq!(port_variants(Some("0"), Some("1"), false), (false, true));
+    }
+
+    #[test]
+    fn vodka_and_fast_files_name_their_program() {
+        let named = |n: &str| file_key(n).map(|(h, s, _)| (h, s));
+        let program = |h: &str| Some((h.to_owned(), "compute"));
+        assert_eq!(named("2dc364df5d3278b8.compute.vodka.dxil"), program("2dc364df5d3278b8"));
+        assert_eq!(named("43ce3255529b200a.compute.fast.dxil"), program("43ce3255529b200a"));
+        assert_eq!(named("43ce3255529b200a.compute.leaf.fast.dxil"), program("43ce3255529b200a"));
+        assert_eq!(named("07c93bfb77fecebb.compute.lamp.fast.dxil"), program("07c93bfb77fecebb"));
+        assert_eq!(named("07c93bfb77fecebb.compute.atlas.fast.dxil"), program("07c93bfb77fecebb"));
+        // The names the folder had before are named as before.
+        assert_eq!(named("43ce3255529b200a.compute.dxil"), program("43ce3255529b200a"));
+        assert_eq!(named("7c649c422f6208e4.pixel.hdr.dxil"), Some(("7c649c422f6208e4".to_owned(), "pixel")));
+        assert_eq!(named("43ce3255529b200a.compute.other.dxil"), None);
+        assert_eq!(named("43ce3255529b200a.compute.fast.fast.dxil"), None);
+    }
+
+    #[test]
+    fn a_vodka_file_is_read_only_with_its_switch_and_needs_no_plain_file() {
+        let path = PathBuf::from("2dc364df5d3278b8.compute.vodka.dxil");
+        let off = Extras { vodka: false, fast: false };
+        let on = Extras { vodka: true, fast: false };
+        assert_eq!(extra_choice(&path, &[], off), None);
+        assert_eq!(extra_choice(&path, &[], on), Some(path.clone()));
+        // Read for a program with no file before it, it is the program's replacement; where a file
+        // was read before it (a plain one, or the `.atlas` one with the layout on) it takes its place.
+        assert!(takes_place(true, true, false));
+        assert!(takes_place(true, false, false));
+        assert!(takes_place(true, true, true));
+        // Sorted after the plain, `.lamp` and `.leaf` files of its program.
+        let mut names = [
+            PathBuf::from("2dc364df5d3278b8.compute.vodka.dxil"),
+            PathBuf::from("2dc364df5d3278b8.compute.leaf.dxil"),
+            PathBuf::from("2dc364df5d3278b8.compute.dxil"),
+            PathBuf::from("2dc364df5d3278b8.compute.lamp.dxil"),
+        ];
+        names.sort();
+        assert_eq!(names[3], path);
+        // The plain files' rule is unchanged: one read after its `.atlas` variant leaves it in place.
+        assert!(!takes_place(false, true, true));
+        assert!(takes_place(false, false, true));
+        assert!(takes_place(false, true, false));
+        // `LARP_VODKA_SHADERS` (`vodka_on`): on unset and with `1` or `on`, off with `0` or `off`.
+        let vodka = |v: Option<&str>| vodka_on(v.map(std::ffi::OsStr::new));
+        assert!(vodka(None) && vodka(Some("1")) && vodka(Some(" 1 ")) && vodka(Some("on")));
+        assert!(!vodka(Some("0")) && !vodka(Some(" 0 ")) && !vodka(Some("off")));
+        // `LARP_FAST_REPLACE` (`opt_in`) stays on only with `1`.
+        assert!(opt_in(Some("1")) && opt_in(Some(" 1 ")));
+        assert!(!opt_in(None) && !opt_in(Some("0")) && !opt_in(Some("on")));
+    }
+
+    #[test]
+    fn a_fast_twin_takes_the_place_of_the_file_the_other_switches_chose() {
+        let dir = Path::new(r"C:\larp\target\shader-replace");
+        let at = |n: &str| dir.join(n);
+        let twins = [
+            at("43ce3255529b200a.compute.fast.dxil"),
+            at("43ce3255529b200a.compute.leaf.fast.dxil"),
+            at("07c93bfb77fecebb.compute.lamp.fast.dxil"),
+        ];
+        assert!(twins.iter().all(|t| is_fast_twin(t)));
+        assert!(!is_fast_twin(&at("43ce3255529b200a.compute.leaf.dxil")));
+        let fast = Extras { vodka: false, fast: true };
+        let choice = |n: &str, e: Extras| extra_choice(&at(n), &twins, e);
+        // Each chosen file has its own twin: the plain one's, the `.leaf` one's, the `.lamp` one's.
+        assert_eq!(choice("43ce3255529b200a.compute.dxil", fast), Some(twins[0].clone()));
+        assert_eq!(choice("43ce3255529b200a.compute.leaf.dxil", fast), Some(twins[1].clone()));
+        assert_eq!(choice("07c93bfb77fecebb.compute.lamp.dxil", fast), Some(twins[2].clone()));
+        // A file without a twin is read as it is (the `.atlas` one here, and programs kept `precise`).
+        assert_eq!(choice("07c93bfb77fecebb.compute.atlas.dxil", fast), Some(at("07c93bfb77fecebb.compute.atlas.dxil")));
+        assert_eq!(choice("2561af9577c47289.compute.dxil", fast), Some(at("2561af9577c47289.compute.dxil")));
+        // Off (the default), no twin is read.
+        for n in ["43ce3255529b200a.compute.dxil", "43ce3255529b200a.compute.leaf.dxil", "07c93bfb77fecebb.compute.lamp.dxil"] {
+            assert_eq!(choice(n, Extras::default()), Some(at(n)));
+        }
     }
 }

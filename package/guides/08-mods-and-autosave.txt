@@ -1,26 +1,28 @@
 dilih-stable 1.4 - mods and autosave
 ====================================
 
-dilih-stable comes with VISE, a script extender and mod loader by letilav0 (github.com/letilav0/VISE, MIT
-licence; not part of larp). It is in bin\vise\ and on by default, so the autosave script works out of the
-box.
+VISE is a script extender and mod loader by letilav0 (github.com/letilav0/VISE, MIT licence; not part of
+larp, and not in the package). On the launcher's Add-ons tab, VISE > Install downloads the newest VISE
+(checked against its release's checksums) into bin\vise\ and turns it on; Load with the game: Off turns
+it off again. Nothing is downloaded until you press Install.
 
 
 Autosave
 --------
-bin\vise\scripts\autosave.luau saves the game by itself:
+The autosave script saves the game by itself. It is not installed by default: install VISE, open
+Add-ons > VISE > Manage VISE, turn on its plugin vise-luau.asi (it runs scripts), then press "Install
+autosave". That copies it from bin\vise-scripts\ into bin\vise\scripts\, where VISE runs it. What it does:
 - the first save 2 minutes after the game has loaded, then one every 5 minutes;
 - real time: it keeps counting while the game is paused;
 - if the game refuses (a menu, a mission moment) or a save is already running, it tries again 20 seconds
   later.
-It uses the game's own save, so the saves land in your normal save slots, in your user folder
-(%LOCALAPPDATA%\dilih-stable\data). VISE's log (bin\vise\vise.log) has a line for each save.
+It uses the game's own save, so the saves land in your normal save slots, in the install's
+data\ folder. VISE's log (bin\vise\vise.log) has a line for each save.
 
 To turn autosave off, any one of these:
-- the launcher's Add-ons tab > VISE > Load with the game: Off (VISE does not start at all);
-- rename bin\vise\scripts\autosave.luau to autosave.luau.off (VISE only runs files ending in .luau);
-- delete bin\vise\scripts\autosave.luau.
-"Update to X.Y" keeps your scripts folder as it is, so a removed or renamed autosave stays off.
+- the VISE page (Add-ons > VISE > Manage VISE) > autosave.luau: Off (moved into scripts\.disabled\, not deleted);
+- Add-ons tab > VISE > Load with the game: Off (VISE does not start at all).
+Nothing installs it by itself: not "Update & Restart", not VISE's Update or Verify.
 
 To change the timing, open autosave.luau in a text editor and change interval_s (seconds between saves)
 or first_delay_s near the top. Save the file; VISE picks up the change while the game runs.
@@ -28,14 +30,20 @@ or first_delay_s near the top. Save the file; VISE picks up the change while the
 
 VISE
 ----
-- F4 or Insert opens VISE's menu in the game.
-- Your own scripts go in bin\vise\scripts\ (only the .luau files there run; the examples\ and lib\
-  folders hold VISE's examples and libraries and do nothing by themselves).
-- C++ plugins go in bin\vise\plugins\, file replacements in bin\vise\mods\.
-- VISE's own keyboard-and-mouse plugin is in plugins\disabled\: larp's keyboard and mouse stay in charge.
+- Manage VISE (on the Add-ons tab's VISE card) opens the VISE page: its parts, each with On / Off:
+  - plugins: vise-menu.asi (the in-game menu, F4 or Insert), vise-luau.asi (runs scripts),
+    vise-vfs.asi (file mods from mods\), vise-mnk.asi (VISE's own keyboard and mouse: it fights larp's,
+    leave it off unless you turn larp's off), and plugins of your own;
+  - scripts: the autosave and scripts of your own. VISE runs at most 8 scripts (max_scripts in vise.ini).
+  Its plugins start off: turn on the ones you want.
+  Off means moved into a .disabled\ folder beside it (VISE's own way); nothing is deleted.
+- Example scripts (bin\vise\scripts\examples\) do nothing by themselves: VISE's menu in game (F4 or
+  Insert) > Luau Scripts installs them.
+- Your own scripts go in bin\vise\scripts\ (only the .luau files directly there run), C++ plugins in
+  bin\vise\plugins\, file replacements in bin\vise\mods\. "Open folder" on the VISE page opens bin\vise\.
 - Settings: bin\vise\vise.ini. Log: bin\vise\vise.log.
 
-The launcher's Add-ons tab shows the VISE version included. Update gets a newer VISE when there is one
+The launcher's Add-ons tab shows the VISE version installed. Update gets a newer VISE when there is one
 (checked against its release's checksums); Verify checks VISE's files; Remove deletes them. Your
 vise.ini, scripts and mods are always kept.
 

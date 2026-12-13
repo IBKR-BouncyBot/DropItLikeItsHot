@@ -905,6 +905,9 @@ mod tests {
         state_of(wanted, super::super::unlocked)
     }
 
+    /// The number of the next [`state_of`]'s file.
+    static NEXT_FILE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
     /// [`state_with`] over the table's options as `of` makes them.
     fn state_of(wanted: &[(&str, &str)], of: impl Fn(&'static larp_game::settings::Setting) -> &'static larp_game::settings::Setting) -> State {
         let opts = larp_game::settings::SETTINGS
@@ -916,7 +919,13 @@ mod tests {
             })
             .collect();
         State {
-            path: std::env::temp_dir().join("larp-f10-rows-test-never-written.ini"),
+            // One file a state, this process's own: the reset tests write theirs, and a file left by an
+            // earlier run (or another test) made "the file was not written" fail.
+            path: std::env::temp_dir().join(format!(
+                "larp-f10-rows-test-never-written-{}-{}.ini",
+                std::process::id(),
+                NEXT_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            )),
             file: file::File::parse(""),
             opts,
             menu: Menu::default(),
@@ -974,11 +983,13 @@ mod tests {
         assert_eq!(row("hdr_vignette"), Some("needs a tone mapper"));
         assert_eq!(row("weather_hold"), Some("needs a weather"));
         assert_eq!(row("upscaler"), None);
-        // The frame-rate cap: only with frame_pacing = cap (smooth, the default, has none).
+        // The frame-rate cap: only with frame_pacing = cap (off, the default, and smooth have none).
         assert_eq!(row("frame_rate"), Some("only with pacing = cap"));
         let s = state_with(&[("frame_pacing", "cap"), ("frame_rate", "30")]);
         assert_eq!(row_idle(&s, "frame_rate"), None);
         let s = state_with(&[("frame_pacing", "smooth"), ("frame_rate", "30")]);
+        assert_eq!(row_idle(&s, "frame_rate"), Some("only with pacing = cap"));
+        let s = state_with(&[("frame_pacing", "off"), ("frame_rate", "30")]);
         assert_eq!(row_idle(&s, "frame_rate"), Some("only with pacing = cap"));
     }
 
@@ -1079,7 +1090,7 @@ mod tests {
     #[test]
     fn f10_offers_every_value_with_the_non_console_ones_marked() {
         for dev in [false, true] {
-            assert_eq!(steps(dev, "shadow_soft_shadows", "high"), ["ultra (known issue)", "title", "low", "medium (known issue)", "high"]);
+            assert_eq!(steps(dev, "shadow_soft_shadows", "high"), ["ultra (non-console)", "title", "low", "medium (non-console)", "high"]);
             assert_eq!(
                 steps(dev, "global_illumination_quality", "medium"),
                 ["high (non-console)", "ultra (known issue)", "title", "low (non-console)", "medium"]
@@ -1441,6 +1452,7 @@ mod tests {
         act_on(&mut s, CONFIRM);
         assert!(s.menu.note.as_ref().is_some_and(|(n, _)| n.contains("at its default already")), "{:?}", s.menu.note);
         assert!(s.menu.confirm.is_none());
+        let _ = std::fs::remove_file(&s.path);
         larp_core::sense::dev_for_this_thread(None);
     }
 
@@ -1461,6 +1473,7 @@ mod tests {
         // In time: reset.
         reset(&mut s, Item::ResetPage, page, Some((Item::ResetPage, t)), t + CONFIRM_WITHIN);
         assert_eq!(wanted(&s, "taa"), None);
+        let _ = std::fs::remove_file(&s.path);
         larp_core::sense::dev_for_this_thread(None);
     }
 

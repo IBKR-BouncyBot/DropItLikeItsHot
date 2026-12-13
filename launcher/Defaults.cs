@@ -25,7 +25,7 @@ namespace Larp
     // are: the first start's question and Settings > Graphics > Console defaults... both offer every entry, the one
     // that matches the card picked first (Series S on a laptop GPU or a card under 9.5 GB, else Series X). Each sets
     // the Console, Texture detail and Ray tracing rows and the picture keys without a row (global illumination, soft
-    // shadows), so picking one after another leaves nothing of the first. Nothing here is a value of a known issue
+    // shadows; dilih also the structures and Reflex), so picking one after another leaves nothing of the first. Nothing here is a value of a known issue
     // (RenderMarks.Known), nor one a player's run holds back (sun and lamp shadows stay Low); the launcher tests check
     // every value against larp-game's settings.rs.
     static class ConsolePresets
@@ -45,27 +45,31 @@ namespace Larp
 
         public static readonly ConsolePreset[] All = {
             new ConsolePreset { Id = "series-s", Label = "Series S",
-                Help = "The game's own settings for the Series S: its lighter settings and smaller texture budget, Low ray-tracing structures, textures a level down (two on a card under 7 GB). For laptops and cards under 9.5 GB.",
-                Rows = new string[][] { P("console", "series-s"), P("textures", "1 level down"), P("raytracing", "auto") },
+                Help = "The game's own settings for the Series S: its lighter settings and smaller texture budget, Low ray-tracing structures. For laptops and cards under 9.5 GB; the System tab says whether a lower Texture detail helps this card.",
+                Rows = new string[][] { P("console", "series-s"), P("textures", "full"), P("raytracing", "auto") },
                 Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "default") } },
             new ConsolePreset { Id = "series-x", Label = "Series X",
                 Help = "The game's own settings for the Series X: High ray-tracing structures, Medium global illumination, full textures.",
                 Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto") },
                 Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "default") } },
-            // dilih-stable's own: the settings the releases are tested and tuned with (the Series X's settings with
-            // larp's Low soft shadows and the ray-tracing structures at Low, as the benches run; crisp RT denoisers,
-            // smooth pacing, the upscaler's own quality, no frame generation). The tests check each against its row's default.
+            // dilih-stable's own: the settings the benches run (owner 12-13: "match the vodka bench"): the Series X's
+            // settings with larp's Low soft shadows and the ray-tracing structures at Low, the game's own RT denoisers,
+            // DLSS at Quality without sharpening or Ray Reconstruction, no frame generation. Pacing stays Off (the
+            // player's default since 1.4.1; the benches' Cap is the harness's). Reflex is left at its default, which is off without
+            // frame generation, as the benches run it, and on with it (DLSS frame generation goes through Reflex).
+            // The tests check each row against its default, but Upscaler quality.
             new ConsolePreset { Id = "dilih", Label = "dilih",
-                Help = "dilih: the settings dilih-stable is tested and tuned with on our PCs (Low ray-tracing structures).",
-                Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto"), P("rt_clarity", "crisp"),
-                    P("pacing", "smooth"), P("upscaler_mode", "performance"), P("framegen", "off") },
-                Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "default"), P("bvh_quality", "low") } },
+                Help = "dilih: the settings dilih-stable is tested and tuned with on our PCs (Quality upscaling, Low soft shadows and ray-tracing structures).",
+                Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto"), P("rt_clarity", "off"),
+                    P("pacing", "off"), P("upscaler_mode", "quality"), P("sharpening", "off"), P("rr", "off"), P("framegen", "off") },
+                Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "low"), P("bvh_quality", "low"),
+                    P("reflex", "default") } },
             new ConsolePreset { Id = "ps5", Label = "PlayStation 5", Help = PlayStationHelp,
                 Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto") },
                 Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "default") } },
             // Series X plus global illumination High, the structures Ultra and distant-light shadows on (the Ray tracing
             // row's Ultra: sun and lamp shadows Low, moving shadows on). Not raised: the sun's and lamps' (held at Low;
-            // known issues above), soft shadows (larp's Low, #180), textures (full is the top).
+            // known issues above), soft shadows (larp's Low), textures (full is the top).
             new ConsolePreset { Id = "ps5pro", Label = "PS5 Pro", Help = PlayStationHelp,
                 Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "ultra") },
                 Ini = new string[][] { P("global_illumination_quality", "high"), P("shadow_soft_shadows", "default") } },
@@ -82,12 +86,13 @@ namespace Larp
             return card != null && (Laptop(card) || vram > 0 && vram < 9.5) ? "series-s" : "series-x";
         }
 
-        // Preset `p`'s row values for this card: Series S's textures two levels down on a card under 7 GB.
+        // Preset `p`'s row values. Every preset is the console's exactly, whatever the card (`vram` is not used since 1.4,
+        // owner 12-12: Series S's textures are no longer put down a level or two for the card; the System tab's Texture
+        // detail check recommends that instead, SystemChecks.TextureAdvice).
         public static List<KeyValuePair<string, string>> Rows(ConsolePreset p, double vram)
         {
             List<KeyValuePair<string, string>> l = new List<KeyValuePair<string, string>>();
-            foreach (string[] r in p.Rows)
-                l.Add(new KeyValuePair<string, string>(r[0], p.Id == "series-s" && r[0] == "textures" && vram > 0 && vram < 7 ? "2 levels down" : r[1]));
+            foreach (string[] r in p.Rows) l.Add(new KeyValuePair<string, string>(r[0], r[1]));
             return l;
         }
 

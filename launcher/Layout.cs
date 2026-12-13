@@ -227,6 +227,7 @@ namespace Larp
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             Text = text; Font = Theme.Body; TabStop = true; Cursor = Cursors.Hand;
+            AccessibleName = text; AccessibleRole = AccessibleRole.PushButton;
             Size = new Size(TextRenderer.MeasureText(text, Font).Width + Theme.S(28), Flows.ButtonH);
         }
 
@@ -246,7 +247,7 @@ namespace Larp
             g.Clear(behind);
             Rectangle box = new Rectangle(0, 0, Width - 1, Height - 1);
             if (current) Theme.FillPicked(g, box, Theme.S(8));
-            else Theme.FillRound(g, box, Theme.S(8), hover ? Theme.Raised : behind, Theme.Border);
+            else Theme.FillRound(g, box, Theme.S(8), hover ? Theme.Raised : behind, Theme.Edge);
             if (current && Theme.HighContrast) Theme.FillRound(g, box, Theme.S(8), Color.Empty, Theme.Accent);
             if (Focused && ShowFocusCues) Theme.FillRound(g, Rectangle.Inflate(box, -Theme.S(2), -Theme.S(2)), Theme.S(6), Color.Empty, Theme.Accent);
             TextRenderer.DrawText(g, Text, Font, box, current || hover ? Theme.Text : Theme.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
@@ -269,7 +270,10 @@ namespace Larp
             Cursor = Cursors.Hand;
         }
 
-        public string Current { get { return names[current]; } set { int at = names.IndexOf(value); if (at >= 0 && at != current) { current = at; Invalidate(); } } }
+        public string Current { get { return names[current]; } set { int at = names.IndexOf(value); if (at >= 0 && at != current) { current = at; Invalidate(); AccessibilityNotifyClients(AccessibleEvents.ValueChange, -1); } } }
+
+        // For screen readers: a strip of tabs (AccessibleName set where it is made) and the one shown; the arrow keys move.
+        protected override AccessibleObject CreateAccessibilityInstance() { return new Spoken(this, AccessibleRole.PageTabList, delegate { return names[current]; }); }
 
         Font Face { get { return Large ? Theme.Body : Theme.Small; } }
         int squeeze;   // the room between words taken back when the strip is wider than its place
@@ -308,6 +312,7 @@ namespace Larp
             if (at < 0 || at >= names.Count) return;
             current = at;
             Invalidate();
+            AccessibilityNotifyClients(AccessibleEvents.ValueChange, -1);
             if (Picked != null) Picked(names[at]);
         }
 
@@ -475,9 +480,12 @@ namespace Larp
 
         public string Current { get { return names[current]; } set { int at = Array.IndexOf(names, value); if (at >= 0) { current = at; Invalidate(); } } }
 
+        // For screen readers: a list (AccessibleName set where it is made) and the entry picked.
+        protected override AccessibleObject CreateAccessibilityInstance() { return new Spoken(this, AccessibleRole.List, delegate { return names[current]; }); }
+
         public int Flow(int width) { Size = new Size(width, names.Length * Step); return Height; }
 
-        void Pick(int at) { if (at < 0 || at >= names.Length) return; current = at; Invalidate(); if (Picked != null) Picked(names[at]); }
+        void Pick(int at) { if (at < 0 || at >= names.Length) return; current = at; Invalidate(); AccessibilityNotifyClients(AccessibleEvents.ValueChange, -1); if (Picked != null) Picked(names[at]); }
 
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) Pick(e.Y / Step); base.OnMouseDown(e); }
         protected override void OnMouseMove(MouseEventArgs e) { int at = e.Y / Step; if (at != hover) { hover = at; Invalidate(); } base.OnMouseMove(e); }

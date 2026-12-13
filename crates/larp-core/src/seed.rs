@@ -121,7 +121,7 @@ fn save_files(data: &Path) -> Vec<PathBuf> {
     dirs(data).iter().flat_map(|t| files(&t.join("saves"))).collect()
 }
 
-fn has_saves(data: &Path) -> bool {
+pub(crate) fn has_saves(data: &Path) -> bool {
     !save_files(data).is_empty()
 }
 

@@ -24,7 +24,7 @@ namespace Larp
             new Entry { Key = "rt_local_shadows", Label = "Ray-traced local shadows", S = 0, X = 0, Larp = -1, From = 1, Issue = "#244", What = "black 16 x 16 blocks in lamp shadows" },
             new Entry { Key = "rt_lod_light_shadows", Label = "Ray-traced distant lights", S = 0, X = 0, Larp = -1, From = -1 },
             new Entry { Key = "rt_dynamic_shadows", Label = "Ray-traced moving shadows", S = 1, X = 1, Larp = -1, From = -1 },
-            new Entry { Key = "shadow_soft_shadows", Label = "Soft shadows", S = 2, X = 2, Larp = 0, From = 1, Issue = "#180", What = "16 x 16 shadow blocks" },
+            new Entry { Key = "shadow_soft_shadows", Label = "Soft shadows", S = 2, X = 2, Larp = 0, From = -1 },
         };
 
         // A choice's text as the title's number (low 0 to ultra+ 4, off 0, on 1); -1: not one ("default").

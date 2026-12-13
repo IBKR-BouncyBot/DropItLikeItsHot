@@ -1,10 +1,10 @@
-//! `larp cpu-level`: whether this processor runs the build for x86-64-v3 (`larp-v3.exe`, built with
+//! `larp cpu-level`: whether this processor runs the build for x86-64-v3 (`larp-avx2.exe`, built with
 //! `-C target-cpu=x86-64-v3`: AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE) or only the standard one (`larp.exe`, baseline
 //! x86-64). It prints `v3` or `base` on one line and exits with 0. The launcher asks the standard `larp.exe` once a
-//! session (`launcher\CpuLevel.cs`) and starts `larp-v3.exe` for Play and Prepare shaders where it says `v3`, the
+//! session (`launcher\CpuLevel.cs`) and starts `larp-avx2.exe` for Play and Prepare shaders where it says `v3`, the
 //! file is there and `LARP_CPU_BUILD` is not `standard` (Settings > Advanced > CPU build).
 //!
-//! Ask the standard build: in `larp-v3.exe` the features it was built with are known at compile time, so
+//! Ask the standard build: in `larp-avx2.exe` the features it was built with are known at compile time, so
 //! `is_x86_feature_detected!` answers yes there without asking the processor (and that build may not get this far on
 //! a processor without them).
 
@@ -14,7 +14,7 @@ pub const SWITCH: &str = "LARP_CPU_BUILD";
 /// What a processor runs: the x86-64-v3 build or only the standard one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
-    /// x86-64-v3: `larp-v3.exe` runs here.
+    /// x86-64-v3: `larp-avx2.exe` runs here.
     V3,
     /// Anything less: `larp.exe` only.
     Base,
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn the_run_line_names_the_program_and_switch() {
-        assert_eq!(run_line("larp-v3.exe", Level::V3, None), "larp-v3.exe: the build for x86-64-v3 (AVX2)");
+        assert_eq!(run_line("larp-avx2.exe", Level::V3, None), "larp-avx2.exe: the build for x86-64-v3 (AVX2)");
         assert_eq!(
             run_line("larp.exe", Level::Base, Some("standard")),
             "larp.exe: the standard build (any x86-64 processor); LARP_CPU_BUILD=standard"

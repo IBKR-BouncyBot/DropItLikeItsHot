@@ -1,6 +1,7 @@
-﻿// The Add-ons tab (1.4): a card each for the MFG Unlocker and VISE (someone else's mods, MIT; VISE comes with the package
-// since 1.4, in bin\vise\, on by default) with the version there, Install/Update, Verify and Remove. VISE's on/off switch is on its card, not
-// under Settings. Side by side on a wide window.
+﻿// The Add-ons tab (1.4): a card each for the MFG Unlocker and VISE (someone else's mods, MIT), with the version there,
+// Install/Update, Verify and Remove. VISE is not in the package (owner 12-12): Install downloads the newest release when
+// pressed (Vise.Get). Its card is short: Install, Load with the game, Manage VISE (its own page, PageVise.cs: its
+// plugins and scripts and the opt-in autosave script). Side by side on a wide window.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -53,25 +54,28 @@ namespace Larp
                 Theme.Label("dashdogy/MFG-Unlocker (MIT): DLSS frame generation where NVIDIA does not offer it (2x on RTX 20/30, 3x and 4x on RTX 40). Installed as bin\\mfg\\winmm.dll. On or off: Settings > Upscaling & Frame generation.", Theme.Small, Theme.Dim),
                 mfgHas, mfgButtons);
 
-            // ---- VISE, with its on/off switch ----
+            // ---- VISE: install, on or off, and Manage VISE (its own page, PageVise) ----
             CardStack vise = new CardStack();
             vise.Gap = 10;
             Label viseHas = Theme.Label("", Theme.Body, Theme.Text);
             Button viseGet = null;
             viseGet = Do("Install", delegate { Vise.Get(this, viseGet, delegate(string got) { store.Set("vise", "on"); SaveStore(); Push(); Fill(); }); },
-                "VISE comes with dilih-stable. Update downloads a newer VISE (github.com/letilav0/VISE) when there is one, checks it against the release's checksums and puts it in bin\\vise\\: your vise.ini, scripts and mods are kept.");
+                "Downloads the newest VISE (github.com/letilav0/VISE) when you press it, checks it against the release's checksums and puts it in bin\\vise\\; Update does the same for a newer one: your vise.ini, scripts and mods are kept. Nothing is downloaded otherwise.");
             Button viseVerify = Do("Verify", delegate { VerifyAddon("VISE", Path.Combine(Path.Combine(Bin(), "vise"), Addons.ViseRecord), Path.Combine(Bin(), "vise")); }, "Checks the installed files against what Install put there (their SHA-256).", ButtonKind.Ghost);
             Button viseRemove = Do("Remove", RemoveVise, "Deletes VISE's files Install put there, after asking, and turns it off. Your vise.ini, scripts and mods stay.", ButtonKind.Ghost);
-            ButtonRow viseButtons = Buttons(viseGet, viseVerify, viseRemove);
+            Button viseManage = Do("Manage VISE →", delegate { ShowTab("VISE"); }, "VISE's plugins and scripts, each on or off, and the autosave script.");
+            ButtonRow viseButtons = Buttons(viseGet, viseManage, viseVerify, viseRemove);
             viseButtons.Same = false; viseButtons.Min = 110;
             // The VISE mods row as "Load with the game", the same setting (its key in the store).
             Opt row = Array.Find(opts, o => o.Key == "vise");
             Opt load = new Opt(Group.Addons, row.Key, "Load with the game", row.Otherwise, row.Values, row.Names, row.Hint) { Env = row.Env, Sets = row.Sets, Kind = Kind.Segments };
             load.Names = new string[] { "On", "Off" };
+            // Dimmed with its reason until VISE is in bin\vise\ (1.4 review: it looked active with nothing to load).
+            load.Idle = ViseMissing;
             OptionsPanel viseRow = new OptionsPanel(store, help, Px(300), new Opt[] { load }, Changed);
             panels.Add(viseRow);
             vise.Add(Theme.Label("VISE", Theme.Strong, Theme.Text),
-                Theme.Label("letilav0/VISE (MIT): a script extender and mod loader, included with the autosave script (a save 2 minutes after loading, then every 5). In bin\\vise\\; F4 or Insert opens its menu in the game.", Theme.Small, Theme.Dim),
+                Theme.Label("letilav0/VISE (MIT): a script extender and mod loader. Not included: Install downloads it. F4 or Insert opens its menu in the game.", Theme.Small, Theme.Dim),
                 new SideBySide(viseHas, viseRow), viseButtons);
 
             Columns both = new Columns();
@@ -86,13 +90,19 @@ namespace Larp
                 string larp = Settings.LarpExe();
                 string m = MfgUnlocker.InstalledVersion(larp), v = Vise.Installed(larp);
                 mfgHas.Text = m == null ? "Not installed." : "Installed: " + (m.Length == 0 ? "by hand (version not known)" : m) + (store.Get("mfg_unlocker", "off") == "on" ? ", on." : ", off.");
-                viseHas.Text = v == null ? "Not there (removed): Install puts it back." : v.Length == 0 ? "Installed by hand (version not known)." : "Included (version " + v + ").";
+                viseHas.Text = v == null ? "Not installed." : v.Length == 0 ? "Installed by hand (version not known)." : "Installed: " + v + ".";
                 mfgGet.Text = m == null ? "Install" : "Update";
                 viseGet.Text = v == null ? "Install" : "Update";
                 mfgVerify.Enabled = mfgRemove.Enabled = m != null && !busy;
                 viseVerify.Enabled = viseRemove.Enabled = v != null && !busy;
+                viseButtons.Show(viseManage, v != null);
+                viseButtons.Show(viseVerify, v != null);
+                viseButtons.Show(viseRemove, v != null);
             });
         }
+
+        // Why Load with the game does nothing now: VISE is not in bin\vise\ (null: it is).
+        public static string ViseMissing(Store s) { return Vise.Installed(Settings.LarpExe()) != null ? null : "VISE is not installed: Install downloads it into bin\\vise\\."; }
 
         string Bin() { string larp = Settings.LarpExe(); return larp == null ? Path.GetDirectoryName(Application.ExecutablePath) : Path.GetDirectoryName(larp); }
 

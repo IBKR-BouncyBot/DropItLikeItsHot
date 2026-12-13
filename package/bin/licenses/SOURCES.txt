@@ -59,11 +59,9 @@ fontdue\ - compiled into bin\larp.exe (the overlay's font rasteriser)
   (MIT OR Apache-2.0; used under MIT), core_maths 0.1.1 (MIT) and libm 0.2.16 (MIT): the licence files of those
   crates as published on crates.io.
 
-vise\ - bin\vise\ (VISE, the script extender bundled since dilih-stable 1.4)
-  VISE by letilav0 (MIT, LICENSE.txt) and Luau (MIT, Luau-LICENSE.txt, built into its vise-luau.asi): the
-  licenses\VISE.txt and licenses\Luau.txt of the release's Windows runner bundle, copied here by
-  scripts\package-testers.ps1 (the release, VISE-Runner-Bundle-<version>-windows-x64.zip, is checked against
-  its SHA256SUMS.txt; BUILD.txt names the version): https://github.com/letilav0/VISE/releases
+VISE (bin\vise\) is not in the package: the launcher's Add-ons > VISE > Install downloads VISE by letilav0 (MIT)
+  and Luau (MIT, built into its vise-luau.asi) when you ask, with their licence files (bin\vise\licenses\), from
+  https://github.com/letilav0/VISE/releases (checked against the release's SHA256SUMS.txt).
 
 libdeflate\ - compiled into bin\larp.exe (DirectStorage's zlib streams with LARP_INFLATE=fast)
   libdeflate 1.27 by Eric Biggers (MIT, libdeflate-COPYING.txt), as the crate libdeflate-sys 1.27.0 carries it,

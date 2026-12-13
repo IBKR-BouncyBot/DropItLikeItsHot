@@ -90,6 +90,8 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { now: None, vel: [0.0; 2], vel_at: None });
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// (C30) Lock-free copy of the current horizontal cell `(x, y)` packed into 64 bits; `u64::MAX` = none.
+static CELL_XY_PACKED: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Whether the point ahead is on (`LARP_CHUNKS_LEAD=0` turns it off).
 fn lead_on() -> bool {
@@ -115,6 +117,7 @@ pub(crate) fn publish(got: Option<([f32; 3], bool)>) {
         if s.now.take().is_some() {
             GENERATION.fetch_add(1, Relaxed);
         }
+        CELL_XY_PACKED.store(u64::MAX, Relaxed);
         s.vel_at = None;
         return;
     };
@@ -139,6 +142,7 @@ pub(crate) fn publish(got: Option<([f32; 3], bool)>) {
         lead_cell: lead.map(|l| cell_of([p[0] + l[0], p[1] + l[1], p[2]])),
     };
     let moved = s.now.is_none_or(|o| o.cell != now.cell || o.car != now.car || o.lead_cell != now.lead_cell);
+    CELL_XY_PACKED.store((u64::from(now.cell.0 as u32) << 32) | u64::from(now.cell.1 as u32), Relaxed);
     s.now = Some(now);
     if moved {
         GENERATION.fetch_add(1, Relaxed);
@@ -163,10 +167,16 @@ pub(crate) fn generation() -> u64 {
     GENERATION.load(Relaxed)
 }
 
+/// (C30) The current horizontal cell `(x, y)` without taking a lock (`None` at the menu or unknown).
+pub(crate) fn cell_xy_fast() -> Option<(i32, i32)> {
+    let packed = CELL_XY_PACKED.load(Relaxed);
+    (packed != u64::MAX).then_some(((packed >> 32) as u32 as i32, (packed & 0xFFFF_FFFF) as u32 as i32))
+}
+
 /// Whether a part other than the pipeline chunks needs the position: the
 /// position thread runs for them too.
 pub(crate) fn wanted() -> bool {
-    crate::texplaces::on() || crate::texlinks::on()
+    crate::texplaces::on() || crate::texlinks::on() || crate::drains::tags_on()
 }
 
 #[cfg(test)]

@@ -25,10 +25,12 @@
 //! General pipelines (`chunk-general.txt`, grows with play) are the ones not
 //! tied to a place: asked for in a run's first [`ENTRY_SECS`] in the world,
 //! seen in places [`SPREAD_M`] or more apart, used in half the frames since
-//! their first ask, or asked for late after a release. They are made at the
-//! menu, wherever the run starts, and never released. The shipped cutscene
-//! list's (`super::cutscene`, `LARP_CUTSCENE_PIPELINES`) count as general too,
-//! not written to the file.
+//! their first ask, or asked for late after a release (not with
+//! `LARP_PIPELINES_REASK=1`, [`reask`]: waited for, held a while, not made
+//! general; and the list is pruned). They are made at the menu, wherever the
+//! run starts, and never released. The shipped cutscene list's
+//! (`super::cutscene`, `LARP_CUTSCENE_PIPELINES`) count as general too, not
+//! written to the file.
 //!
 //! `LARP_CAMERA_PLACES` (`crate::place::watch`): while a cinematic runs with
 //! the title's camera away from the player, the cells around the camera are
@@ -89,6 +91,10 @@ const FILE: &str = "chunk-pipelines.txt";
 mod atlas;
 /// `LARP_PIPELINES_RELEASE`: idle host pipelines given back under memory pressure.
 pub(super) mod pressure;
+/// `LARP_PIPELINES_REASK`: a re-ask after an out-of-range release waits, is not made general; the general list pruned.
+pub(crate) mod reask;
+/// `LARP_PIPELINES_CAP` (off): host pipelines held for draws bounded by count, least recently used released.
+mod cap;
 
 /// Whether the running exe is the one the built-in Atlas tables fit (`crate::texatlas`).
 pub(super) fn atlas_title_fits() -> bool {
@@ -160,6 +166,16 @@ const GENERAL_FILE: &str = "chunk-general.txt";
 struct General {
     keys: HashSet<String>,
     fresh: Vec<(String, &'static str)>,
+    /// With [`reask`] on: the list's entries as read (and added), the keys
+    /// asked for this run, whether the file is to be written again.
+    pruned: Option<Pruned>,
+}
+
+struct Pruned {
+    entries: HashMap<String, reask::Entry>,
+    used: HashSet<String>,
+    today: u32,
+    dirty: bool,
 }
 static GENERAL: Mutex<Option<General>> = Mutex::new(None);
 /// General keys added this run, by why: entry, spread, share, late after release,
@@ -184,9 +200,15 @@ fn parse_general(text: &str) -> HashSet<String> {
 fn with_general<R>(f: impl FnOnce(&mut General) -> R) -> R {
     let mut g = GENERAL.lock().unwrap_or_else(|e| e.into_inner());
     let g = g.get_or_insert_with(|| {
-        let mut keys = super::blobs::dir()
-            .and_then(|dir| std::fs::read_to_string(dir.join(GENERAL_FILE)).ok())
-            .map_or_else(HashSet::new, |text| parse_general(&text));
+        let text = super::blobs::dir().and_then(|dir| std::fs::read_to_string(dir.join(GENERAL_FILE)).ok());
+        if reask::on() {
+            let mut general = general_pruned(text.as_deref());
+            // (`LARP_CUTSCENE_PIPELINES`: as below; not in the pruned entries, so never written.)
+            let cutscene = add_shipped(&mut general.keys, super::cutscene::keys());
+            GENERAL_NEW[GENERAL_CUTSCENE].store(cutscene as u64, Relaxed);
+            return general;
+        }
+        let mut keys = text.map_or_else(HashSet::new, |text| parse_general(&text));
         let learned = keys.len();
         // `LARP_CUTSCENE_PIPELINES`: the shipped list's are general too (made
         // at the menu, never released nor dropped for room), kept apart from
@@ -197,6 +219,7 @@ fn with_general<R>(f: impl FnOnce(&mut General) -> R) -> R {
         General {
             keys,
             fresh: Vec::new(),
+            pruned: None,
         }
     });
     f(g)
@@ -207,6 +230,41 @@ fn add_shipped(keys: &mut HashSet<String>, shipped: Option<&HashSet<String>>) ->
     shipped.into_iter().flatten().filter(|k| keys.insert((*k).clone())).count()
 }
 
+/// The general set read with [`reask`] on: its stale entries and those past
+/// the cap left out ([`reask::prune`]), written again at the next save.
+fn general_pruned(text: Option<&str>) -> General {
+    let today = reask::today();
+    let mut entries = text.map_or_else(HashMap::new, |t| reask::parse(t, today));
+    let read = entries.len();
+    let (stale, capped) = reask::prune(&mut entries, today, reask::CAP);
+    tracing::info!(
+        keys = entries.len(),
+        read,
+        pruned_stale = stale,
+        pruned_over_cap = capped,
+        "pipeline chunks: general pipelines read (pruned: no ask in {} runs and {} days, at most {}; LARP_PIPELINES_REASK)",
+        reask::STALE_SESSIONS,
+        reask::STALE_DAYS,
+        reask::CAP
+    );
+    General {
+        keys: entries.keys().cloned().collect(),
+        fresh: Vec::new(),
+        pruned: Some(Pruned { entries, used: HashSet::new(), today, dirty: true }),
+    }
+}
+
+/// A general key was asked for in this run ([`reask`] on, the set read already): kept in the list.
+fn general_used(key: &str) {
+    let mut g = GENERAL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(Some(p)) = g.as_mut().map(|g| g.pruned.as_mut())
+        && p.entries.contains_key(key)
+        && p.used.insert(key.to_owned())
+    {
+        p.dirty = true;
+    }
+}
+
 /// Adds `key` to the general pipelines; `why` 0 entry, 1 spread, 2 share, 3 late after release.
 fn general_add(key: &str, why: usize) {
     const WHY: [&str; 4] = ["entry", "spread", "share", "late_after_release"];
@@ -214,6 +272,12 @@ fn general_add(key: &str, why: usize) {
         let added = g.keys.insert(key.to_owned());
         if added {
             g.fresh.push((key.to_owned(), WHY[why]));
+            if let Some(p) = g.pruned.as_mut() {
+                let e = reask::Entry { why: WHY[why].to_owned(), day: p.today, misses: 0 };
+                p.entries.insert(key.to_owned(), e);
+                p.used.insert(key.to_owned());
+                p.dirty = true;
+            }
         }
         added
     });
@@ -436,6 +500,9 @@ fn with_library<R>(f: impl FnOnce(&mut Library) -> R) -> Option<R> {
 /// in this run; `made` whether it was made already. Counted with the chunks
 /// or the lists on; written down only with the chunks.
 pub(crate) fn note(key: &str, made: bool) {
+    if reask::on() {
+        general_used(key);
+    }
     if !STARTED.load(Relaxed) {
         return;
     }
@@ -496,24 +563,32 @@ pub(crate) fn note(key: &str, made: bool) {
 
 /// The next ask for a pipeline released out of range ([`release`]) or
 /// under memory pressure ([`pressure`], `waits`: its ask waits for it, the
-/// draw is not skipped): `made` whether it was made ahead again by then.
-pub(crate) fn note_back(key: &str, made: bool, waits: bool) {
+/// draw is not skipped): `made` whether it was made ahead again by then;
+/// `reasked` released out of range with [`reask`] on (waited for too).
+pub(crate) fn note_back(key: &str, made: bool, waits: bool, reasked: bool) {
     if !on() {
         return;
     }
-    let kind = if made {
-        BACK_READY.fetch_add(1, Relaxed);
-        "back_ready"
-    } else if waits {
-        // Wanted again here after five idle minutes: kept from now on.
-        general_add(key, 3);
-        "back_wait"
-    } else {
-        BACK_LATE.fetch_add(1, Relaxed);
-        // Released and wanted again before it was made: never again.
-        general_add(key, 3);
-        "back_late"
+    // Without `LARP_PIPELINES_REASK`: one wanted again before it was made
+    // (after five idle minutes under pressure, or released and back) joins the
+    // general pipelines, kept from now on; with `LARP_PIPELINES_CAP`, one wanted
+    // again after five idle minutes does not: it may be released again.
+    let (kind, promote) = reask::back_kind(made, waits, reasked, reask::on());
+    let promote = promote && !(kind == "back_wait" && cap::on());
+    let counter = match kind {
+        "back_ready" => Some(&BACK_READY),
+        "back_late" => Some(&BACK_LATE),
+        _ => None,
     };
+    if let Some(c) = counter {
+        c.fetch_add(1, Relaxed);
+    }
+    if promote {
+        general_add(key, 3);
+    } else if !made && reask::on() {
+        // Held a while with its place instead ([`reask::held`]).
+        reask::late(key);
+    }
     let ahead = AHEAD
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -719,13 +794,15 @@ fn drops_ahead(at: [f32; 3], p: [f32; 3], car: bool, wanted: bool) -> bool {
 fn release(p: [f32; 3], car: bool) {
     let now = crate::frame::current();
     let general: HashSet<String> = with_general(|g| g.keys.clone());
+    // (`LARP_PIPELINES_REASK`) Re-asked late a short while ago: held.
+    let held: HashSet<String> = if reask::on() { reask::held() } else { HashSet::new() };
     let mut share = Vec::new();
     // The Atlas's keys within the keep range: one of them is still wanted here.
     let atlas_near = atlas::get().map(|a| (a, a.within(p, keep_radius(car))));
     let in_atlas = |key: &str| atlas_near.as_ref().and_then(|(a, near)| a.wants(key, near));
     let mut run = |lib: Option<&Library>| {
         let mut keep = |key: &str, frames_used: u64, first: u64| -> bool {
-            if general.contains(key) {
+            if general.contains(key) || held.contains(key) {
                 return true;
             }
             let cells = lib.and_then(|lib| lib.key_cells.get(key)).map(Vec::as_slice);
@@ -738,7 +815,7 @@ fn release(p: [f32; 3], car: bool) {
             }
             wanted
         };
-        super::make::release_idle(&mut keep, IDLE_FRAMES)
+        super::make::release_idle(&mut keep, IDLE_FRAMES, reask::on())
     };
     let released = match with_library(|lib| run(Some(&*lib))) {
         Some(released) => released,
@@ -800,14 +877,19 @@ fn release(p: [f32; 3], car: bool) {
 /// The releases in one line, for the memory watch's summary: those under
 /// memory pressure ([`pressure`]) and those out of range ([`release`]).
 pub(crate) fn release_note() -> String {
-    format!(
-        "{}; out of range: released {}, asked again {} ({} made ahead, {} late: draws skipped)",
+    let mut note = format!(
+        "{}{}; out of range: released {}, asked again {} ({} made ahead, {} late: draws skipped)",
         pressure::note(),
+        cap::note(),
         RELEASED.load(Relaxed),
         BACK_READY.load(Relaxed) + BACK_LATE.load(Relaxed),
         BACK_READY.load(Relaxed),
         BACK_LATE.load(Relaxed),
-    )
+    );
+    if reask::on() {
+        note.push_str(&reask::note());
+    }
+    note
 }
 
 /// Appends the pairs not on disk yet (with the other lists' save).
@@ -834,8 +916,13 @@ pub(crate) fn save() {
     }
 }
 
-/// Appends the general keys not on disk yet (`key why` per line).
+/// Appends the general keys not on disk yet (`key why` per line); with
+/// [`reask`] on, writes the list whole when it changed ([`save_pruned`]).
 fn save_general(dir: &std::path::Path) {
+    if reask::on() {
+        save_pruned(dir);
+        return;
+    }
     let fresh = with_general(|g| std::mem::take(&mut g.fresh));
     if fresh.is_empty() {
         return;
@@ -852,6 +939,31 @@ fn save_general(dir: &std::path::Path) {
     if let Err(e) = written {
         tracing::warn!(error = %e, "pipeline chunks: general pipelines not saved");
         with_general(|g| g.fresh.extend(fresh));
+    }
+}
+
+/// The general list written whole ([`reask::lines`]), through a file beside
+/// it (a run ended by force leaves the old or the new one).
+fn save_pruned(dir: &std::path::Path) {
+    let text = with_general(|g| {
+        g.fresh.clear();
+        let p = g.pruned.as_mut()?;
+        if !p.dirty {
+            return None;
+        }
+        p.dirty = false;
+        Some(reask::lines(&p.entries, &p.used, p.today))
+    });
+    let Some(text) = text else { return };
+    let tmp = dir.join(format!("{GENERAL_FILE}.new"));
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, dir.join(GENERAL_FILE)));
+    if let Err(e) = written {
+        tracing::warn!(error = %e, "pipeline chunks: general pipelines not saved");
+        with_general(|g| {
+            if let Some(p) = g.pruned.as_mut() {
+                p.dirty = true;
+            }
+        });
     }
 }
 
@@ -1137,6 +1249,8 @@ fn run(a: Addresses) {
             last_report = now;
             report();
         }
+        // (`LARP_PIPELINES_REASK`: a line a minute when an ask waited.)
+        reask::minute();
         if !on() {
             // The lists and the counts only.
             continue;
@@ -1186,6 +1300,8 @@ fn run(a: Addresses) {
             }
             // (`LARP_PIPELINES_RELEASE`, on its own switch; acts every 30 s at most.)
             pressure::pass(p, car);
+            // (`LARP_PIPELINES_CAP`, off unless set; acts every 30 s at most.)
+            cap::pass(p, car);
         }
         // The rings around the camera, away from the player's: as the
         // player's, on foot, a new cell or every [`RESCAN`].

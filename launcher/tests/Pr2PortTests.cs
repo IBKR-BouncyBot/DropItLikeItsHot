@@ -11,10 +11,13 @@ namespace Larp
     static partial class LauncherTests
     {
         // The texts a player's run takes for settings.ini key `key` (settings.rs: the list its row names), empty if none.
+        // A row written out in full (`Setting { key: ..., choices: ... }`, as Reflex) gives its own list.
         static string PlayerList(string rs, string key)
         {
             Match m = Regex.Match(rs, "(?:untested|console_field)\\(\"" + key + "\",[^\n]*?Kind::\\w+, (\\w+), When");
-            return m.Success ? Regex.Match(rs, "const " + m.Groups[1].Value + ": &\\[Choice\\] = &\\[(.*?)\\];").Groups[1].Value : "";
+            if (m.Success) return Regex.Match(rs, "const " + m.Groups[1].Value + ": &\\[Choice\\] = &\\[(.*?)\\];").Groups[1].Value;
+            Match full = Regex.Match(rs, "Setting \\{\\s*key: \"" + key + "\",[^}]*?choices: &\\[(.*?)\\],\\s*\n");
+            return full.Success ? full.Groups[1].Value : "";
         }
 
         static void ConsolePresetTests(Opt[] opts, string repo)
@@ -54,22 +57,32 @@ namespace Larp
             // PlayStation 5: Series X's values exactly.
             Same("preset ps5 = series-x", all(ps5), all(x));
             Same("preset series-x", all(x), "console=series-x,textures=full,raytracing=auto;global_illumination_quality=default,shadow_soft_shadows=default");
-            Same("preset series-s", all(s), "console=series-s,textures=1 level down,raytracing=auto;global_illumination_quality=default,shadow_soft_shadows=default");
+            Same("preset series-s", all(s), "console=series-s,textures=full,raytracing=auto;global_illumination_quality=default,shadow_soft_shadows=default");
             // PS5 Pro: Series X plus GI High, the structures Ultra, distant-light shadows on; sun and lamp shadows and soft
             // shadows stay Low (held, or larp's default: known issues above).
             Same("preset ps5pro", all(pro), "console=series-x,textures=full,raytracing=ultra;global_illumination_quality=high,shadow_soft_shadows=default");
             Same("preset ps5pro: the Ray tracing row's Ultra", string.Join(",", rays.Inis) + "=" + string.Join(",", rays.Presets[Array.IndexOf(rays.Values, "ultra")]),
                 "rt_directional_shadows,rt_local_shadows,bvh_quality,rt_dynamic_shadows,rt_lod_light_shadows=low,low,ultra,on,on");
-            // dilih: 1.4's defaults, which the releases are tested and tuned with (each row at its default, every key default:
-            // the console's own, larp's Low soft shadows, Series X's High structures).
+            // dilih: the settings the benches run (owner 12-13: "match the vodka bench"): each row at its default but
+            // Upscaler quality (Quality; the row's default is Performance); Series X's GI, larp's Low soft shadows, Low
+            // structures, Reflex at its default (off without frame generation).
             foreach (string[] r in dilih.Rows)
             {
                 Opt o = Array.Find(opts, z => z.Key == r[0]);
-                if (o != null && r[0] != "console" && r[0] != "textures") Same("preset dilih: " + r[0] + " is its default", r[1], o.Otherwise);
+                if (o != null && r[0] != "console" && r[0] != "textures" && r[0] != "upscaler_mode") Same("preset dilih: " + r[0] + " is its default", r[1], o.Otherwise);
             }
             Same("preset dilih: console and textures as the defaults", Array.Find(opts, o => o.Key == "console").Otherwise + " " + Array.Find(opts, o => o.Key == "textures").Otherwise, "series-x full");
-            Same("preset dilih: settings.ini keys (default, default, Low structures)", string.Join(",", Array.ConvertAll(dilih.Ini, r => r[0] + "=" + r[1])), "global_illumination_quality=default,shadow_soft_shadows=default,bvh_quality=low");
-            Same("preset dilih: help", dilih.Help, "dilih: the settings dilih-stable is tested and tuned with on our PCs (Low ray-tracing structures).");
+            Same("preset dilih", all(dilih), "console=series-x,textures=full,raytracing=auto,rt_clarity=off,pacing=off,upscaler_mode=quality,sharpening=off,rr=off,framegen=off;"
+                + "global_illumination_quality=default,shadow_soft_shadows=low,bvh_quality=low,reflex=default");
+            // The bench's settings.ini, key by key: Quality upscaling, no sharpening, Ray Reconstruction, Reflex or frame
+            // generation, full textures, GI Medium (Series X's own), Low structures and soft shadows.
+            Func<string, string> dRow = k => Array.Find(dilih.Rows, r => r[0] == k)[1];
+            Func<string, string> dKey = k => Array.Find(dilih.Ini, r => r[0] == k)[1];
+            Same("preset dilih: the bench's settings", dRow("upscaler_mode") + " " + Array.Find(opts, o => o.Key == "sharpening").Ini + "=" + dRow("sharpening") + " rr=" + dRow("rr")
+                + " fg=" + dRow("framegen") + " " + dRow("textures") + " " + dKey("bvh_quality") + " " + dKey("shadow_soft_shadows"),
+                "quality upscaler_sharpening=off rr=off fg=off full low low");
+            Same("preset dilih: Reflex's default is off without frame generation", Regex.IsMatch(rs, "Target::Reflex => Some\\(\"off; on with frame generation\"\\)").ToString(), "True");
+            Same("preset dilih: help", dilih.Help, "dilih: the settings dilih-stable is tested and tuned with on our PCs (Quality upscaling, Low soft shadows and ray-tracing structures).");
             Same("preset dilih: larp's soft shadows Low and Series X's High structures", Regex.IsMatch(rs, "key: \"shadow_soft_shadows\",\\s*series_s: 2.0,\\s*series_x: 2.0,\\s*larp: Some\\(0.0\\)").ToString()
                 + " " + Regex.IsMatch(rs, "key: \"bvh_quality\", series_s: 0.0, series_x: 2.0, larp: None").ToString(), "True True");
             foreach (ConsolePreset p in new ConsolePreset[] { ps5, pro })
@@ -82,7 +95,8 @@ namespace Larp
                 + " " + ConsolePresets.ForCard("NVIDIA GeForce RTX 3080", 9.99) + " " + ConsolePresets.ForCard("NVIDIA GeForce RTX 5080", 15.9) + " " + ConsolePresets.ForCard(null, 0)
                 + " " + ConsolePresets.ForCard("NVIDIA GeForce RTX 5090 Laptop GPU", 23.9), "series-s series-s series-x series-x series-x series-s");
             Func<ConsolePreset, double, string> tex = (p, gb) => ConsolePresets.Rows(p, gb).Find(r => r.Key == "textures").Value;
-            Same("presets: Series S's textures by the card", tex(s, 5.99) + "|" + tex(s, 7.99) + "|" + tex(s, 0) + "|" + tex(x, 5.99), "2 levels down|1 level down|1 level down|full");
+            // Console exact whatever the card (1.4, owner 12-12): the System tab's Texture detail check recommends instead.
+            Same("presets: Series S's textures whatever the card", tex(s, 5.99) + "|" + tex(s, 7.99) + "|" + tex(s, 0) + "|" + tex(x, 5.99), "full|full|full|full");
             // Apply: the rows set, the keys without a row written into settings.ini, the preset remembered and found again.
             string dir = Temp("presets"), ini = Path.Combine(dir, "settings.ini");
             try
@@ -109,10 +123,27 @@ namespace Larp
             Same("presets: first run, a settings.ini", ConsolePresets.FirstRun(new Store(), true).ToString(), "False");
             Same("presets: answered once", ConsolePresets.FirstRun(Stored(ConsolePresets.Key, "dilih"), false).ToString(), "False");
 
-            // The update check at start is off by default (AGENTS.md: no network without a button press); the row turns it on.
+            // The update check at start is asked once (owner 12-12; AGENTS.md: no network access without consent): no
+            // request before a Yes, an existing answer is kept, LARP_LAUNCHER_NO_UPDATE_CHECK=1 holds it off and asks nothing.
             Opt upd = Array.Find(opts, o => o.Key == "update_check");
-            Same("update check: a row, off by default", upd == null ? "(none)" : upd.Otherwise + " " + upd.Group, "off Game");
-            Same("update check: at start", Updates.Wanted(new Store()) + " " + Updates.Wanted(Stored("update_check", "on")) + " " + Updates.Wanted(Stored("update_check", "off")), "False True False");
+            Same("update check: a row, off until asked", upd == null ? "(none)" : upd.Otherwise + " " + upd.Group, "off Game");
+            string was = Environment.GetEnvironmentVariable("LARP_LAUNCHER_NO_UPDATE_CHECK");
+            Environment.SetEnvironmentVariable("LARP_LAUNCHER_NO_UPDATE_CHECK", null);
+            string free = Updates.Wanted(new Store()) + " " + Updates.Wanted(Stored("update_check", "on")) + " " + Updates.Wanted(Stored("update_check", "off"));
+            string asked = Updates.Unanswered(new Store()) + " " + Updates.Unanswered(Stored("update_check", "on")) + " " + Updates.Unanswered(Stored("update_check", "off"));
+            Store yes = new Store(), no = new Store(), closed = new Store();
+            Updates.Answer(yes, 0); Updates.Answer(no, 1); Updates.Answer(closed, -1);
+            string answers = yes.Get("update_check", "") + " " + no.Get("update_check", "") + " " + closed.Get("update_check", "");
+            Environment.SetEnvironmentVariable("LARP_LAUNCHER_NO_UPDATE_CHECK", "1");
+            string held = Updates.Wanted(Stored("update_check", "on")) + " " + Updates.Unanswered(new Store());
+            Environment.SetEnvironmentVariable("LARP_LAUNCHER_NO_UPDATE_CHECK", was);
+            Same("update check: at start", free + " | " + asked + " | " + answers + " | " + held, "False True False | True False False | on off off | False False");
+            // The banner: its lines, Later hides only that version.
+            Updates.Release rel = new Updates.Release { Version = "9.1", ZipSize = 412L * 1024 * 1024, SumsUrl = "x" };
+            Same("update banner: lines", UpdateBanner.Title(rel) + " | " + UpdateBanner.Detail(rel, "1.4.0") + " | " + UpdateBanner.Detail(new Updates.Release { Version = "9.1" }, "1.4.0"),
+                "dilih-stable 9.1 is available | Installed 1.4.0 · 412 MB · Checked against SHA256SUMS before install | Installed 1.4.0 · No SHA256SUMS on GitHub: the update will be refused");
+            Same("update banner: Later", UpdateBanner.Shows(new Store(), rel) + " " + UpdateBanner.Shows(Stored(UpdateBanner.LaterKey, "9.1"), rel) + " " + UpdateBanner.Shows(Stored(UpdateBanner.LaterKey, "9.0"), rel)
+                + " " + UpdateBanner.Shows(new Store(), new Updates.Release { Version = "0.9" }) + " " + UpdateBanner.Bytes(1610612736L), "True False True False 1.5 GB");
         }
         // The PR's fixes that applied here: --print-env writes nothing (the haptics carry-over read only); the first
         // Prepare after a new version or a Bring over makes what you use first (--used-only), the button's never.
@@ -153,9 +184,9 @@ namespace Larp
             Same("place: a 1080p screen", rect(Placement.Default(new System.Drawing.Rectangle(0, 0, 1920, 1040), layout, least)), "492,120 936x799");
             // 1366x728 (a 1366x768 laptop): 85% of its height, the full width (the cards' column).
             System.Drawing.Rectangle small = new System.Drawing.Rectangle(0, 0, 1366, 728);
-            Same("place: 1366x768", rect(Placement.Default(small, layout, Placement.Least(least, small))), "215,55 936x618");
+            Same("place: 1366x768", rect(Placement.Default(small, layout, least)), "215,55 936x618");
             // 150% on the same screen: the layout is wider than 85%: 85% of the working area, the tabs scroll.
-            System.Drawing.Size big = new System.Drawing.Size(1404, 1198), bigLeast = Placement.Least(new System.Drawing.Size(1404, 750), small);
+            System.Drawing.Size big = new System.Drawing.Size(1404, 1198), bigLeast = new System.Drawing.Size(1161, 618);
             Same("place: 150% on 1366x768", rect(Placement.Default(small, big, bigLeast)) + " " + bigLeast.Width + "x" + bigLeast.Height, "102,55 1161x618 1161x618");
             // A 4K screen at 200%: the layout at 2x fits.
             Same("place: 4K at 200%", rect(Placement.Default(new System.Drawing.Rectangle(0, 0, 3840, 2100), new System.Drawing.Size(1856, 1558), new System.Drawing.Size(1856, 1000))), "992,271 1856x1558");
@@ -167,8 +198,11 @@ namespace Larp
             System.Drawing.Rectangle? back = Placement.Restore(saved, 1.5f, works, least);
             Same("place: restored at its scale", back == null ? "null" : rect(back.Value), "100,50 1404x1200");
             Same("place: restored at another scale", rect(Placement.Restore(saved, 1f, works, least).Value), "100,50 936x800");
-            Same("place: off every display", (Placement.Restore("3000,50,936,800", 1f, works, least) == null) + " " + (Placement.Restore("-10,50,936,800", 1f, works, least) == null), "True True");
-            Same("place: under the minimum", (Placement.Restore("10,10,500,400", 1f, works, least) == null).ToString(), "True");
+            // 1.4 layout pass: held to the display it is on (moved, shrunk, at least the minimum), dropped only when off all.
+            Same("place: off every display", (Placement.Restore("3000,50,936,800", 1f, works, least) == null).ToString(), "True");
+            Same("place: partly off, moved on", rect(Placement.Restore("-10,50,936,800", 1f, works, least).Value) + " " + rect(Placement.Restore("2000,900,936,800", 1f, works, least).Value), "0,50 936x800 1624,600 936x800");
+            Same("place: larger than the display, shrunk", rect(Placement.Restore("0,0,2000,1200", 1.5f, works, least).Value), "0,0 2560x1400");
+            Same("place: under the minimum, grown", rect(Placement.Restore("10,10,500,400", 1f, works, least).Value), "10,10 936x519");
             Same("place: not a place", (Placement.Restore("", 1f, works, least) == null) + " " + (Placement.Restore("a,b,c,d", 1f, works, least) == null), "True True");
         }
     }

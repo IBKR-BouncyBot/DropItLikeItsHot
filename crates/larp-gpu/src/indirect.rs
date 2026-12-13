@@ -1100,8 +1100,13 @@ fn clamp_into_at(
     spec: (u32, u32, u32),
     how: u32,
 ) -> bool {
+    // (`LARP_NARROW_INDIRECT=1`: the title's barriers are not widened to the clamp's read; it waits itself)
+    if crate::barriers::narrow_indirect() {
+        crate::barriers::wait(list, crate::barriers::Wait::ClampBefore);
+    }
     let recorded = record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how);
     if recorded {
+        list.work.dispatch(0);
         crate::barriers::wait(list, crate::barriers::Wait::ClampAfter);
     }
     recorded

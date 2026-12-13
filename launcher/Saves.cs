@@ -54,6 +54,14 @@ namespace Larp
         static string[] Dirs(string d) { try { return Directory.Exists(d) ? Directory.GetDirectories(d) : new string[0]; } catch (Exception) { return new string[0]; } }
         static string[] AllFiles(string d) { try { return Directory.Exists(d) ? Directory.GetFiles(d, "*", SearchOption.AllDirectories) : new string[0]; } catch (Exception) { return new string[0]; } }
 
+        // The files under `d` (0: none or no folder), -1 when they could not be listed: never read as "empty" before a
+        // delete (1.4 review).
+        public static int FileCount(string d)
+        {
+            try { return Directory.Exists(d) ? Directory.GetFiles(d, "*", SearchOption.AllDirectories).Length : 0; }
+            catch (Exception ex) { Store.Warn("the files in " + d + " could not be listed", ex); return -1; }
+        }
+
         // larp's manifest: length-prefixed (u32 LE) UTF-8 strings; null when it is not one (at least a name and a display name).
         public static List<string> Manifest(byte[] bytes)
         {
@@ -129,20 +137,38 @@ namespace Larp
             return null;
         }
 
-        // The text the game put at the start of a save's header blob (UTF-16, as "(Autosave) Company Cars"): the first run
-        // of at least three printable characters in its first 512 bytes; "" when there is none.
+        // The text the game put in a save's header blob (UTF-16, as "(Autosave) Company Cars"), after some binary bytes:
+        // the longest plausible run in its first 512 bytes, read at both byte alignments; "" when there is none (the list
+        // then shows "Slot N"). Plausible: printable ASCII or Latin-1, at least three characters, two of them letters,
+        // four in five ASCII. (1.4 took the first run of any printable characters at even offsets only, so binary bytes
+        // before the label, or a label at an odd offset, showed as CJK characters: "Co" read as U+6F43.)
         public static string HeaderLabel(byte[] header)
         {
-            int n = Math.Min(header.Length, 512) & ~1;
-            StringBuilder run = new StringBuilder();
-            for (int i = 0; i + 1 < n; i += 2)
+            int n = Math.Min(header.Length, 512);
+            string best = "";
+            for (int start = 0; start < 2; start++)
             {
-                char c = (char)(header[i] | header[i + 1] << 8);
-                if (c >= ' ' && c != '\u007f' && !char.IsControl(c) && !char.IsSurrogate(c) && c < '￰') { run.Append(c); continue; }
-                if (run.Length >= 3) return run.ToString().Trim();
-                run.Length = 0;
+                StringBuilder run = new StringBuilder();
+                for (int i = start; i + 1 < n; i += 2)
+                {
+                    char c = (char)(header[i] | header[i + 1] << 8);
+                    if (c >= ' ' && c <= '~' || c >= '\u00a0' && c <= '\u00ff') { run.Append(c); continue; }
+                    best = Better(run.ToString(), best);
+                    run.Length = 0;
+                }
+                best = Better(run.ToString(), best);
             }
-            return run.Length >= 3 ? run.ToString().Trim() : "";
+            return best;
+        }
+
+        // `run` (trimmed) when it is plausible text longer than `best`, else `best`.
+        static string Better(string run, string best)
+        {
+            run = run.Trim();
+            if (run.Length < 3 || run.Length <= best.Length) return best;
+            int letters = 0, ascii = 0;
+            foreach (char c in run) { if (char.IsLetter(c)) letters++; if (c <= '~') ascii++; }
+            return letters >= 2 && ascii * 5 >= run.Length * 4 ? run : best;
         }
 
         // The containers in `saves` (every user and configuration folder), newest first.
@@ -334,14 +360,21 @@ namespace Larp
         // autosave), or null.
         public static string FreeSlot(Slot s)
         {
-            string config = System.IO.Path.GetDirectoryName(s.Path);
+            List<string> free = FreeSlots(System.IO.Path.GetDirectoryName(s.Path));
+            return free.Count == 0 ? null : free[0];
+        }
+
+        // The free slot names SARC0000..SARC0014 in configuration folder `config`, in order.
+        public static List<string> FreeSlots(string config)
+        {
+            List<string> free = new List<string>();
             for (int n = 0; n < 15; n++)
             {
                 string name = "SARC" + n.ToString("0000", CultureInfo.InvariantCulture);
                 List<string> m;
-                if (CurrentVersion(System.IO.Path.Combine(config, ContainerFolder(name)), out m) == null) return name;
+                if (CurrentVersion(System.IO.Path.Combine(config, ContainerFolder(name)), out m) == null) free.Add(name);
             }
-            return null;
+            return free;
         }
 
         // Duplicate: the slot's current version copied as a new container `name` (its blobs as they are; only larp's
@@ -353,6 +386,16 @@ namespace Larp
             if (CurrentVersion(dir, out m) != null) throw new InvalidOperationException(name + " is in use.");
             if (CurrentVersion(s.Path, out m) == null) throw new InvalidOperationException(s.Name + " has no complete version.");
             BackUpFirst(saves, backups, now, "duplicate");
+            string part = Stage(s, m, dir, name);
+            if (Directory.Exists(dir)) MoveTree(dir, System.IO.Path.Combine(BackupPath(backups, now, "replaced-by-duplicate"), Rel(saves, new Slot { Path = dir })));
+            Directory.Move(part, dir);
+            return dir;
+        }
+
+        // Slot `s`'s current version (manifest strings `m`) written as container `name` beside `dir`, in `dir`.copying
+        // (its blobs as they are; only larp's manifest names it); that folder, for the caller to rename in.
+        static string Stage(Slot s, List<string> m, string dir, string name)
+        {
             string part = dir + ".copying", v1 = System.IO.Path.Combine(part, "v1");
             if (Directory.Exists(part)) Directory.Delete(part, true);
             Directory.CreateDirectory(v1);
@@ -361,9 +404,66 @@ namespace Larp
             m[0] = name;
             m[1] = name;
             File.WriteAllBytes(System.IO.Path.Combine(v1, "manifest"), ManifestBytes(m));
-            if (Directory.Exists(dir)) MoveTree(dir, System.IO.Path.Combine(BackupPath(backups, now, "replaced-by-duplicate"), Rel(saves, new Slot { Path = dir })));
-            Directory.Move(part, dir);
-            return dir;
+            return part;
+        }
+
+        // ---- copy slots from another folder ----
+
+        // The saves folder in a folder the player picked (an older dilih-stable or larp-dilih folder, its data folder, a
+        // backup, a save set's folder): the first of data\7952987A\saves, 7952987A\saves, saves and the folder itself that
+        // holds a save slot; null: none.
+        public static string FindIn(string dir)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return null;
+            foreach (string c in new string[] { In(System.IO.Path.Combine(dir, "data")), In(dir), System.IO.Path.Combine(dir, "saves"), dir })
+                if (Directory.Exists(c) && List(c).Exists(s => s.IsSlot)) return c;
+            return null;
+        }
+
+        // Whether two folders are the same one.
+        public static bool SameFolder(string a, string b)
+        {
+            return string.Equals(System.IO.Path.GetFullPath(a).TrimEnd('\\'), System.IO.Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // The configuration folder copied slots go into (that of the saves there now; the game's own when none).
+        public static string HomeConfig(string saves)
+        {
+            string user, config;
+            Home(saves, out user, out config);
+            return System.IO.Path.Combine(System.IO.Path.Combine(saves, user), config);
+        }
+
+        // Copy slots in: each slot of `picked` (from another saves folder) copied into the next free slot of `saves`, in
+        // order (as Duplicate copies one), after a backup of all; the other folder is only read, nothing in `saves` is
+        // replaced. Too few free slots, or a slot from `saves` itself: refused before anything changes. "<label> \u2192 slot <n>"
+        // for each.
+        public static List<string> CopyIn(string saves, List<Slot> picked, string backups, DateTime now)
+        {
+            if (picked.Count == 0) throw new InvalidOperationException("no slot was picked.");
+            string config = HomeConfig(saves);
+            List<string> free = FreeSlots(config);
+            if (picked.Count > free.Count) throw new InvalidOperationException("only " + free.Count + " of the 15 slots are free: pick fewer, or delete or export some first.");
+            List<List<string>> manifests = new List<List<string>>();
+            foreach (Slot s in picked)
+            {
+                if (s.Path.StartsWith(saves.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(s.Name + " is one of these saves already: Duplicate copies it.");
+                List<string> m;
+                if (CurrentVersion(s.Path, out m) == null) throw new InvalidOperationException(s.Name + " has no complete version.");
+                manifests.Add(m);
+            }
+            BackUpFirst(saves, backups, now, "copy-in");
+            List<string> done = new List<string>();
+            for (int i = 0; i < picked.Count; i++)
+            {
+                string dir = System.IO.Path.Combine(config, ContainerFolder(free[i]));
+                string part = Stage(picked[i], manifests[i], dir, free[i]);
+                // A folder without a complete version (a cut-short write) is kept in a backup of its own, as Duplicate does.
+                if (Directory.Exists(dir)) MoveTree(dir, System.IO.Path.Combine(BackupPath(backups, now, "replaced-by-copy-in"), Rel(saves, new Slot { Path = dir })));
+                Directory.Move(part, dir);
+                done.Add(picked[i].Shown + " \u2192 slot " + free[i].Substring(4));
+            }
+            return done;
         }
 
         // ---- import ----
@@ -525,9 +625,15 @@ namespace Larp
             if (!Directory.Exists(System.IO.Path.Combine(sets, to))) throw new InvalidOperationException("there is no set named " + to + ".");
             string from = System.IO.Path.Combine(System.IO.Path.Combine(sets, to), "saves");
             string keep = System.IO.Path.Combine(System.IO.Path.Combine(sets, active), "saves");
-            if (Directory.Exists(keep) && AllFiles(keep).Length > 0) throw new InvalidOperationException(keep + " has files: the set in use keeps its saves in the game's folder, so this one should be empty. Move it away first.");
+            int there = FileCount(keep);
+            if (there > 0) throw new InvalidOperationException(keep + " has files: the set in use keeps its saves in the game's folder, so this one should be empty. Move it away first.");
             string backup = BackUpFirst(saves, backups, now, "switch");
-            if (Directory.Exists(keep)) Directory.Delete(keep, true);   // empty
+            // Empty: deleted. Not listed (an error): moved aside, never deleted.
+            if (Directory.Exists(keep))
+            {
+                if (there == 0) Directory.Delete(keep, true);
+                else Directory.Move(keep, keep + "-aside-" + now.ToString("yyyyMMdd-HHmmss"));
+            }
             if (Directory.Exists(saves)) MoveTree(saves, keep);
             else Directory.CreateDirectory(keep);
             if (Directory.Exists(from)) MoveTree(from, saves);

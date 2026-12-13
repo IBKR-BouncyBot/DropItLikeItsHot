@@ -48,20 +48,43 @@ namespace Larp
             return text;
         }
 
+        // The names Scrub takes out: the user name and the profile folder's own name, where the account was renamed and
+        // the folder kept the old name (1.4 review).
+        static List<string> Names(string user, string profile)
+        {
+            List<string> names = new List<string>();
+            if (!string.IsNullOrEmpty(user)) names.Add(user);
+            string folder = string.IsNullOrEmpty(profile) ? "" : Path.GetFileName(profile.TrimEnd('\\', '/'));
+            if (folder.Length > 0 && !names.Exists(n => n.Equals(folder, StringComparison.OrdinalIgnoreCase))) names.Add(folder);
+            return names;
+        }
+
         // What Scrub takes out, made once for LineScrub: the profile folder's parent with each separator, then any
-        // \Users\ or /Users/, each followed by the user name (as a whole name: not Bob in Bobby).
+        // \Users\ or /Users/, each followed by a name of Names (as a whole name: not Bob in Bobby).
         static List<Regex> Patterns(string user, string profile)
         {
             List<Regex> patterns = new List<Regex>();
             if (string.IsNullOrEmpty(user)) return patterns;
-            if (!string.IsNullOrEmpty(profile) && Path.GetFileName(profile).Equals(user, StringComparison.OrdinalIgnoreCase))
+            foreach (string name in Names(user, profile))
             {
-                string parent = Path.GetDirectoryName(profile);
-                foreach (string sep in new string[] { "\\", "/", "\\\\" })
-                    patterns.Add(new Regex("(" + Regex.Escape(parent.Replace("\\", sep) + sep) + ")" + Regex.Escape(user) + @"(?![\w.-])", RegexOptions.IgnoreCase));
+                if (!string.IsNullOrEmpty(profile) && Path.GetFileName(profile.TrimEnd('\\', '/')).Equals(name, StringComparison.OrdinalIgnoreCase) && Path.GetDirectoryName(profile.TrimEnd('\\', '/')) != null)
+                {
+                    string parent = Path.GetDirectoryName(profile.TrimEnd('\\', '/'));
+                    foreach (string sep in new string[] { "\\", "/", "\\\\" })
+                        patterns.Add(new Regex("(" + Regex.Escape(parent.Replace("\\", sep).TrimEnd('\\', '/') + sep) + ")" + Regex.Escape(name) + @"(?![\w.-])", RegexOptions.IgnoreCase));
+                }
+                patterns.Add(new Regex(@"([\\/]Users[\\/]+)" + Regex.Escape(name) + @"(?![\w.-])", RegexOptions.IgnoreCase));
             }
-            patterns.Add(new Regex(@"([\\/]Users[\\/]+)" + Regex.Escape(user) + @"(?![\w.-])", RegexOptions.IgnoreCase));
             return patterns;
+        }
+
+        // launcher.ini without the Saves tab's notes (save_note.*: the player's own words, 1.4 review).
+        public static string NoNotes(string ini)
+        {
+            StringBuilder b = new StringBuilder();
+            foreach (string line in ini.Split('\n'))
+                if (!line.TrimStart().StartsWith("save_note.", StringComparison.OrdinalIgnoreCase)) b.Append(line).Append('\n');
+            return b.ToString().TrimEnd('\n') + (ini.EndsWith("\n") ? "\n" : "");
         }
 
         // Scrub for the logs the launcher writes line by line (precompile.log and the game's larp-*.log; issue #309: the
@@ -70,9 +93,10 @@ namespace Larp
         public static Func<string, string> LineScrub(string user, string profile)
         {
             List<Regex> patterns = Patterns(user, profile);
+            List<string> names = Names(user, profile);
             return delegate(string line)
             {
-                if (line == null || patterns.Count == 0 || line.IndexOf(user, StringComparison.OrdinalIgnoreCase) < 0) return line;
+                if (line == null || patterns.Count == 0 || !names.Exists(n => line.IndexOf(n, StringComparison.OrdinalIgnoreCase) >= 0)) return line;
                 foreach (Regex r in patterns) line = r.Replace(line, "$1<user>");
                 return line;
             };
@@ -100,6 +124,7 @@ namespace Larp
                     string text;
                     using (FileStream r = new FileStream(f.Value, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     using (StreamReader sr = new StreamReader(r, Encoding.UTF8)) text = sr.ReadToEnd();
+                    if (f.Key.Equals("launcher.ini", StringComparison.OrdinalIgnoreCase)) text = NoNotes(text);
                     Entry(z, f.Key, Scrub(text, user, profile));
                 }
                 KeyValuePair<string, string> ini = files.Find(f => f.Key.Equals("settings.ini", StringComparison.OrdinalIgnoreCase));
@@ -122,9 +147,9 @@ namespace Larp
             s.AppendLine("Launcher: " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
             try { if (buildTxt != null && File.Exists(buildTxt)) s.AppendLine("Build: " + File.ReadAllLines(buildTxt)[0]); } catch (Exception) { }
             s.AppendLine("larp.exe: " + (larp ?? "not found"));
-            // The program Play started this session (1.4: larp.exe or larp-v3.exe, CpuLevel.cs).
+            // The program Play started this session (1.4: larp.exe or larp-avx2.exe, CpuLevel.cs).
             CpuLevel.Choice cpu = CpuLevel.Last;
-            s.AppendLine("CPU build: " + (cpu != null ? cpu.Line : larp == null ? "no larp.exe" : "not chosen yet this session (" + (File.Exists(CpuLevel.V3Beside(larp)) ? "" : "no ") + CpuLevel.V3Name + " beside larp.exe)"));
+            s.AppendLine("CPU build: " + (cpu != null ? cpu.Line : larp == null ? "no larp.exe" : "not chosen yet this session (" + (File.Exists(CpuLevel.AvxBeside(larp)) ? "" : "no ") + CpuLevel.AvxName + " beside larp.exe)"));
             s.AppendLine("Windows: " + Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName") + " " + Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion")
                 + " (build " + Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild") + "." + Reg(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "UBR") + ")");
             s.AppendLine("Processor: " + Reg(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").Trim() + ", " + Environment.ProcessorCount + " threads");

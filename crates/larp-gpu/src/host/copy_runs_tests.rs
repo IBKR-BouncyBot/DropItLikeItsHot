@@ -72,3 +72,14 @@ fn copy_runs_matches_reference_fuzz() {
         assert_eq!(actual, expected, "fuzz case failed: {case:?}");
     }
 }
+
+/// `LARP_AMD_COPY_BARRIER_GUARD`: one list with barriers only when batching is on, there is more
+/// than one run, and the barrier is allowed; one run never needs one.
+#[test]
+fn copy_runs_share_a_list_only_where_the_barrier_is_allowed() {
+    assert!(copy_one_list(true, 3, true));
+    assert!(!copy_one_list(true, 3, false));
+    assert!(!copy_one_list(false, 3, true));
+    assert!(!copy_one_list(true, 1, true));
+    assert!(!copy_one_list(true, 1, false));
+}

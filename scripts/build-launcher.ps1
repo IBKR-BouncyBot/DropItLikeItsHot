@@ -4,6 +4,10 @@
 # The launcher starts larp.exe from its own folder or a bin folder beside it: copy dilih-stable.exe there
 # (into a package's bin\, beside larp.exe, or into the package's folder above bin\). Build larp first: its
 # build makes the icon (target\icon\larp.ico).
+#   -Programs <file>  larp.exe's and larp-avx2.exe's SHA-256 (sha256sum's format), built into the launcher: it starts
+#                     either as administrator only when the file there still has it (launcher\AdminRun.cs). The
+#                     package script passes it; a launcher built without it (a development build) checks nothing.
+param([string]$Programs)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -23,6 +27,11 @@ $classic = Join-Path $repo 'crates\larp-hle\src\modules\gameinput\bindings-class
 $switches = Join-Path $repo 'launcher\known-switches.txt'
 # The package's default settings.ini (1.4), for a user folder that has none and no install to take it from (Seed.cs).
 $settings = Join-Path $repo 'package\data\7952987A\settings.ini'
-& $csc -nologo -target:winexe -platform:x64 -optimize+ "-out:$exe" @iconArg "-resource:$bindings,bindings.txt" "-resource:$classic,bindings-classic.txt" "-resource:$switches,known-switches.txt" "-resource:$settings,settings.ini" -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll -r:System.IO.Compression.dll -r:System.IO.Compression.FileSystem.dll -r:System.Management.dll (Join-Path $repo 'launcher\*.cs')
+$programsArg = @()
+if ($Programs) {
+    if (-not (Test-Path $Programs)) { throw "no $Programs" }
+    $programsArg = @("-resource:$Programs,programs.sha256")
+}
+& $csc -nologo -target:winexe -platform:x64 -optimize+ "-out:$exe" @iconArg @programsArg "-resource:$bindings,bindings.txt" "-resource:$classic,bindings-classic.txt" "-resource:$switches,known-switches.txt" "-resource:$settings,settings.ini" -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll -r:System.IO.Compression.dll -r:System.IO.Compression.FileSystem.dll -r:System.Management.dll (Join-Path $repo 'launcher\*.cs')
 if ($LASTEXITCODE -ne 0) { throw 'the launcher did not compile' }
 "built $exe"

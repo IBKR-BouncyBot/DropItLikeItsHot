@@ -1059,15 +1059,18 @@ impl HostPipeline {
         };
         // Made only once the pipeline is known not to be passed over
         // (`super::blobs::pass_over_if_on_disk`).
+        // (`LARP_ROOT_SIG_DEDUP`: one object for the same bytes, `super::rootsigs`)
         let create_root = || -> Option<ID3D12RootSignature> {
-            // SAFETY: a root signature D3D12 serialized above.
-            match unsafe { host.device.CreateRootSignature(0, &root_sig) } {
-                Ok(root) => Some(root),
-                Err(e) => {
-                    tracing::warn!(error = %e, ?shaders, "host root signature: refused");
-                    None
+            super::rootsigs::shared(&root_sig, || {
+                // SAFETY: a root signature D3D12 serialized above.
+                match unsafe { host.device.CreateRootSignature(0, &root_sig) } {
+                    Ok(root) => Some(root),
+                    Err(e) => {
+                        tracing::warn!(error = %e, ?shaders, "host root signature: refused");
+                        None
+                    }
                 }
-            }
+            })
         };
         // Only names the cached blobs from here on (cnf-1207: the blobs' places are part of the name).
         let mut root_blob = root_sig.clone();

@@ -72,8 +72,8 @@ generation, Reflex and the driver profile are used where the driver and the mode
 
   | Switch | What | From |
   |---|---|---|
-  | `LARP_LOOP_EXIT` | A loop's iteration limit leaves through the loop's exit instead of a return in the latch. AMD's compiler kept every value live through such loops (256 VGPRs and spills, 144 without). | cool_fox 6becc5fc2 via homie amd-test ca64b8f7f |
-  | `LARP_JOIN_EDGES` | Empty edge blocks are left out, so a loop has one exit block. Exact (144 to 72 VGPRs on one program). | cool_fox 1e316adbe via ca64b8f7f |
+  | `LARP_LOOP_EXIT` | On every card since dilih-stable 1.4.1 (also under Wine). A loop's iteration limit leaves through the loop's exit instead of a return in the latch. AMD's compiler kept every value live through such loops (256 VGPRs and spills, 144 without). | cool_fox 6becc5fc2 via homie amd-test ca64b8f7f |
+  | `LARP_JOIN_EDGES` | On every card since dilih-stable 1.4.1 (also under Wine). Empty edge blocks are left out, so a loop has one exit block. Exact (144 to 72 VGPRs on one program). | cool_fox 1e316adbe via ca64b8f7f |
   | `LARP_MAD64_CARRY_DWORDS` | The `v_mad_u64_u32` carry is compared dword by dword. AMD's compiler got the 64-bit compare wrong in 124 of 324 cases on an RX 7900 XT. Exact everywhere. | DILIH 79c0c93f9 |
   | `LARP_I64_COMPARE_DWORDS` | Every 64-bit integer compare (`v_cmp_*_u64`/`_i64`) is made dword by dword, high first. AMD's compiler orders 64-bit integers as if their dwords were swapped when the operands share a dword (RX 9070, gfx1036, R9700). Exact everywhere. | tomasoft/larp 1c7f13e89 (Tom Stefanou, after Victory-Nvidia-optimized) |
   | `LARP_BVH_FENCES` | A device memory fence before each atomic in the console's BVH builder programs. | Belobug's AMD fork 72e748ea, Darner `builder_fences`, homie amd-test 63a8adf4b |

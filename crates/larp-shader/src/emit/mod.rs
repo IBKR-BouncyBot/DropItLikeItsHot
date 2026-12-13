@@ -232,14 +232,18 @@ pub fn nv_user_zero() -> bool {
         && !*OFF.get_or_init(|| std::env::var("LARP_NV_USER_ZERO").is_ok_and(|v| v.trim() == "0"))
 }
 
-/// A switch for AMD's compiler ([`amd_default`]); `asked` keeps what the environment says.
-fn amd_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> bool {
-    let asked = *asked.get_or_init(|| match std::env::var(name).ok().as_deref().map(str::trim) {
+/// What the environment says of switch `name` (`1` / `0`, else nothing), kept in `asked`.
+fn asked_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> Option<bool> {
+    *asked.get_or_init(|| match std::env::var(name).ok().as_deref().map(str::trim) {
         Some("1") => Some(true),
         Some("0") => Some(false),
         _ => None,
-    });
-    amd_default(asked, HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed), on_wine())
+    })
+}
+
+/// A switch for AMD's compiler ([`amd_default`]); `asked` keeps what the environment says.
+fn amd_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> bool {
+    amd_default(asked_switch(asked, name), HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed), on_wine())
 }
 
 /// `LARP_LOOP_EXIT`: a loop whose back edge is a block of its own (a latch reached from one
@@ -249,12 +253,12 @@ fn amd_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> bool {
 /// loop made AMD's compiler keep the values of the whole program live through its loops
 /// (CS_Gather_Classified_19: 256 VGPRs and spills, 144 without). A lane stopped by the limit
 /// then goes on after the loop (a pixel lane is no longer discarded there). On by default on
-/// AMD cards on Windows (measured on an RX 7900 XT; [`amd_default`]); `0` / `1` say
-/// otherwise. Part of the translation: the shader cache keys on it ([`crate::SWITCHES`], and
-/// its value as this host takes it). Ported from cool_fox 6becc5fc2 (homie amd-test ca64b8f7f).
+/// every card (measured first on an RX 7900 XT); `0` turns it off. Part of the translation:
+/// the shader cache keys on it ([`crate::SWITCHES`], and its value as this host takes it).
+/// Ported from cool_fox 6becc5fc2 (homie amd-test ca64b8f7f).
 pub fn loop_exit() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    amd_switch(&ASKED, "LARP_LOOP_EXIT")
+    asked_switch(&ASKED, "LARP_LOOP_EXIT").unwrap_or(true)
 }
 
 /// `LARP_F16_HOST_ROUND`: a 16-bit float result rounded to nearest even is narrowed by the
@@ -267,6 +271,46 @@ pub fn loop_exit() -> bool {
 pub fn f16_host_round() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("LARP_F16_HOST_ROUND").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`fast_fp`] as if `LARP_FAST_FP` were unset or `1`
+    /// (`Some(true)`) or `0` (`Some(false)`), whatever the environment says.
+    pub(crate) static TEST_FAST_FP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_FAST_FP` (on since 1.4.1; `0` or `off` turns it off, [`on_by_default`]): vodka's `FAST_FP` and
+/// `FAST_MUL_LEGACY` lowering (`lower/levers.rs`'s module comment, `bitcode/fastfp.rs`).
+/// With `0`, every translation is the same, byte for byte, as 1.4's. Part of the
+/// translation: the shader cache keys on it.
+pub(crate) fn fast_fp() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FAST_FP.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| on_by_default(std::env::var("LARP_FAST_FP").ok().as_deref()))
+}
+
+/// A translation switch's value where the switch is on by default (`LARP_FAST_FP`,
+/// `LARP_VODKA_PASSES`, `LARP_MESH_EXACT`, since 1.4.1): off with `0`, `off`, `false`, `no` or
+/// an empty value (trimmed, any case), else on; unset is on. The words of
+/// `larp_core::switch::value_on_by_default`, which this crate does not depend on.
+fn on_by_default(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no"))
+}
+
+#[cfg(test)]
+#[test]
+fn fast_fp_is_on_unless_turned_off() {
+    assert!(on_by_default(None));
+    for on in ["1", " 1 ", "on", "ON", "true", "yes"] {
+        assert!(on_by_default(Some(on)), "{on:?}");
+    }
+    for off in ["0", " 0 ", "0\r", "off", " OFF ", "false", "no", ""] {
+        assert!(!on_by_default(Some(off)), "{off:?}");
+    }
 }
 
 #[cfg(test)]
@@ -329,12 +373,12 @@ pub fn lds_one_half() -> bool {
 /// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
 /// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
 /// compiler joined behind per-lane flags (CS 8cb27ccf 144 -> 72 VGPRs, 57724872 96 -> 45).
-/// Exact: no instruction moves. On by default on AMD cards on Windows (measured on an RX
-/// 7900 XT; [`amd_default`]); `0` / `1` say otherwise. Part of the translation: the shader
-/// cache keys on it. Ported from cool_fox 1e316adbe (homie amd-test ca64b8f7f).
+/// Exact: no instruction moves. On by default on every card (measured first on an RX 7900
+/// XT); `0` turns it off. Part of the translation: the shader cache keys on it (and on its
+/// value as this host takes it). Ported from cool_fox 1e316adbe (homie amd-test ca64b8f7f).
 pub fn join_edges() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    amd_switch(&ASKED, "LARP_JOIN_EDGES")
+    asked_switch(&ASKED, "LARP_JOIN_EDGES").unwrap_or(true)
 }
 
 /// `LARP_MAD64_CARRY_DWORDS`: the carry out of `v_mad_u64_u32` (`r < c` unsigned, `r` the low
@@ -416,20 +460,43 @@ fn amd_switches_default_on_amd_windows_only() {
 ///   its loops (only with `LARP_DXIL_OPT=1`, whatever the number), 512 more
 ///   constant identities (only when asked: by number, or by `LARP_DXIL_OPT=1`),
 ///   1024 PR #272's exact integer folds (only when asked: by number, or by
-///   `LARP_DXIL_EXACT=1`).
+///   `LARP_DXIL_EXACT=1`), 2048 heap indices of uniform and non-uniform handles
+///   kept apart by 4, 16 and 64 (only when asked: by number, or by
+///   `LARP_HEAP_INDEX_GUARD=1`).
 ///
 /// `LARP_DXIL_OPT=1` adds 256 and 512 to what `LARP_SHADER_OPT` gives;
-/// `LARP_DXIL_EXACT=1` adds 1024.
+/// `LARP_DXIL_EXACT=1` adds 1024; `LARP_HEAP_INDEX_GUARD=1` adds 2048.
+///
+/// The passes ported from vodka (`bitcode::opt::VODKA`: all of them by
+/// `LARP_VODKA_PASSES`, on since 1.4.1 unless `0`, added to whatever
+/// `LARP_SHADER_OPT` gives; or by number with `LARP_VODKA_PASSES=0`): 4096 a first-lane loop
+/// whose payload the loop does not make, 8192 reads of consecutive dwords as
+/// one, 16384 a lookup loop shared out over the lanes (compute programs of
+/// waves of 32), 32768 heap handles made once above the blocks that make
+/// them, 65536 first-lane reads of values every lane holds alike, 131072 raw
+/// reads of the dwords used, 262144 branches and jumps through empty blocks,
+/// 524288 small two-armed branches as selects, 1048576 blocks reached by one
+/// jump joined, 2097152 selects of selects, 4194304 barriers in a row.
 ///
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
 pub fn shader_opt() -> u32 {
+    #[cfg(test)]
+    if let Some(passes) = TEST_SHADER_OPT.get() {
+        return passes;
+    }
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let all = *PASSES.get_or_init(|| {
         let more = std::env::var("LARP_DXIL_OPT").is_ok_and(|v| v.trim() == "1");
         let asked = parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref());
         // The loop pass moves code where it did not run: an A/B of its own, not in an "every pass" number.
         let asked = if more { asked | bitcode::opt::DXIL_OPT } else { asked & !bitcode::opt::LICM };
+        let asked = if heap_index_guard_on() { asked | bitcode::opt::APART } else { asked };
+        let asked = if vodka_passes_on(std::env::var("LARP_VODKA_PASSES").ok().as_deref()) {
+            asked | bitcode::opt::VODKA
+        } else {
+            asked
+        };
         if dxil_exact_on() { asked | bitcode::opt::EXACT } else { asked }
     });
     // A program [`by_hash`]'s `OPT_PASSES` names: held to its entry's passes too.
@@ -451,6 +518,26 @@ fn parse_dxil_exact(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1")
 }
 
+/// `LARP_HEAP_INDEX_GUARD=1` (off): [`bitcode::opt::APART`] for every program, so the
+/// clean-up never merges the view-heap index of a uniform handle with that of a non-uniform
+/// one (AMD `amdxc64` `+0x861b9f`, LarpCity #1723; from LarpCeption). Part of the
+/// translation: in [`crate::SWITCHES`].
+fn heap_index_guard_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_HEAP_INDEX_GUARD").is_ok_and(|v| v.trim() == "1"))
+}
+
+#[cfg(test)]
+#[test]
+fn heap_index_guard_is_off_unless_asked() {
+    assert_eq!(parse_shader_opt(None) & bitcode::opt::APART, 0);
+    assert_eq!(bitcode::opt::DEFAULT & bitcode::opt::APART, 0);
+    // The default passes' number (in the shader cache key) is as before the guard.
+    assert_eq!(bitcode::opt::DEFAULT, 127);
+    // ... but a number may ask for it.
+    assert_eq!(parse_shader_opt(Some("2175")), bitcode::opt::DEFAULT | bitcode::opt::APART);
+}
+
 #[cfg(test)]
 #[test]
 fn dxil_exact_is_off_unless_one() {
@@ -461,6 +548,64 @@ fn dxil_exact_is_off_unless_one() {
     // Not in the passes an unset `LARP_SHADER_OPT` gives.
     assert_eq!(parse_shader_opt(None) & bitcode::opt::EXACT, 0);
     assert_eq!(bitcode::opt::DEFAULT & bitcode::opt::EXACT, 0);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The passes [`shader_opt`] gives on this thread, over the switches (tests).
+    pub(crate) static TEST_SHADER_OPT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_VODKA_PASSES` (on since 1.4.1; `0` or `off` turns it off, [`on_by_default`]): [`shader_opt`] adds every pass
+/// ported from vodka (`bitcode::opt::VODKA`) to what `LARP_SHADER_OPT` gives. With `0`, the
+/// passes are 1.4's (or the number's). Part of the translation: in [`crate::SWITCHES`].
+fn vodka_passes_on(value: Option<&str>) -> bool {
+    on_by_default(value)
+}
+
+#[cfg(test)]
+#[test]
+fn vodka_passes_are_on_unless_turned_off() {
+    assert!(vodka_passes_on(None));
+    assert!(vodka_passes_on(Some(" 1 ")));
+    assert!(vodka_passes_on(Some("on")));
+    assert!(!vodka_passes_on(Some("0")));
+    assert!(!vodka_passes_on(Some(" 0 ")));
+    assert!(!vodka_passes_on(Some("off")));
+    // Not in the passes an unset `LARP_SHADER_OPT` gives, which are 1.4's: [`shader_opt`]
+    // adds them from `LARP_VODKA_PASSES`, not from `DEFAULT`.
+    assert_eq!(parse_shader_opt(None) & bitcode::opt::VODKA, 0);
+    assert_eq!(bitcode::opt::DEFAULT, 0x7F);
+    assert_eq!(parse_shader_opt(None), 0x7F);
+    // By number: each of them alone.
+    assert_eq!(parse_shader_opt(Some("4096")), bitcode::opt::WATERFALL);
+    assert_eq!(parse_shader_opt(Some("0x400000")), bitcode::opt::BARRIERS);
+    // (2048 is the heap index guard's, `APART`, on its own branch.)
+    assert_eq!(bitcode::opt::VODKA & 0x0FFF, 0);
+}
+
+/// `LARP_SHADER_D2=1` (Atlas Loom C47/C64/C65B, adapted from jaylikesbunda/VIKit): the exact
+/// D2 DXIL passes (`BARRIER`, `LDSRANGE`, `WAVESPLIT`, `DESCHOIST`, `MEMFENCE`) in
+/// `bitcode::d2`, after the passes `LARP_SHADER_OPT` and `LARP_VODKA_PASSES` give. On by
+/// default; `0`, `off` or `false` turn it off, and then every translation is the same as
+/// without the passes, byte for byte. Part of the translation: in [`crate::SWITCHES`], so the
+/// shader cache keys on it.
+pub(crate) fn shader_d2() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("LARP_SHADER_D2").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false"))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn shader_d2_bits_are_their_own() {
+    // The D2 passes' test bits (`bitcode::opt::D2_TEST`) are no bit of a real pass: a test
+    // that asks for vodka's passes or `ALL` does not run D2, nor D2's test vodka's.
+    assert_eq!(bitcode::opt::D2_TEST & bitcode::opt::ALL, 0);
+    assert_eq!(bitcode::opt::D2_TEST & bitcode::opt::VODKA, 0);
+    assert_eq!(bitcode::opt::D2_TEST & bitcode::opt::APART, 0);
+    assert_eq!(parse_shader_opt(Some("0x7FFFFFFF")) & bitcode::opt::D2_TEST, 0);
 }
 
 /// `LARP_SHADER_OPT`'s value; every pass but `LARP_DXIL_OPT`'s and

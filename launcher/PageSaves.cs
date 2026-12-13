@@ -1,8 +1,10 @@
 ﻿// The Saves tab (1.4, the save manager): the game's save slots with the label the game gave each (the mission's name,
 // "(Autosave) ..."), date and size, the newest marked; per slot Play this save (how: the game's Load menu), Export,
-// Duplicate, Delete (into the backups, never gone) and a note of the player's own; save sets (named groups of saves,
-// switched with a backup first); Back up all, Restore a backup, Import (a zip or a folder, refused unless it is laid out
-// as the game's saves are), Open saves folder and Bring saves from another build. Every change makes a backup of all
+// Duplicate, Copy from another folder (another saves folder's slots, picked, into free slots here), Delete (into the
+// backups, never gone) and a note of the player's own; save sets (named groups of saves, switched with a backup first);
+// Back up all, Restore a backup, Import (a zip or a folder, refused unless it is laid out
+// as the game's saves are) and Open saves folder (owner 12-12: Bring saves from another build is gone; Copy from another
+// folder is the one way in here, Settings > Game & Folders > Bring over the whole folder's). Every change makes a backup of all
 // the saves first (Saves.cs). Nothing while larp runs. Side by side on a wide window.
 using System;
 using System.Collections.Generic;
@@ -48,9 +50,7 @@ namespace Larp
                 Do("Back up all", BackUpSaves, "Copies every save into a new folder of the backups folder (%LOCALAPPDATA%\\dilih-stable\\backups). Nothing is changed."),
                 Do("Restore a backup…", RestoreSaves, "Puts a backup's saves in place of the ones there now (or one slot's backup back beside them), after asking. The saves there now are backed up first: nothing is deleted." + closed),
                 Do("Import…", ImportSave, "Brings in a save from a zip (as Export makes) or a folder. It is checked first: anything not laid out as the game's saves are is refused, so the game never ignores your saves. The saves there now are backed up first." + closed),
-                Do("Open saves folder", delegate { OpenFolder(SavesDir()); }, "The game's saves, in Explorer."),
-                Do("Bring saves from another build…", delegate { CarryOver.Pick(this, store, delegate(string said) { Carried(said); ListSaves(); }); },
-                    "Saves of a folder of a version before 1.4, copied into your user folder when it has none yet (your saves are never overwritten), and if you like its compiled pipelines and keys."));
+                Do("Open saves folder", delegate { OpenFolder(SavesDir()); }, "The game's saves, in Explorer."));
             buttons.Same = false;
             buttons.Min = 140;
             Label where = Theme.Label("", Theme.Small, Theme.Dim);
@@ -64,6 +64,7 @@ namespace Larp
             slotsCard.Gap = 8;
             Label count = Theme.Label("", Theme.Strong, Theme.Text);
             slotList = new ListBox();
+            slotList.AccessibleName = "Save slots";
             slotList.BorderStyle = BorderStyle.None; slotList.BackColor = Theme.Panel; slotList.ForeColor = Theme.Text; slotList.Font = Theme.Body;
             slotList.IntegralHeight = false; slotList.Height = Theme.S(240);
             slotList.HandleCreated += delegate { Theme.DarkScroll(slotList); };
@@ -74,6 +75,7 @@ namespace Larp
                 Do("Play this save…", PlaySave, "How to play the slot picked: the game's Continue takes your newest save; any other is loaded from the game's own Load menu (the launcher never changes a save)."),
                 Do("Export…", ExportSave, "The slot picked into a zip you choose (to keep, or for another PC). Nothing is changed."),
                 Do("Duplicate", DuplicateSave, "A copy of the slot picked in the first free slot (the saves are backed up first)." + closed),
+                Do("Copy from another folder…", CopySlotsIn, "Save slots from another folder (an older dilih-stable or larp-dilih folder, its data folder, a backup or a save set): pick the slots, and each is copied into a free slot here. Nothing is replaced, nothing in the other folder changes, and the saves here are backed up first." + closed),
                 Do("Delete…", DeleteSave, "Moves the slot picked into the backups folder, after a backup of all: Restore a backup puts it back." + closed),
                 Do("Note…", NoteSave, "A note of your own on the slot picked, shown here only (kept in the launcher's settings, not in the save)."));
             slotButtons.Same = false; slotButtons.Min = 100;
@@ -250,6 +252,76 @@ namespace Larp
             ChangeSaves("Duplicate", delegate { Saves.Duplicate(SavesDir(), s, free, Saves.BackupsDir, DateTime.Now); return "\"" + s.Shown + "\" copied to slot " + free.Substring(4) + " (the saves were backed up first)."; });
         }
 
+        // Copy from another folder: the slots of another saves folder, picked, each copied into a free slot here
+        // (Saves.CopyIn, after a backup of all). Ported from Nipeno's launcher 1.3.4 (Copy save slots from another
+        // folder), which copied every slot over the ones of the same name; here only into free slots, never over one.
+        void CopySlotsIn()
+        {
+            const string title = "Copy save slots";
+            if (SavesLocked() != null) { Ask.Tell(this, title, SavesLocked()); return; }
+            string dir = null;
+            using (FolderBrowserDialog d = new FolderBrowserDialog { Description = "The folder to copy save slots from: an older dilih-stable or larp-dilih folder, its data folder, a backup or a save set.", ShowNewFolderButton = false })
+                if (d.ShowDialog(this) == DialogResult.OK) dir = d.SelectedPath;
+            if (dir == null) return;
+            string from = Saves.FindIn(dir);
+            if (from == null) { Ask.Tell(this, title, "No save slots were found in " + dir + " (looked in data\\7952987A\\saves, 7952987A\\saves, saves and the folder itself). Pick the other version's folder itself."); return; }
+            if (Saves.SameFolder(from, SavesDir())) { Ask.Tell(this, title, "That is the game's own saves folder here: Duplicate copies a slot within it."); return; }
+            List<Saves.Slot> theirs = Saves.List(from).FindAll(s => s.IsSlot);
+            List<string> free = Saves.FreeSlots(Saves.HomeConfig(SavesDir()));
+            if (free.Count == 0) { Ask.Tell(this, title, "Every slot here is in use (0 to 14): delete or export one first."); return; }
+            List<int> picked = PickMany(title, "Which slots? (" + free.Count + " free here)", theirs.ConvertAll(s => s.Shown + "   \u00b7   " + s.When.ToString("yyyy-MM-dd HH:mm") + "   \u00b7   " + Saves.Bytes(s.Size)).ToArray());
+            if (picked == null || picked.Count == 0) return;
+            if (picked.Count > free.Count) { Ask.Tell(this, title, "Only " + free.Count + " slot" + (free.Count == 1 ? " is" : "s are") + " free here: pick fewer, or delete or export some first."); return; }
+            List<Saves.Slot> chosen = picked.ConvertAll(i => theirs[i]);
+            List<string> lines = new List<string>();
+            for (int i = 0; i < chosen.Count; i++) lines.Add(chosen[i].Shown + " \u2192 slot " + free[i].Substring(4));
+            if (!Ask.Show(this, new Question
+                {
+                    Title = title, Does = "Copies " + chosen.Count + " save slot" + (chosen.Count == 1 ? "" : "s") + " from " + from + " into free slots here.",
+                    Why = "Only free slots are used: none of your saves is replaced. The saves here are backed up first, and nothing in the other folder changes.",
+                    Changes = string.Join("\n", lines.ToArray()), Undo = "Delete the copies, or Restore a backup (before copy-in)",
+                    Details = from + "\n\u2192 " + SavesDir(), Go = "Copy", Stay = "Cancel"
+                })) return;
+            ChangeSaves(title, delegate { return "Copied: " + string.Join(", ", Saves.CopyIn(SavesDir(), chosen, Saves.BackupsDir, DateTime.Now).ToArray()) + " (the saves were backed up first)."; });
+        }
+
+        // A dark list of `lines` to tick any of; the ticked indexes (null: cancelled).
+        List<int> PickMany(string title, string head, string[] lines)
+        {
+            using (Form f = new Form())
+            {
+                f.Text = title;
+                f.FormBorderStyle = FormBorderStyle.FixedDialog;
+                f.MaximizeBox = false; f.MinimizeBox = false; f.ShowInTaskbar = false;
+                f.StartPosition = FormStartPosition.CenterParent;
+                f.BackColor = Theme.Base;
+                f.AutoScaleMode = AutoScaleMode.None;
+                f.HandleCreated += delegate { Theme.DarkFrame(f.Handle); };
+                Label top = Theme.Label(head, Theme.Brand, Theme.Text);
+                CheckedListBox box = new CheckedListBox();
+                box.BorderStyle = BorderStyle.None; box.BackColor = Theme.Panel; box.ForeColor = Theme.Text; box.Font = Theme.Body;
+                box.IntegralHeight = false; box.CheckOnClick = true;
+                box.Items.AddRange(lines);
+                box.AccessibleName = head;
+                box.HandleCreated += delegate { Theme.DarkScroll(box); };
+                Button go = Theme.Button("Next", true), cancel = Theme.Button("Cancel", false);
+                int pad = Theme.S(20), w = Theme.S(480), bh = Flows.ButtonH;
+                top.Location = new Point(pad, pad);
+                box.SetBounds(pad, pad + top.PreferredHeight + Theme.S(12), w, Theme.S(240));
+                go.SetBounds(pad + w - Theme.S(110), box.Bottom + Theme.S(16), Theme.S(110), bh);
+                cancel.SetBounds(go.Left - Theme.S(118), go.Top, Theme.S(110), bh);
+                f.ClientSize = new Size(w + 2 * pad, go.Bottom + pad);
+                go.Click += delegate { f.DialogResult = DialogResult.OK; f.Close(); };
+                cancel.Click += delegate { f.Close(); };
+                f.AcceptButton = go; f.CancelButton = cancel;
+                f.Controls.AddRange(new Control[] { top, box, go, cancel });
+                if (f.ShowDialog(this) != DialogResult.OK) return null;
+                List<int> ticked = new List<int>();
+                foreach (int i in box.CheckedIndices) ticked.Add(i);
+                return ticked;
+            }
+        }
+
         void DeleteSave()
         {
             Saves.Slot s = Selected();
@@ -328,6 +400,7 @@ namespace Larp
                 said.MaximumSize = new Size(w, 0);
                 said.Location = new Point(pad, pad);
                 FieldBox box = new FieldBox(false);
+                Speak.Name(box.Box, title, text);
                 box.Box.Text = value;
                 box.SetBounds(pad, pad + said.PreferredSize.Height + Theme.S(12), w, Math.Max(Theme.S(32), Theme.Body.Height + Theme.S(14)));
                 Button go = Theme.Button("OK", true), cancel = Theme.Button("Cancel", false);
@@ -364,6 +437,7 @@ namespace Larp
                 f.HandleCreated += delegate { Theme.DarkFrame(f.Handle); };
                 Label top = Theme.Label(head, Theme.Brand, Theme.Text);
                 ListBox box = new ListBox();
+                box.AccessibleName = head;
                 box.BorderStyle = BorderStyle.None; box.BackColor = Theme.Panel; box.ForeColor = Theme.Text; box.Font = Theme.Body;
                 box.IntegralHeight = false;
                 box.Items.AddRange(lines);

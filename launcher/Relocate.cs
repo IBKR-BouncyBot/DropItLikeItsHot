@@ -1,16 +1,17 @@
-// The cache out of the install folder (1.4): %LOCALAPPDATA%\dilih-stable\cache is every version's, so an update starts
-// with the compiled pipelines of the version before. An install that still has a cache\ of its own (an older version's
-// unpacked over, or one kept there) is asked once a start, until it is answered:
-// - Move it: on the same drive a rename (instant); to another drive copied, the copy checked (file count and sizes),
-//   then the old one deleted. Into a user cache that has files already, only what it lacks is moved in.
-// - Keep it here: the Cache folder (cache_dir, Settings > Game & Folders) points at it. Offered first when the user
-//   folder's drive has under 25 GB free; the only answer when the cache would not fit there.
-// - Not now: runs keep using it where it is (Settings.CacheDefault) and the question comes again at the next start.
-// A new install on another drive than the user folder, with that drive short of space and no cache yet, is asked once
-// whether to keep the cache beside the install instead. C: is never filled without a word.
+﻿// The data and cache folders back in the install folder (owner 12-12: "data folder back in the install folder", as
+// before 1.4). 1.4.0 kept them in the user folder (%LOCALAPPDATA%\dilih-stable\data and \cache); a player who has them
+// there, and an install with none of its own yet (no saves in data\, no file in cache\), is asked once:
+// - Move here: on the same drive a rename (instant); to another drive copied, the copy checked (file count and sizes),
+//   then the old one deleted, only after the checked copy. What the install has there already is replaced when it is
+//   only the package's (its settings.ini as packaged, an empty cache\); anything else (a settings.ini the player
+//   changed) is moved aside into update\<name>-before-move-<date>\ first.
+//   Only when it fits: the install's drive keeps 2 GB free after the copy. Short of space (under 25 GB left), Keep is
+//   offered first and the question says why: a drive is never filled without a word.
+// - Keep using AppData: Settings > Game & Folders' Data folder and Cache folder (data_dir, cache_dir) point at them.
+// Closed without an answer: asked again at the next start; meanwhile runs use the user folder's (Settings.Default).
 //
-// Old files of the layout before 1.4 (larp-launcher.exe, configure.cmd, series-x.cmd, ...) left by a new version
-// unpacked over an older one are moved into update\old-files-<date>\ (Tidy): nothing is deleted.
+// Old program files of earlier versions and layouts (larp-launcher.exe, configure.cmd, series-x.cmd, bin\larp-v3.exe,
+// ...) left by a new version unpacked over an older one are deleted, by a known list only (Tidy).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -21,13 +22,14 @@ namespace Larp
 {
     static class Relocate
     {
-        public const long LowBytes = 25L << 30;   // the user folder's drive "short of space" under this
+        public const long LowBytes = 25L << 30;   // a drive "short of space" under this, after the move
         const long Margin = 2L << 30;             // room left after a copy
-        public const string AskedKey = "cache_place_asked";
+        public const string AskedKey = "install_folders";   // "moved" or "kept" once answered
 
+        // One folder to bring back: data or cache, from the user folder (Old) into the install (New).
         public class Plan
         {
-            public string Old, New;
+            public string Name, Old, New;
             public long Bytes, Free;
             public bool SameDrive, Low, Fits;
         }
@@ -38,81 +40,119 @@ namespace Larp
             catch (Exception) { return long.MaxValue; }
         }
 
-        static bool AnyFile(string dir)
+        static bool AnyFile(string dir) { return Files(dir) == true; }
+
+        // Whether `dir` has a file; null when that could not be read (1.4 review: never taken as "none" before a delete).
+        public static bool? Files(string dir)
         {
-            try { return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).GetEnumerator().MoveNext(); }
+            // foreach disposes the search (an open one keeps the folder from being moved).
+            try { if (Directory.Exists(dir)) foreach (string f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)) return true; return false; }
+            catch (IOException ex) { Store.Warn("the files in " + dir + " could not be listed", ex); return null; }
+            catch (UnauthorizedAccessException ex) { Store.Warn("the files in " + dir + " could not be listed", ex); return null; }
+        }
+
+        // Whether folder `dir` holds a `name` folder's own files: for data its saves (every install has the package's
+        // settings.ini), for the cache any file.
+        public static bool Has(string dir, string name) { return name == "data" ? CarryOver.HasSaves(dir) : AnyFile(dir); }
+
+        // What of the user folder to bring into install `install` (empty: nothing to ask): data\ and cache\ the player has
+        // not set elsewhere, with files in the user folder and none of the install's own.
+        public static List<Plan> Back(Store s, string install, Func<string, long> free)
+        {
+            string why;
+            return Back(s, install, free, out why);
+        }
+
+        // The same, with why there is nothing to ask (for the launcher's log; null when there is).
+        public static List<Plan> Back(Store s, string install, Func<string, long> free, out string why)
+        {
+            List<Plan> l = new List<Plan>();
+            List<string> skipped = new List<string>();
+            why = null;
+            if (s.Get(AskedKey, "").Length > 0) { why = "answered before (" + s.Get(AskedKey, "") + ")"; return l; }
+            foreach (string name in new string[] { "data", "cache" })
+            {
+                if (s.Get(name + "_dir", "").Length > 0) { skipped.Add(name + ": a folder of its own is set (" + s.Get(name + "_dir", "") + ")"); continue; }
+                string old = Path.Combine(Settings.UserDir(), name), here = Path.Combine(install, name);
+                if (Saves.SameFolder(old, here)) { skipped.Add(name + ": the install is the user folder"); continue; }
+                if (!AnyFile(old)) { skipped.Add(name + ": none in " + old); continue; }
+                if (Has(here, name)) { skipped.Add(name + ": the install has its own (" + here + ")"); continue; }
+                l.Add(new Plan { Name = name, Old = old, New = here, SameDrive = CarryOver.SameDrive(old, here), Bytes = CarryOver.Size(old) });
+            }
+            long need = 0, room = l.Count == 0 ? 0 : free(install);
+            foreach (Plan p in l) if (!p.SameDrive) need += p.Bytes;
+            foreach (Plan p in l) { p.Free = room; p.Fits = need == 0 || need + Margin < room; p.Low = need > 0 && room - need < LowBytes; }
+            if (l.Count == 0) why = string.Join("; ", skipped.ToArray());
+            return l;
+        }
+
+        // Keep using AppData: the Data and Cache folders set to the user folder's.
+        public static void Keep(Store s, List<Plan> l)
+        {
+            foreach (Plan p in l) s.Set(p.Name + "_dir", p.Old);
+            s.Set(AskedKey, "kept");
+            s.Save();
+        }
+
+        // Plan `p` moved (see the top); throws on a failure or OperationCanceledException, with nothing lost: a copy cut
+        // short is deleted and the old folder stays whole until its copy is checked. `now` names the set-aside folder.
+        public static void Move(Plan p, DateTime now, Action<long> copied, Func<bool> cancelled)
+        {
+            string aside = Path.Combine(Path.Combine(Path.GetDirectoryName(p.New), "update"), p.Name + "-before-move-" + now.ToString("yyyyMMdd-HHmmss"));
+            Action setAside = delegate
+            {
+                if (!Directory.Exists(p.New)) return;
+                // Nothing of the player's there (no file, or only the package's own settings.ini): replaced, not kept. Not
+                // readable: set aside like the player's.
+                bool? any = Files(p.New);
+                if (any == false || (any == true && OnlyPackaged(p.New))) { Directory.Delete(p.New, true); return; }
+                Directory.CreateDirectory(Path.GetDirectoryName(aside));
+                Directory.Move(p.New, aside);
+            };
+            Directory.CreateDirectory(Path.GetDirectoryName(p.New));
+            if (p.SameDrive)
+            {
+                setAside();
+                try { Directory.Move(p.Old, p.New); }
+                catch (Exception) { if (Directory.Exists(aside) && !Directory.Exists(p.New)) Directory.Move(aside, p.New); throw; }
+                copied(1);
+                return;
+            }
+            string temp = p.New + ".moving";
+            if (Directory.Exists(temp)) Directory.Delete(temp, true);   // ours, from a copy cut short
+            try
+            {
+                CarryOver.CopyTree(p.Old, temp, copied, cancelled);
+                string differs = Differs(p.Old, temp);
+                if (differs != null) throw new IOException("the copy differs (" + differs + "): " + p.Old + " stays where it was");
+            }
+            catch (Exception)
+            {
+                try { Directory.Delete(temp, true); } catch (Exception ex) { Store.Warn("a temporary copy could not be deleted", ex); }
+                throw;
+            }
+            setAside();
+            Directory.Move(temp, p.New);
+            Directory.Delete(p.Old, true);
+        }
+
+        // Whether every file under `dir` is a settings.ini equal to the package's (Seed.BuiltInIni; line ends aside).
+        public static bool OnlyPackaged(string dir)
+        {
+            string package = Seed.BuiltInIni();
+            if (string.IsNullOrEmpty(package)) return false;
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                    if (!string.Equals(Path.GetFileName(f), "settings.ini", StringComparison.OrdinalIgnoreCase) || !CarryOver.SameText(File.ReadAllText(f), package)) return false;
+                return true;
+            }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
         }
 
-        // The install's own cache\ to move into the user folder (null: a Cache folder is set, or the install has none).
-        public static Plan Find(Store s, string install, Func<string, long> free)
-        {
-            if (s.Get("cache_dir", "").Length > 0) return null;
-            string old = Path.Combine(install, "cache");
-            if (!AnyFile(old)) return null;
-            Plan p = new Plan { Old = old, New = Path.Combine(Settings.UserDir(), "cache") };
-            p.SameDrive = CarryOver.SameDrive(old, p.New);
-            p.Bytes = CarryOver.Size(old);
-            p.Free = free(p.New);
-            p.Low = !p.SameDrive && p.Free < LowBytes;
-            p.Fits = p.SameDrive || p.Bytes + Margin < p.Free;
-            return p;
-        }
-
-        // Keep it here: the Cache folder set to it.
-        public static void Keep(Store s, Plan p) { s.Set("cache_dir", p.Old); s.Save(); }
-
-        // The cache moved (see the top); throws on a failure or OperationCanceledException, with nothing lost: a copy cut
-        // short is deleted and the old cache stays whole until its copy is checked.
-        public static void Move(Plan p, Action<long> copied, Func<bool> cancelled)
-        {
-            if (Directory.Exists(p.New) && !AnyFile(p.New)) Directory.Delete(p.New, true);
-            Directory.CreateDirectory(Path.GetDirectoryName(p.New));
-            if (!Directory.Exists(p.New))
-            {
-                if (p.SameDrive) { Directory.Move(p.Old, p.New); return; }
-                string temp = p.New + ".moving";
-                if (Directory.Exists(temp)) Directory.Delete(temp, true);   // ours, from a copy cut short
-                try
-                {
-                    CarryOver.CopyTree(p.Old, temp, copied, cancelled);
-                    string differs = Differs(p.Old, temp);
-                    if (differs != null) throw new IOException("the copy differs (" + differs + "): the cache stays where it was");
-                }
-                catch (Exception)
-                {
-                    try { Directory.Delete(temp, true); } catch (Exception) { }
-                    throw;
-                }
-                Directory.Move(temp, p.New);
-                Directory.Delete(p.Old, true);
-                return;
-            }
-            // Into a user cache with files: what it lacks, file by file; the rest of the old cache (what both have) goes.
-            foreach (string f in Directory.GetFiles(p.Old, "*", SearchOption.AllDirectories))
-            {
-                if (cancelled()) throw new OperationCanceledException();
-                string dest = Path.Combine(p.New, f.Substring(p.Old.Length).TrimStart('\\'));
-                if (File.Exists(dest)) continue;
-                Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                long n = new FileInfo(f).Length;
-                if (p.SameDrive) File.Move(f, dest);
-                else
-                {
-                    string temp = dest + ".moving";
-                    if (File.Exists(temp)) File.Delete(temp);
-                    File.Copy(f, temp);
-                    if (new FileInfo(temp).Length != n) { File.Delete(temp); throw new IOException("the copy of " + f + " differs: the rest of the cache stays where it was"); }
-                    File.Move(temp, dest);
-                    File.Delete(f);
-                }
-                copied(n);
-            }
-            Directory.Delete(p.Old, true);
-        }
-
-        // Where two folders' files differ: their count, or a file missing or of another size (null: none).
+        // Where two folders' files differ: their count, or a file missing or of other contents (null: none; 1.4 review:
+        // compared byte for byte by their SHA-256, not by size, before the old folder is deleted).
         public static string Differs(string a, string b)
         {
             string[] x = Directory.GetFiles(a, "*", SearchOption.AllDirectories), y = Directory.GetFiles(b, "*", SearchOption.AllDirectories);
@@ -120,103 +160,158 @@ namespace Larp
             foreach (string f in x)
             {
                 string g = Path.Combine(b, f.Substring(a.Length).TrimStart('\\'));
-                if (!File.Exists(g) || new FileInfo(g).Length != new FileInfo(f).Length) return f.Substring(a.Length).TrimStart('\\');
+                if (!Seed.SameFile(f, g)) return f.Substring(a.Length).TrimStart('\\');
             }
             return null;
-        }
-
-        // A new install whose drive is not the user folder's, that drive short of space and no cache yet: the cache folder
-        // to offer beside the install (null: nothing to offer, or asked before).
-        public static string Offer(Store s, string install, Func<string, long> free)
-        {
-            if (s.Get(AskedKey, "") == "1" || s.Get("cache_dir", "").Length > 0) return null;
-            string user = Path.Combine(Settings.UserDir(), "cache");
-            if (AnyFile(user) || CarryOver.SameDrive(install, user) || free(user) >= LowBytes) return null;
-            return Path.Combine(install, "cache");
         }
 
         static string Drive(string path) { return Path.GetPathRoot(Path.GetFullPath(path)).TrimEnd('\\'); }
 
         static string Gb(long n) { return string.Format("{0:0} GB", n / 1073741824.0); }
 
-        // The first start's question about the cache, if there is one; true: one was asked. `done` gets what happened.
-        public static bool FirstStart(IWin32Window owner, Store store, string install, Action<string> done)
+        // What the question says, and its buttons, for plans `l` into `install`.
+        public static string Text(List<Plan> l, string install, out string[] buttons)
         {
-            Plan p = Find(store, install, Free);
-            if (p != null)
+            List<string> what = new List<string>();
+            bool same = true;
+            foreach (Plan p in l) { what.Add((p.Name == "data" ? "your saves and settings (data\\, " : "the shader cache (cache\\, ") + CarryOver.Bytes(p.Bytes) + ")"); same &= p.SameDrive; }
+            Plan any = l[0];
+            string text = "dilih-stable keeps its data\\ and cache\\ in its own folder again, as before 1.4: " + install + ". "
+                + "Yours are still in " + Settings.UserDir() + " (from 1.4.0): " + string.Join(" and ", what.ToArray()) + ".\n\n"
+                + "Move here: " + (same ? "same drive, instant." : "copied to " + Drive(install) + ", checked, then deleted in " + Settings.UserDir() + ".")
+                + "\nKeep using AppData: Settings > Game & Folders' Data folder and Cache folder point at them; nothing moves.";
+            if (!any.Fits) text += "\n\nThey do not fit on " + Drive(install) + " (" + Gb(any.Free) + " free): only Keep using AppData.";
+            else if (any.Low) text += "\n\n" + Drive(install) + " would have under " + Gb(LowBytes) + " left (" + Gb(any.Free) + " free now), and the cache grows to several GB.";
+            text += "\nNot now (or closing this window): nothing changes, and you are asked again at the next start.";
+            buttons = !any.Fits ? new[] { "Keep using AppData", NotNow } : any.Low ? new[] { "Keep using AppData", "Move here", NotNow } : new[] { "Move here", "Keep using AppData", NotNow };
+            return text;
+        }
+
+        // The question's third answer (1.4 test, owner 12-12: closing it was not clearly "later"): nothing changes, asked again.
+        public const string NotNow = "Not now";
+
+        // The start's question, if there is one; true: it was asked. `said` gets what happened when nothing moved, `moved`
+        // when something did (a cache moved: the launcher's Carried, 1.4 review: not for Keep or larp running).
+        public static bool Ask(IWin32Window owner, Store store, string install, Action<string> said, Action<string> moved)
+        {
+            string why;
+            List<Plan> l = Back(store, install, Free, out why);
+            if (l.Count == 0)
             {
-                if (CpuLevel.Running()) return false;
-                string to = Drive(p.New), here = Drive(p.Old);
-                string text = "From 1.4 on, dilih-stable keeps the shader cache in " + p.New + ", shared by every version, so an update starts fast. "
-                    + "This folder's cache\\ (" + CarryOver.Bytes(p.Bytes) + ") can move there: "
-                    + (p.SameDrive ? "same drive, instant." : "it is copied to " + to + " and deleted here once the copy is checked.");
-                if (!p.Fits) text += "\n\nIt does not fit on " + to + " (" + Gb(p.Free) + " free). Keep it here: Settings > Game & Folders > Cache folder points at it.";
-                else if (p.Low) text += "\n\n" + to + " has only " + Gb(p.Free) + " free, and the cache grows to several GB. Keeping it here on " + here + " sets Settings > Game & Folders > Cache folder to it.";
-                string[] buttons = !p.Fits ? new[] { "Keep it here", "Not now" } : p.Low ? new[] { "Keep it here", "Move it", "Not now" } : new[] { "Move it", "Keep it here", "Not now" };
-                int answer = Ask.Choose(owner, "Your shader cache", text, buttons);
-                string picked = answer < 0 ? "Not now" : buttons[answer];
-                if (picked == "Keep it here") { Keep(store, p); Store.Note("cache kept in " + p.Old + " (cache_dir)"); done("The cache stays in " + p.Old + " (Settings > Game & Folders > Cache folder)."); }
-                else if (picked == "Move it")
-                {
-                    string error = CarryOver.Progress(owner, "Moving the cache", p.SameDrive ? 1 : p.Bytes, delegate(Action<string> step, Action<long> add, Func<bool> cancelled)
-                    {
-                        step(p.SameDrive ? "Moving cache\\..." : "Copying cache\\ to " + to + " (" + CarryOver.Bytes(p.Bytes) + ")...");
-                        Move(p, add, cancelled);
-                    });
-                    string said = error == null ? "The cache moved to " + p.New + "." : error == "cancelled" ? "Moving the cache was cancelled: it stays in " + p.Old + " for now." : "The cache could not be moved (" + error + "): it stays in " + p.Old + " for now.";
-                    Store.Note(said);
-                    done(said);
-                }
+                if (store.Get(AskedKey, "").Length == 0) Store.Note("data and cache: nothing to move into " + install + " (" + why + ")");
+                return false;
+            }
+            string[] buttons;
+            string text = Text(l, install, out buttons);
+            Store.Note("data and cache: asked whether to move " + string.Join(" and ", l.ConvertAll(p => p.Old).ToArray()) + " into " + install);
+            int answer = Larp.Ask.Choose(owner, "Your saves and shader cache", text, buttons);
+            if (answer < 0 || answer >= buttons.Length || buttons[answer] == NotNow)
+            {
+                Store.Note("data and cache: " + (answer >= 0 && answer < buttons.Length ? "Not now" : "the question was closed (as Not now)") + "; asked again at the next start");
                 return true;
             }
-            string offer = Offer(store, install, Free);
-            if (offer == null) return false;
-            store.Set(AskedKey, "1");
-            store.Save();
-            string user = Path.Combine(Settings.UserDir(), "cache");
-            int a = Ask.Choose(owner, "Your shader cache", "dilih-stable keeps its shader cache in " + user + ", which grows to several GB. " + Drive(user) + " has only "
-                + Gb(Free(user)) + " free. Keep the cache beside dilih-stable on " + Drive(install) + " instead (" + offer + ")? Settings > Game & Folders > Cache folder changes it later.",
-                "Keep it on " + Drive(install), "Use " + Drive(user));
-            if (a == 0)
+            if (buttons[answer] != "Keep using AppData" && CpuLevel.Running())
             {
-                Directory.CreateDirectory(offer);
-                store.Set("cache_dir", offer);
-                store.Save();
-                Store.Note("cache put in " + offer + " (cache_dir): " + Drive(user) + " short of space");
-                done("The cache goes to " + offer + ".");
+                Larp.Ask.Tell(owner, "Your saves and shader cache", "larp is running: close the game first. You are asked again at the next start.");
+                Store.Note("data and cache: not moved, larp was running; asked again at the next start");
+                said("Not moved: larp is running.");
+                return true;
             }
+            if (buttons[answer] == "Keep using AppData")
+            {
+                Keep(store, l);
+                string kept = "Data and cache stay in " + Settings.UserDir() + " (Settings > Game & Folders).";
+                Store.Note(kept);
+                said(kept);
+                return true;
+            }
+            long total = 0;
+            foreach (Plan p in l) total += p.SameDrive ? 1 : p.Bytes;
+            DateTime now = DateTime.Now;
+            bool any = false;
+            string error = CarryOver.Progress(owner, "Moving data and cache", Math.Max(1, total), delegate(Action<string> step, Action<long> add, Func<bool> cancelled)
+            {
+                foreach (Plan p in l)
+                {
+                    step((p.SameDrive ? "Moving " : "Copying ") + p.Name + "\\ to " + p.New + (p.SameDrive ? "..." : " (" + CarryOver.Bytes(p.Bytes) + ")..."));
+                    Move(p, now, add, cancelled);
+                    any = true;
+                }
+            });
+            if (error == null) { store.Set(AskedKey, "moved"); store.Save(); }
+            string line = error == null ? "Data and cache moved to " + install + "." : error == "cancelled" ? "Moving was cancelled: what was not moved stays in " + Settings.UserDir() + " for now."
+                : "Not everything could be moved (" + error + "): what was not moved stays in " + Settings.UserDir() + " for now.";
+            Store.Note(line);
+            if (any) moved(line); else said(line);
             return true;
         }
 
-        // Files of the layout before 1.4 that a new version unpacked over an older one leaves (none of them is read any
-        // more), relative to the install.
-        public static readonly string[] OldFiles = { "larp-launcher.exe", "configure.cmd", "series-x.cmd", "series-s.cmd", "options.ini", "controls.ini",
-            "HOW-TO-PLAY.txt", @"bin\launch.ps1", @"bin\configure.ps1", @"bin\controls.ini" };
-        // Moved too when bin\ has the 1.4 one.
+        // Program files of older versions and layouts that a new version unpacked over an older one leaves (none is
+        // read or started any more), relative to the install: deleted (owner 12-12: no old files kept on the PC). Only
+        // these names, only in the install; never the player's own files (1.3's options.ini and controls.ini stay where
+        // they are, untouched).
+        public static readonly string[] OldFiles = { "larp-launcher.exe", "configure.cmd", "series-x.cmd", "series-s.cmd", "HOW-TO-PLAY.txt",
+            @"bin\launch.ps1", @"bin\configure.ps1" };
+        // Deleted too when bin\ has the 1.4 one: the top-level copies before 1.4.
         static readonly string[] MovedToBin = { "BUILD.txt", "SOURCE-OFFER.txt", "licenses" };
+        // 1.4.0's name for the AVX2 build, deleted when bin\ has larp-avx2.exe (CpuLevel never starts it).
+        static readonly string OldAvx = @"bin\" + CpuLevel.OldAvxName;
 
-        // The old files moved into update\old-files-<date>\ when this is a 1.4 install (bin\BUILD.txt) run from its own
-        // launcher; what was moved (empty: nothing).
+        // The old program files deleted when this is a 1.4 install (bin\BUILD.txt) run from its own launcher, each one
+        // a line in launcher.log; what was deleted (empty: nothing). Also what 1.4.0's launcher moved into
+        // update\old-files-<date>\ instead (the same names there; a folder left with only the player's options.ini or
+        // controls.ini stays), and Update to X.Y's update\before-<version>\ (program files only).
         public static List<string> Tidy(string install, string launcher, DateTime now)
         {
-            List<string> moved = new List<string>();
-            if (!File.Exists(Path.Combine(install, @"bin\BUILD.txt"))) return moved;
-            string to = Path.Combine(install, @"update\old-files-" + now.ToString("yyyyMMdd-HHmm"));
+            List<string> gone = new List<string>();
+            if (!File.Exists(Path.Combine(install, @"bin\BUILD.txt"))) return gone;
             List<string> names = new List<string>(OldFiles);
             foreach (string n in MovedToBin) if (File.Exists(Path.Combine(install, @"bin\" + n)) || Directory.Exists(Path.Combine(install, @"bin\" + n))) names.Add(n);
-            foreach (string n in names)
+            if (File.Exists(Path.Combine(install, @"bin\" + CpuLevel.AvxName))) names.Add(OldAvx);
+            List<string> places = new List<string> { install };
+            string update = Path.Combine(install, "update");
+            try { if (Directory.Exists(update)) places.AddRange(Directory.GetDirectories(update, "old-files-*")); }
+            catch (IOException ex) { Store.Warn("update\\old-files-* could not be listed", ex); }
+            catch (UnauthorizedAccessException ex) { Store.Warn("update\\old-files-* could not be listed", ex); }
+            foreach (string place in places)
             {
-                string from = Path.Combine(install, n), dest = Path.Combine(to, n);
-                if (launcher != null && string.Equals(Path.GetFullPath(from), Path.GetFullPath(launcher), StringComparison.OrdinalIgnoreCase)) continue;
-                try
+                foreach (string n in names)
                 {
-                    if (File.Exists(from)) { Directory.CreateDirectory(Path.GetDirectoryName(dest)); File.Move(from, dest); moved.Add(n); }
-                    else if (Directory.Exists(from)) { Directory.CreateDirectory(Path.GetDirectoryName(dest)); Directory.Move(from, dest); moved.Add(n + "\\"); }
+                    string at = Path.Combine(place, n);
+                    if (launcher != null && string.Equals(Path.GetFullPath(at), Path.GetFullPath(launcher), StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        string said = place == install ? n : Path.Combine(place.Substring(install.TrimEnd('\\').Length + 1), n);
+                        if (File.Exists(at)) { File.Delete(at); gone.Add(said); Store.Note("deleted an old program file: " + at); }
+                        else if (Directory.Exists(at)) { Directory.Delete(at, true); gone.Add(said + "\\"); Store.Note("deleted an old program folder: " + at); }
+                    }
+                    catch (IOException ex) { Store.Warn("an old program file could not be deleted", ex); }
+                    catch (UnauthorizedAccessException ex) { Store.Warn("an old program file could not be deleted", ex); }
                 }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                if (place != install) DeleteEmpty(place);
             }
-            return moved;
+            // Update to X.Y's update\before-<version>\: only program files it replaced (Updates.Keep never moves the
+            // player's); what was still in use when it finished (the launcher that ran) goes now.
+            string[] befores = new string[0];
+            try { if (Directory.Exists(update)) befores = Directory.GetDirectories(update, "before-*"); }
+            catch (IOException ex) { Store.Warn("update\\before-* could not be listed", ex); }
+            catch (UnauthorizedAccessException ex) { Store.Warn("update\\before-* could not be listed", ex); }
+            foreach (string b in befores)
+                if (Updates.Clear(b)) { gone.Add(b.Substring(install.TrimEnd('\\').Length + 1) + "\\"); Store.Note("deleted an older version's replaced program files: " + b); }
+            if (Directory.Exists(update)) DeleteEmpty(update);
+            return gone;
+        }
+
+        // `dir` and its folders deleted where empty (no file anywhere under them).
+        static void DeleteEmpty(string dir)
+        {
+            try
+            {
+                foreach (string d in Directory.GetDirectories(dir)) DeleteEmpty(d);
+                if (Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir);
+            }
+            catch (IOException ex) { Store.Warn("an empty folder could not be deleted", ex); }
+            catch (UnauthorizedAccessException ex) { Store.Warn("an empty folder could not be deleted", ex); }
         }
     }
 }

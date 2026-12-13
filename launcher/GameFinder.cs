@@ -77,7 +77,7 @@ namespace Larp
         public static string Refuse(string exe, string root)
         {
             string name = Path.GetFileName(exe ?? "").ToLowerInvariant();
-            if (name == "larp.exe" || name == CpuLevel.V3Name || Array.IndexOf(Updates.LauncherNames, name) >= 0)
+            if (name == "larp.exe" || name == CpuLevel.AvxName || name == CpuLevel.OldAvxName || Array.IndexOf(Updates.LauncherNames, name) >= 0)
                 return "That is dilih-stable's own program, not the game. Pick the game's .exe (game_scarlett_master.exe) in the game's own folder.";
             if (!string.IsNullOrEmpty(root))
             {

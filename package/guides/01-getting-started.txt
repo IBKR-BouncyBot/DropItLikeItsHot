@@ -32,13 +32,13 @@ The first start
 - The launcher looks for the game by itself (in the folders beside dilih-stable's folder). If it
   does not find it, it asks: pick game_scarlett_master.exe in the game's folder. You can change it
   later on Settings > Game & Folders > Game.
-- Your saves, settings and shader cache live in your Windows user folder
-  (%LOCALAPPDATA%\dilih-stable), not in the install folder. Every version uses the same place, so an
-  update finds them without copying anything.
+- Your saves, settings and shader cache live in the install folder (data\ and cache\), as before 1.4.
+  If 1.4.0 put them in your user folder (%LOCALAPPDATA%\dilih-stable), the launcher asks once whether
+  to move them here or keep using them there.
 - Coming from an older version (larp-dilih 1.3 or older)? Unzip the new one into its own folder and start
   it. If the old folder is next to it, the launcher offers to copy its saves over (only when you have
-  none in your user folder yet; nothing is ever overwritten). If you unzipped 1.4 over an old
-  folder, its saves are copied into your user folder by themselves, and its cache can be moved.
+  none here yet; nothing is ever overwritten). If you unzipped it over an old folder, its saves and
+  cache are used as they are.
   The launcher tells you what it did.
 - Settings start at the console's own defaults (Xbox Series X). You do not have to change anything.
 
@@ -69,10 +69,13 @@ Most settings are in both the launcher and F10: a change in one shows in the oth
 
 Updating
 --------
-When a newer version is out, "Update to X.Y" shows above Play. It checks the download, keeps your keys
-and add-ons, and restarts the launcher. Your saves, settings and cache are in your user folder and are
-not touched. The files it replaces are kept in update\before-<version>\.
-Or unzip the new version into a new folder and start it: it finds your saves in your user folder.
+When a newer version is out, a banner at the top of Play says so. At its first start the launcher asks
+whether to check at each start: Yes asks GitHub once a start, No never goes online by itself (Settings >
+Game & Folders > Check for updates at start changes it; Play's Check for updates link asks when pressed). "Update & Restart" checks
+the download, keeps your keys and add-ons, and restarts the launcher; "Later" hides it until the next
+version. Your saves, settings and cache (data\, cache\) are not touched. The program files it replaces
+are deleted, not kept.
+Or unzip the new version into a new folder and start it: it offers to bring over the older folder's saves.
 
 
 Next

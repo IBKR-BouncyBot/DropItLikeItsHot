@@ -155,7 +155,7 @@ enum Command {
     /// administrator rights, 3 nothing to do here.
     Nvprofile,
     /// Say whether this processor runs the build for x86-64-v3
-    /// (`larp-v3.exe`): `v3` or `base` on one line, exit code 0
+    /// (`larp-avx2.exe`): `v3` or `base` on one line, exit code 0
     /// (`cpu_level.rs`). The launcher asks the standard larp.exe.
     CpuLevel,
     /// Turn Windows Developer Mode on (`larp-gpu` `background.rs`): without

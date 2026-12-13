@@ -107,9 +107,10 @@ fn build() -> &'static [u8; 32] {
         hash.update(&larp_shader::emit::view_heap_limit().to_le_bytes());
         hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
         // And whether the host runs waves of 32 (wave64 programs are made
-        // for them then), and the switches whose default is the host's
-        // vendor (`LARP_LOOP_EXIT` and the other AMD switches): their names
-        // in `SWITCHES` below see only what the environment says. Also
+        // for them then), and the switches whose default is not what the
+        // environment says (the AMD switches, `LARP_LOOP_EXIT` and
+        // `LARP_JOIN_EDGES` as this host takes them): their names in
+        // `SWITCHES` below see only what the environment says. Also
         // whether the host is NVIDIA's, whose graphics stages add the host's
         // zero to their user-data rows (`larp_shader::emit::USER_ZERO`).
         hash.update(&[

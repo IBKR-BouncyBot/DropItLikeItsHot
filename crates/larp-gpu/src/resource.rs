@@ -1154,6 +1154,9 @@ pub(crate) struct HostTexture {
     /// A view in one of [`HostTexture::casts`] was made of it
     /// ([`cast_at`]): counted while it lives.
     cast_viewed: std::sync::atomic::AtomicBool,
+    /// Loom C57: incremented whenever a command list uses this texture in a
+    /// write state (`HostList::uses`), invalidating any cached VRS downsample.
+    write_epoch: std::sync::atomic::AtomicU64,
     /// For a texture of the layer's own, which no barrier of the title's
     /// is passed to: the legacy state it is in whenever no command of a
     /// list is using it otherwise. A list that needs another state for a
@@ -1903,6 +1906,7 @@ impl HostTexture {
             list_wrote: std::sync::atomic::AtomicBool::new(false),
             casts: Box::default(),
             cast_viewed: std::sync::atomic::AtomicBool::new(false),
+            write_epoch: std::sync::atomic::AtomicU64::new(0),
             rest: None,
         }
     }
@@ -1931,6 +1935,18 @@ impl HostTexture {
     /// ([`HostTexture::rest`]).
     pub(crate) fn rest(&self) -> Option<u32> {
         self.rest
+    }
+
+    /// Loom C57: current GPU write epoch of this texture.
+    #[inline]
+    pub(crate) fn write_epoch(&self) -> u64 {
+        self.write_epoch.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Loom C57: records a GPU write use of this texture.
+    #[inline]
+    pub(crate) fn bump_write_epoch(&self) {
+        self.write_epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The layout each of its subresources has after the lists submitted
@@ -2406,6 +2422,31 @@ pub(crate) fn texture_memory(this: This) -> Option<(*const u8, ResourceDesc)> {
 }
 
 /// A buffer's host memory and size; `None` for textures.
+/// (C29, `LARP_BARRIER_TAGS`) A compact identity of a title texture for the barrier map:
+/// `mip:<path_hash>:<index>` for streamed textures (as `texlinks` names them), or
+/// `tex:<w>x<h>[x<d>]:f<fmt>:fl<flags>` for targets, depth and UAV textures. None for a buffer.
+pub(crate) fn tag_texture_id(this: This) -> Option<String> {
+    if this.is_null() {
+        return None;
+    }
+    // SAFETY: called on a live title resource during barrier or bind recording.
+    let r = unsafe { &*this.cast::<Resource>() };
+    if r.desc.dimension == BUFFER {
+        return None;
+    }
+    if let Backing::Handle(h) = r.backing
+        && let Some(c) = crate::mips::content_of(h)
+    {
+        return Some(format!("mip:{:08x}:{}", c.path, c.index));
+    }
+    let d = &r.desc;
+    if d.depth_or_array_size > 1 {
+        Some(format!("tex:{}x{}x{}:f{}:fl{:x}", d.width, d.height, d.depth_or_array_size, d.format, d.flags))
+    } else {
+        Some(format!("tex:{}x{}:f{}:fl{:x}", d.width, d.height, d.format, d.flags))
+    }
+}
+
 pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     if this.is_null() {
         return None;
