@@ -458,6 +458,10 @@ start prepares all shaders again (long).
 **Keys do the wrong thing** (Shift jumps, Space punches): set the game to its default control scheme, or see
 [Keyboard and mouse](#keyboard-and-mouse). To change a key, use F10 > Controls.
 
+**The log mentions memory the GPU owns after a graphics change.** To test the buffer view fix, add
+`LARP_TAKEN_VIEW_GUARD=1` under Settings > Advanced > Further switches and restart. Repeat the same graphics
+change and check for missing objects or flicker. Remove the line to return to the default.
+
 **Filing a bug.** Press **Save a bug report** (under Play in the launcher). It makes one zip on your Desktop with
 your newest logs, your settings, `BUILD.txt` and your PC's details (Windows, CPU, RAM, card and driver, displays),
 and shows it in Explorer. No saves (only a list of their file and folder names), cache or game files are in it, your

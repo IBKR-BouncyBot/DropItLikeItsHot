@@ -657,6 +657,18 @@ pub(crate) fn touches_owned(at: usize, len: usize) -> bool {
     meeting(&owned_map(), at, end).next().is_some()
 }
 
+/// Opt in to checking the reach and lifetime of views over taken buffers.
+pub(crate) fn taken_view_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch::on("LARP_TAKEN_VIEW_GUARD");
+        if on {
+            tracing::info!("LARP_TAKEN_VIEW_GUARD=1: checking GPU buffer views for stale refreshes and range overlap");
+        }
+        on
+    })
+}
+
 /// Whether any of `[at, at + len)` lies in a taken buffer
 /// (`crate::wcheap`): a read of title memory there reads bytes the GPU no
 /// longer keeps in it. One relaxed load while no buffer is taken.
@@ -709,16 +721,17 @@ pub(crate) fn take(start: usize, len: usize) -> bool {
 }
 
 /// The taken buffer at `start` is no longer the GPU's (its release, or a
-/// creation that failed). False if none was taken there.
-pub(crate) fn untake(start: usize) -> bool {
+/// creation that failed). Return its exclusive end even if the corresponding
+/// shadow entry has already gone away.
+pub(crate) fn untake(start: usize) -> Option<usize> {
     let mut owned = OWNED.write().unwrap_or_else(|e| e.into_inner());
-    let Some(end) = owned.remove_taken(start) else { return false };
+    let end = owned.remove_taken(start)?;
     OWNED_FAST.publish(&owned);
     TAKEN_FRAME.lock().unwrap_or_else(|e| e.into_inner()).remove(&start);
     TAKEN_NOW[0].fetch_sub(1, Relaxed);
     TAKEN_NOW[1].fetch_sub((end - start) as u64, Relaxed);
     ANY_OWNED.store(!owned.is_empty(), Relaxed);
-    true
+    Some(end)
 }
 
 /// Taken buffers now and their bytes.
@@ -1329,11 +1342,23 @@ pub(crate) fn refused(kind: Refused, at: usize, len: usize) {
 /// an ask of `[at, at + len)` made at `asker`, lies partly over a taken
 /// buffer: it is mirrored as any window, so on the card it shows title
 /// memory's bytes there and not what the GPU wrote into the buffer.
-/// Counted with [`REFUSED`] and said as an error, the first [`SAID_EACH`]
-/// one by one with the buffers met and the frame.
+/// Counted with [`REFUSED`]. With the taken view guard, padding alone is
+/// debug information. [`ask_reaches_taken`] reports actual view overlap
+/// separately, including on reuse of an existing window.
 #[cold]
 pub(crate) fn window_over_taken(at: usize, len: usize, start: usize, bytes: usize, asker: &'static std::panic::Location<'static>) {
     let nth = REFUSED[Refused::WindowPart as usize].fetch_add(1, Relaxed) + 1;
+    if taken_view_guard() {
+        tracing::debug!(
+            at = format_args!("{at:#x}"),
+            len,
+            window = format_args!("{start:#x}+{bytes:#x}"),
+            asker = %asker,
+            nth,
+            "a mirrored window overlaps a taken buffer, checking the view separately"
+        );
+        return;
+    }
     if nth <= SAID_EACH || nth.is_power_of_two() {
         tracing::error!(
             at = format_args!("{at:#x}"),
@@ -1346,6 +1371,28 @@ pub(crate) fn window_over_taken(at: usize, len: usize, start: usize, bytes: usiz
             "memory the GPU owns: a window of title memory outside buffers is made partly over a buffer the \
              GPU owns: it shows title memory's bytes there, not what the GPU holds (the first 16 said, then \
              each that doubles the count)"
+        );
+    }
+}
+
+/// Requests through mirrored windows that reach a taken buffer, counted
+/// separately from window creation and actual CPU reads ([`STALE`]).
+static WINDOW_READS_TAKEN: AtomicU64 = AtomicU64::new(0);
+
+#[cold]
+pub(crate) fn ask_reaches_taken(at: usize, len: usize, start: usize, bytes: usize, asker: &'static std::panic::Location<'static>) {
+    let nth = WINDOW_READS_TAKEN.fetch_add(1, Relaxed) + 1;
+    if nth <= SAID_EACH || nth.is_power_of_two() {
+        tracing::error!(
+            at = format_args!("{at:#x}"),
+            len,
+            window = format_args!("{start:#x}+{bytes:#x}"),
+            asker = %asker,
+            nth,
+            frame = crate::frame::current(),
+            buffers = %taken_met(at, len),
+            "memory the GPU owns: a request through a mirrored window reaches a taken buffer \
+             (the first 16 said, then each that doubles the count)"
         );
     }
 }

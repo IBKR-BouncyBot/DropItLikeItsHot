@@ -4060,6 +4060,9 @@ struct Deferred {
     /// Host copies whose card buffer is the layer's that the list's commands
     /// read or write, each once, by pointer ([`HostList::hold_copy`]).
     copies_held: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
+    /// Superseded ahead-pass refreshes still pin the old copy and count
+    /// as reads for cross-queue ordering (copy, start, exclusive end).
+    retired_windows: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
     /// Held sets of the heap pass (`LARP_HEAP_HELD_SNAP`, [`heapspans`]).
     heap_held: Vec<std::sync::Arc<heapspans::HeapHeldSet>>,
     /// What else the list's commands need alive until it has run: a DLSS
@@ -4153,6 +4156,7 @@ impl Deferred {
             kept,
             kept_ids,
             copies_held,
+            retired_windows,
             heap_held,
             held,
             refreshed,
@@ -4184,6 +4188,7 @@ impl Deferred {
         kept.reuse();
         kept_ids.reuse();
         copies_held.reuse();
+        retired_windows.reuse();
         heap_held.reuse();
         held.reuse();
         refreshed.reuse();
@@ -4817,6 +4822,9 @@ impl Touch {
                 }
                 for &key in deferred.copies_held.keys() {
                     t.held.insert(key);
+                }
+                for (old, start, end) in &deferred.retired_windows {
+                    add(&mut t.reads, Arc::as_ptr(old) as usize, *start, *end);
                 }
                 heapspans::touch_sets(&mut t, &deferred);
             }

@@ -1316,3 +1316,7 @@ For 1.4's shader cache and pipelines (Nipeno, from the 1.3.4 work): `LARP_PIPELI
 `make/playstat.rs`), `LARP_HOLD_LARGEST_FIRST` (`make/holdorder.rs`), `LARP_PIPELINES_CAP` (`pipeline/chunks/cap.rs`)
 and `LARP_PRECOMPILE_MEMORY_CAP` are ours; the last holds `larp precompile` to the pipeline workers' memory table
 (`crate::cpus::memory_cap`, vodka PR #209, credited above).
+
+The optional buffer view guard adapts the stale placed view and release handling from
+[larping-clanker, larpcity/larp #5071](https://github.com/larpcity/larp/pull/5071) and the window reach
+checks from [smacket-dev, larpcity/larp #820](https://github.com/larpcity/larp/pull/820), GPL-3.0-or-later.

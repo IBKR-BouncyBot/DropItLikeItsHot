@@ -1746,6 +1746,7 @@ struct Picked {
 }
 
 mod watches;
+mod taken_views;
 mod drainsbind;
 pub(crate) mod entrycache;
 pub(crate) mod iacache;
@@ -4044,6 +4045,13 @@ impl State {
         let changes = crate::descriptor::stage::changes_in(picks.seq, seq);
         let entries = crate::descriptor::ended_in(picks.ended, ended);
         let mut slots = host.buffer_changes();
+        // Keep writes separate from slots named only by ownership changes,
+        // a full rescan or a diagnostics sweep.
+        let written_slots = crate::regions::taken_view_guard().then(|| {
+            let mut written = slots.clone();
+            written.sort_unstable();
+            written
+        });
         let mut why = [0u64; 5];
         let all = match (picks.passes, changes, entries) {
             (1.., Some(changes), Some(entries)) => {
@@ -4113,6 +4121,12 @@ impl State {
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
         let same = crate::perf_flags::picks_same();
         for (n, &index) in slots.iter().enumerate() {
+            if let Some(written) = &written_slots
+                && written.binary_search(&index).is_err()
+                && picks.defer_taken(index, || heap.handle(index).and_then(crate::descriptor::view))
+            {
+                continue;
+            }
             let mut _before = if same { None } else { picks.take(index) };
             // For a slot of the sweep's share: whether the title wrote it
             // since the pass began, and the counts now. Taken before the

@@ -1,5 +1,10 @@
 ﻿# larp-dilih changelog
 
+## Unreleased
+
+- An optional fix prevents stale buffer refreshes after graphics settings change. It also stops reporting
+  an error when only the padding around a view overlaps GPU memory. Enable it with `LARP_TAKEN_VIEW_GUARD=1`.
+
 ## dilih-stable 1.4.1 (2026-12-12)
 
 ### Changed

@@ -1871,6 +1871,11 @@ impl HostHeap {
             return None;
         };
         if !again && prev_made == key {
+            // A title copy of the same placed buffer record is still a
+            // write. Revisit it even if the heap pass deferred the slot.
+            if by == By::Write && matches!(&view, View::Placed(_, r, _) if r[0] == 1) && crate::regions::taken_view_guard() {
+                self.changed.lock().unwrap_or_else(|e| e.into_inner()).insert(index);
+            }
             // The title wrote back the view the slot shows: a hold of the
             // slot for another record is over.
             if !for_draw {
@@ -2373,10 +2378,7 @@ pub(crate) fn buffer_copy_watched(
         return None;
     }
     let extent = buffer_extent(view);
-    let end = address.saturating_add(len);
-    let watch = extent.map_or((address, end), |(base, width)| {
-        (base.min(address), base.saturating_add(width.max(1)).max(end))
-    });
+    let watch = buffer_watch(address, len, extent);
     if let Some((base, width)) = extent
         // (The console is lax: a view may begin past its buffer's end.)
         && address >= base
@@ -2387,6 +2389,14 @@ pub(crate) fn buffer_copy_watched(
     }
     let found = crate::shadow::found(address, len).map(|shadow| ((shadow, address, len), (address, len)));
     Some((found, watch))
+}
+
+/// The union of the bytes read and the extent used for the lookup.
+pub(crate) fn buffer_watch(address: u64, len: u64, extent: Option<(u64, u64)>) -> (u64, u64) {
+    let end = address.saturating_add(len);
+    extent.map_or((address, end), |(base, width)| {
+        (base.min(address), base.saturating_add(width.max(1)).max(end))
+    })
 }
 
 /// [`buffer_range`] of an unordered access view of memory at `base`.
