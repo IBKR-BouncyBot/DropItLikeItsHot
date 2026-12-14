@@ -472,6 +472,11 @@ From LarpCeption (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or
 behind a global barrier (LarpCeption 4489814; ours: `LARP_AMD_COPY_BARRIER_GUARD`, off). Written anew on our merge
 passes and `Host::copies_send`.
 
+From LarpCeption v2 (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later), commit a521335, for 1.4.2,
+written anew on our code: `LARP_SYNC_AFTER_GUARD` (on), the guard that narrows a barrier's SyncAfter before a
+dispatch only after compute's unordered writes (`barriers/loom.rs` `narrow_sync_after_for_dispatch`, after theirs in
+`barriers.rs`). The test is ours.
+
 A community patch via nullpaste.org/rAgI_uV_eEkj (author not known; branch `fix/shadow-blocks`): the whole-wave
 rules for the deferred lighting pass and the ray-traced local shadows trace pass, `OPT_PASSES`,
 `LARP_SHADER_SAVE_ONLY`, and edits to six local replacement shaders (not in the repository). Its lane-pair rules

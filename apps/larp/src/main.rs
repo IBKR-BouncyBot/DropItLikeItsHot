@@ -221,6 +221,8 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // SAFETY: no other thread runs yet. First: every switch read after it sees trimmed values.
+    unsafe { larp_core::sense::trim_env() };
     agility::choose();
     larp_core::logging::init();
     // SAFETY: no other thread runs yet.

@@ -445,6 +445,12 @@ impl Meter {
                 dropped_5s = DROPS_5S[0].swap(0, std::sync::atomic::Ordering::Relaxed),
                 indirect_5s = DROPS_5S[1].swap(0, std::sync::atomic::Ordering::Relaxed),
             );
+            // Here for the minimal log, which keeps this module's lines.
+            let [retried, exhausted, unsettled, resent] = crate::copyback::readbacks::upload_snapshots();
+            tracing::info!(
+                "readback uploads since the start: upload snapshot retried {retried}, exhausted {exhausted}, unsettled \
+                 {unsettled}, sent again at a close {resent}"
+            );
             crate::cardzones::report();
             crate::copyslab::report(); // `LARP_COPY_SLABS`, `LARP_ONE_MAKER`
             crate::heaps::ahead_report(); // `LARP_HEAP_AHEAD`

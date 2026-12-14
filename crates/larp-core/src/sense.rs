@@ -192,6 +192,30 @@ pub unsafe fn scrub_env() {
     }
 }
 
+/// `value` of the variable `name` without the white space around it, when it is one of ours
+/// (`LARP_*`, `DARNER_*`) and has any.
+fn trimmed<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    let ours = name.starts_with("LARP_") || name.starts_with("DARNER_");
+    Some(value.trim()).filter(|t| ours && t.len() != value.len())
+}
+
+/// Takes the white space around the values of our variables out of this process's environment, so
+/// every switch reads `1 ` as `1`: cmd's `set LARP_X=1 && larp ...` stores the space before `&&`.
+///
+/// # Safety
+/// Call at the start, before any other thread runs (it changes the environment).
+pub unsafe fn trim_env() {
+    let vars: Vec<_> = std::env::vars_os().collect();
+    for (name, value) in &vars {
+        if let (Some(n), Some(v)) = (name.to_str(), value.to_str())
+            && let Some(t) = trimmed(n, v)
+        {
+            // SAFETY: the caller's: no other thread yet.
+            unsafe { std::env::set_var(name, t) };
+        }
+    }
+}
+
 /// The least memory budget a launch may ask, in MB: below it the title's streaming starves
 /// (larpcity/larp #2136, the floor `LARP_STREAM_AUTO` keeps).
 pub const LEAST_BUDGET_MB: u64 = 1536;
@@ -241,6 +265,18 @@ mod tests {
         assert_eq!(names(&[("LARP_RT_FAST_TRACE", "3")]), ["LARP_RT_FAST_TRACE"]);
         assert_eq!(names(&[("LARP_RT_FAST_TRACE", " 4 ")]), ["LARP_RT_FAST_TRACE"]);
         assert!(names(&[]).is_empty());
+    }
+
+    #[test]
+    fn white_space_around_our_values_is_trimmed() {
+        // cmd's `set LARP_X=1 && ...` stores "1 "
+        assert_eq!(trimmed("LARP_DEV", "1 "), Some("1"));
+        assert_eq!(trimmed("LARP_STALL_S", " 30\t"), Some("30"));
+        assert_eq!(trimmed("DARNER_DS_TRIGGER_RUMBLE", "wall "), Some("wall"));
+        assert_eq!(trimmed("LARP_DEV", "1"), None);
+        assert_eq!(trimmed("LARP_CACHE_DIR", "C:\\a b"), None);
+        // not ours: left as it is
+        assert_eq!(trimmed("PATH", "C:\\x "), None);
     }
 
     #[test]

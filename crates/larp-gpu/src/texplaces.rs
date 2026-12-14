@@ -482,18 +482,26 @@ pub(crate) fn asked_again(name: (u32, u32, u32)) {
 /// `tex-drops.tsv` beside the pipeline library, for checking the order
 /// offline (the mid-layer package's `tools/midlayer_budget.py`): one row per drop
 /// and per name asked for again after its drop, with the player's position.
-/// Written with the order on or with `LARP_TEX_LINKS=1` (the old order's
-/// rows, for A/B); the file is started anew each run.
+/// Written only with `LARP_TEX_DROPS_LOG=1` or `LARP_TEX_LINKS=1`: on by
+/// default it grew without end on players' disks; the file is started anew
+/// each run.
 const LOG_FILE: &str = "tex-drops.tsv";
 static LOG_ROWS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static LOG_T0: OnceLock<Instant> = OnceLock::new();
 
+/// The drops and re-reads are counted (the 30 s line).
 fn log_on() -> bool {
     on() || crate::texlinks::on()
 }
 
+/// The rows of [`LOG_FILE`] are written.
+fn file_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::texlinks::on() || larp_core::switch::on("LARP_TEX_DROPS_LOG"))
+}
+
 fn log_row(event: &str, name: (u32, u32, u32), class: u8, bytes: u64, d: f32) {
-    if !log_on() {
+    if !file_on() {
         return;
     }
     let t = LOG_T0.get_or_init(Instant::now).elapsed().as_secs_f64();
@@ -514,11 +522,15 @@ fn log_row(event: &str, name: (u32, u32, u32), class: u8, bytes: u64, d: f32) {
 
 fn write_log() {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !log_on() {
-        return;
-    }
     let Some(dir) = crate::pipeline::cache_dir() else { return };
     let path = dir.join(LOG_FILE);
+    if !file_on() {
+        // The list an earlier release wrote (it grew without end) goes once.
+        if !STARTED.swap(true, Relaxed) {
+            let _ = std::fs::remove_file(&path);
+        }
+        return;
+    }
     if !STARTED.swap(true, Relaxed) {
         let _ = std::fs::write(&path, "t_s\tx\ty\tin_vehicle\tevent\tpath_hash\tindex\tfirst\tclass\tdistance_m\tbytes\n");
     }

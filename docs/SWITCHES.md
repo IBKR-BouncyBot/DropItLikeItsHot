@@ -2297,7 +2297,7 @@ one of these switches is on). With all of them unset nothing here runs and nothi
 
 - Files beside the pipeline blobs (`<LARP_CACHE_DIR>\pipelines`), one run each unless said: `tex-links.tsv`
   (`LARP_TEX_LINKS=1`: each texture's first hand-out and each finer one, with its shape and where the player
-  stood), `tex-drops.tsv` (either switch: every kept texture dropped and every one asked for again after its drop),
+  stood), `tex-drops.tsv` (`LARP_TEX_LINKS=1` or `LARP_TEX_DROPS_LOG=1`: every kept texture dropped and every one asked for again after its drop),
   `tex-places.tsv` (any `LARP_MIDLAYER_BUDGET` mode: each texture's places, learned across runs; delete it to
   start again). They name game content: keep them local.
 - Log lines: `texture links: listed so far` (every 10,000 rows), `mid-layer budget: kept textures dropped [...]`
@@ -2309,6 +2309,7 @@ one of these switches is on). With all of them unset nothing here runs and nothi
 | Variable | Default | Effect |
 |---|---|---|
 | `LARP_TEX_LINKS` | off | `1`: lists the streamed textures handed out (`tex-links.tsv`) and the drops (`tex-drops.tsv`); changes nothing the game or the layer does |
+| `LARP_TEX_DROPS_LOG` | off | `1`: writes `tex-drops.tsv` (one row per kept texture dropped or asked for again) without the links list; the drops are counted in the log either way. Since 1.4.2 the file is not written without it, and an old one is removed at the start |
 | `LARP_MIDLAYER_BUDGET` | `atlas` (since 1.3 RC4) | Which kept mip texture leaves the card when bytes must go (the kept cap or the card's budget; how many bytes leave is unchanged). `0` (or `off`): oldest first, nothing learned or counted (the default before RC4). `age`: oldest first as with `0`, with the places learned and drops and re-reads counted (the A/B's baseline arm). `hybrid`: oldest first, but among the oldest eighth of the kept textures (1 to 64) one whose places are all within 300 m (400 m in a vehicle) of the player or of the point a vehicle is heading to is passed over; all near, the oldest goes. `1`: the package's order over the whole kept list: textures whose every place is beyond that range first, farthest first; then ones with no place yet and textures used everywhere, oldest first; near ones last. In the package's runs `1` caused more re-reads than oldest first (297 against 83 per 1,000 drops): an A/B only. `atlas` (also unset or any other value): the Atlas package's budget v2 (next section) |
 | `LARP_MIDLAYER_KEEP` | off (today's cap) | `<MB>`: the kept textures' cap for the A/B, for example a larger kept store on a 12-16 GB card (today's: a 24th of the card's memory target, 128 MB to 1 GB). Same as a `LARP_KEPT_MAX_MB` number, which wins if both are set; the trim to the card's budget still holds |
 | `LARP_CHUNKS_LEAD` | on with `LARP_MIDLAYER_BUDGET` | `0`: the budget does not count the point 6 s ahead of a moving vehicle (at most 250 m) as near |
@@ -2578,6 +2579,12 @@ the translation, so each is part of the shader cache key: the first run with one
 
 Which programs a switch changes: `larp translate --list` with `LARP_LIST_DXIL_DIGEST=1` prints each translated
 program's DXIL digest and size (`dxil <digest> <n> bytes`); two runs, one with the switch, compared by label.
+
+## Sync-after guard (1.4.2)
+
+| Switch | What it does |
+|---|---|
+| `LARP_SYNC_AFTER_GUARD=0` | On by default (`0` turns it off). `LARP_SYNC_AFTER_COMPUTE` narrows a buffered barrier's SyncAfter before a dispatch only when its side before is compute's unordered writes (SyncBefore COMPUTE_SHADING; AccessBefore UNORDERED_ACCESS, or any for a global barrier; a texture in the unordered access layout). The graphics-side wait owed afterwards is `COMPUTE_SHADING / UNORDERED_ACCESS -> ALL_SHADING`, which orders compute's writes only: without the guard a barrier after a render target, depth or copy write was narrowed too and graphics shaders were left with no wait for that write (CREDITS.md). The Loom line's `sync_after_narrowed` counts what is still narrowed. |
 
 ## Tester package
 
