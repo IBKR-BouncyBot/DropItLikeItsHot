@@ -89,11 +89,13 @@ fn parse(text: Option<&str>) -> Result<Slim, String> {
 pub(super) fn slim() -> Slim {
     static SLIM: OnceLock<Slim> = OnceLock::new();
     *SLIM.get_or_init(|| {
-        let text = std::env::var("LARP_RT_REHYDRATE_SLIM").ok();
-        let slim = parse(text.as_deref()).unwrap_or_else(|bad| {
+        let text = dilih_core::env::var("LARP_RT_REHYDRATE_SLIM").ok();
+        let mut slim = parse(text.as_deref()).unwrap_or_else(|bad| {
             tracing::warn!("LARP_RT_REHYDRATE_SLIM={bad} is not 0, compact, positions or 1; off");
             Slim::default()
         });
+        // (`LARP_RT_POLICY=1` brings the compaction with it)
+        slim.compact |= super::policy();
         if slim != Slim::default() {
             tracing::info!(
                 compact = slim.compact,

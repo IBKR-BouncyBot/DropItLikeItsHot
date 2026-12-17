@@ -22,7 +22,7 @@ use super::{
 };
 
 fn switch(name: &'static str, said: &'static str) -> bool {
-    let on = std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "on"));
+    let on = dilih_core::switch::on(name);
     if on {
         tracing::info!("barriers: {said} ({name}=1)");
     }

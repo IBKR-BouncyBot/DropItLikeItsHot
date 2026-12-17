@@ -230,7 +230,11 @@ impl<'a> Lower<'a> {
             | "v_max_f32" | "v_min_f32" => {
                 let (a, bb) = (f(self, 0)?, f(self, 1)?);
                 let r = match name {
-                    "v_add_f32" => self.s.m.bin(c, Bin::Add, a, bb),
+                    "v_add_f32" => {
+                        // (a term under the program's pattern rule: `guards.rs`)
+                        let (a, bb) = self.guarded_addends(inst, a, bb);
+                        self.s.m.bin(c, Bin::Add, a, bb)
+                    }
                     "v_sub_f32" => self.s.m.bin(c, Bin::Sub, a, bb),
                     "v_subrev_f32" => self.s.m.bin(c, Bin::Sub, bb, a),
                     "v_mul_f32" => self.s.m.bin(c, Bin::Mul, a, bb),
@@ -462,6 +466,7 @@ impl<'a> Lower<'a> {
                 } else {
                     r
                 };
+                let r = self.guarded_reciprocal(inst, a, r);
                 float(self, r)
             }
             "v_rsq_f32" | "v_sqrt_f32" | "v_log_f32" | "v_exp_f32" | "v_fract_f32"
@@ -484,7 +489,11 @@ impl<'a> Lower<'a> {
                 let r = match op {
                     12 | 13 => self.trig_turns(a, op == 12),
                     22 => self.fract(a, 1.0, f32::from_bits(0x3F7F_FFFF)),
-                    _ => self.unary(op, a),
+                    // (a root, inverse root or logarithm under the program's pattern rule: `guards.rs`)
+                    _ => match self.guarded_unary(inst, op, a) {
+                        Some(r) => r,
+                        None => self.unary(op, a),
+                    },
                 };
                 float(self, r)
             }
@@ -868,6 +877,12 @@ impl<'a> Lower<'a> {
                     .is_some_and(|w| self.x.res.waterfall.reads.contains(&w.1)) =>
             {
                 // A waterfall loop's read of a descriptor dword: the lane's own.
+                let a = s(self, 0)?;
+                int(self, a)
+            }
+            "v_readfirstlane_b32" if super::super::sites::own_lane_read(self.x.p, inst.machine.offset) => {
+                // In a candidate body, a read its entry makes each lane's own (`Entry::own_lanes`):
+                // the lanes the host runs the body with together are not the console's.
                 let a = s(self, 0)?;
                 int(self, a)
             }
@@ -2199,50 +2214,56 @@ impl<'a> Lower<'a> {
                     self.as_int(x)
                 };
                 let mask = self.src(inst, 1)?;
-                let k = |l: &mut Self, v: u32| l.s.m.i32(v);
-                let (exp_sh, sign_sh, exp_mask, mant_mask, quiet_bit) = if f16 {
-                    (10, 15, 0x1F, 0x03FF, 0x0200)
+                // A mask the code gives as a constant: the classes it names as spans of the
+                // bits (`LARP_NATIVE_CLASS_TESTS`, `bitcode/class_test.rs`).
+                if let Some(known) = self.s.m.int_value(mask).filter(|_| crate::emit::native_class_tests()) {
+                    self.s.m.class_test(c, x, known as u32, f16)
                 } else {
-                    (23, 31, 0xFF, 0x7F_FFFF, 0x40_0000)
-                };
-                let (k_exp, k_sign, k_emax, mant, quiet) = (
-                    k(self, exp_sh),
-                    k(self, sign_sh),
-                    k(self, exp_mask),
-                    k(self, mant_mask),
-                    k(self, quiet_bit),
-                );
-                let e = self.s.m.bin(c, Bin::LShr, x, k_exp);
-                let e = self.s.m.bin(c, Bin::And, e, k_emax);
-                let m = self.s.m.bin(c, Bin::And, x, mant);
-                let neg = self.s.m.bin(c, Bin::LShr, x, k_sign);
-                let zero = k(self, 0);
-                let (e0, emax) = (
-                    self.s.m.cmp(c, pred::EQ, e, zero),
-                    self.s.m.cmp(c, pred::EQ, e, k_emax),
-                );
-                let m0 = self.s.m.cmp(c, pred::EQ, m, zero);
-                let q = self.s.m.bin(c, Bin::And, x, quiet);
-                let q = self.s.m.cmp(c, pred::NE, q, zero);
-                // Positive classes 6-9; negative ones are 11 minus those.
-                let (normal, inf, zero_c, denorm) =
-                    (k(self, 8), k(self, 9), k(self, 6), k(self, 7));
-                let t = self.s.m.select(c, m0, zero_c, denorm);
-                let t = self.s.m.select(c, e0, t, normal);
-                let t = self.s.m.select(c, emax, inf, t);
-                let eleven = k(self, 11);
-                let mirrored = self.s.m.bin(c, Bin::Sub, eleven, t);
-                let is_neg = self.s.m.cmp(c, pred::NE, neg, zero);
-                let t = self.s.m.select(c, is_neg, mirrored, t);
-                let (one, snan) = (k(self, 1), k(self, 0));
-                let nan_class = self.s.m.select(c, q, one, snan);
-                let yes = self.s.m.bool(true);
-                let nan = self.s.m.bin(c, Bin::Xor, m0, yes);
-                let nan = self.s.m.bin(c, Bin::And, nan, emax);
-                let t = self.s.m.select(c, nan, nan_class, t);
-                let bit = self.s.m.bin(c, Bin::LShr, mask, t);
-                let bit = self.s.m.bin(c, Bin::And, bit, one);
-                self.s.m.cmp(c, pred::NE, bit, zero)
+                    let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+                    let (exp_sh, sign_sh, exp_mask, mant_mask, quiet_bit) = if f16 {
+                        (10, 15, 0x1F, 0x03FF, 0x0200)
+                    } else {
+                        (23, 31, 0xFF, 0x7F_FFFF, 0x40_0000)
+                    };
+                    let (k_exp, k_sign, k_emax, mant, quiet) = (
+                        k(self, exp_sh),
+                        k(self, sign_sh),
+                        k(self, exp_mask),
+                        k(self, mant_mask),
+                        k(self, quiet_bit),
+                    );
+                    let e = self.s.m.bin(c, Bin::LShr, x, k_exp);
+                    let e = self.s.m.bin(c, Bin::And, e, k_emax);
+                    let m = self.s.m.bin(c, Bin::And, x, mant);
+                    let neg = self.s.m.bin(c, Bin::LShr, x, k_sign);
+                    let zero = k(self, 0);
+                    let (e0, emax) = (
+                        self.s.m.cmp(c, pred::EQ, e, zero),
+                        self.s.m.cmp(c, pred::EQ, e, k_emax),
+                    );
+                    let m0 = self.s.m.cmp(c, pred::EQ, m, zero);
+                    let q = self.s.m.bin(c, Bin::And, x, quiet);
+                    let q = self.s.m.cmp(c, pred::NE, q, zero);
+                    // Positive classes 6-9; negative ones are 11 minus those.
+                    let (normal, inf, zero_c, denorm) =
+                        (k(self, 8), k(self, 9), k(self, 6), k(self, 7));
+                    let t = self.s.m.select(c, m0, zero_c, denorm);
+                    let t = self.s.m.select(c, e0, t, normal);
+                    let t = self.s.m.select(c, emax, inf, t);
+                    let eleven = k(self, 11);
+                    let mirrored = self.s.m.bin(c, Bin::Sub, eleven, t);
+                    let is_neg = self.s.m.cmp(c, pred::NE, neg, zero);
+                    let t = self.s.m.select(c, is_neg, mirrored, t);
+                    let (one, snan) = (k(self, 1), k(self, 0));
+                    let nan_class = self.s.m.select(c, q, one, snan);
+                    let yes = self.s.m.bool(true);
+                    let nan = self.s.m.bin(c, Bin::Xor, m0, yes);
+                    let nan = self.s.m.bin(c, Bin::And, nan, emax);
+                    let t = self.s.m.select(c, nan, nan_class, t);
+                    let bit = self.s.m.bin(c, Bin::LShr, mask, t);
+                    let bit = self.s.m.bin(c, Bin::And, bit, one);
+                    self.s.m.cmp(c, pred::NE, bit, zero)
+                }
             }
             "f32" | "f16" => {
                 // Always false or true, NaNs included: constants, as for the

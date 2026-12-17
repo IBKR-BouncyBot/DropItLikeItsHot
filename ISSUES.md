@@ -93,7 +93,7 @@ To report a problem, press **Save a bug report** in the launcher (one zip on you
 ## Notes
 
 - DLSS frame generation 3x / 4x: RTX 50, or RTX 40 with the MFG Unlocker (or F10's RTX 40: DLSS 3x and 4x); RTX
-  20/30 cards make 2x with the MFG Unlocker; MVFG makes up to 4x on any card. Cards under 10 GB are held to 2x.
+  20/30 cards make 2x with the MFG Unlocker; MVFG makes up to 4x on any card. On cards under 10 GB 3x and 4x can fill the card's memory until the driver resets it: 2x is the safe choice there.
 - DLSS frame generation is larp's own through NGX (no Streamline folder needed); NVIDIA Streamline only with
   `LARP_FG_BACKEND=streamline`.
 - Ray tracing position fetch is a developer option (needs a preview runtime and Windows Developer Mode);

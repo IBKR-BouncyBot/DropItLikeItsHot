@@ -332,7 +332,7 @@ pub fn transient_pool(range: (usize, usize)) {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn check_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_HEAP_CHECK").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_HEAP_CHECK"))
 }
 
 fn feed() -> std::sync::MutexGuard<'static, Feed> {
@@ -354,7 +354,7 @@ static QUEUED: AtomicBool = AtomicBool::new(false);
 fn unlocked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_HEAPFEED_UNLOCKED").is_ok_and(|v| v.trim() == "0");
+        let on = dilih_core::switch::on("LARP_HEAPFEED_UNLOCKED");
         if on {
             tracing::info!("LARP_HEAPFEED_UNLOCKED=1: the fed heap's bytes taken after the feed's lock is let go");
         }
@@ -368,7 +368,7 @@ fn unlocked() -> bool {
 /// are left out; the frame line's "ms the lock was held" then reads 0.
 fn trim() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("LARP_TRIM").is_ok_and(|v| v.trim() == "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_TRIM"))
 }
 
 /// Copies queued with [`unlocked`] whose bytes are not taken yet, by

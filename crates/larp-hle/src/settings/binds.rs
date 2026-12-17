@@ -91,7 +91,7 @@ impl Binding {
 
 /// The file's path, if mouse and keyboard has one.
 fn path() -> Option<PathBuf> {
-    std::env::var_os("LARP_MNK_BINDINGS").filter(|v| !v.is_empty()).map(PathBuf::from)
+    dilih_core::env::var_os("LARP_MNK_BINDINGS").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 fn read_lines() -> Option<(Vec<String>, bool)> {
@@ -341,7 +341,7 @@ pub(super) enum Captured {
 fn capture_old() -> bool {
     static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OLD.get_or_init(|| {
-        let old = std::env::var("LARP_BIND_CAPTURE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("old"));
+        let old = dilih_core::env::var("LARP_BIND_CAPTURE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("old"));
         tracing::info!(
             old,
             "settings menu: a binding's key capture {} (LARP_BIND_CAPTURE)",

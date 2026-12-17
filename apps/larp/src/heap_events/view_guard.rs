@@ -372,7 +372,7 @@ pub(super) fn flipped() {
 /// # Safety
 /// `base` is the mapped title image and no title code runs yet.
 pub(super) unsafe fn install(blake3_hex: &str, base: usize) {
-    let mode = match std::env::var("LARP_VIEW_FINISH_GUARD").ok().as_deref().map(str::trim) {
+    let mode = match dilih_core::env::var("LARP_VIEW_FINISH_GUARD").ok().as_deref().map(str::trim) {
         None | Some("") | Some("0") => return,
         Some("report") => REPORT,
         Some("1") => ACT,

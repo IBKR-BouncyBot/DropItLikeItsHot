@@ -47,7 +47,7 @@ const EXECUTE: u32 = 0x2000_0000;
 pub fn on() -> bool {
     match ASKED.load(Relaxed) {
         0 => {
-            let on = std::env::var("LARP_DLSSG_UNLOCK").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
+            let on = dilih_core::switch::on("LARP_DLSSG_UNLOCK");
             let _ = ASKED.compare_exchange(0, if on { 2 } else { 1 }, Relaxed, Relaxed);
             ASKED.load(Relaxed) == 2
         }

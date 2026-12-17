@@ -77,7 +77,7 @@ const MAX_TRIES: usize = 4;
 fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let v = std::env::var("LARP_SEND_AS_PREPARED").unwrap_or_default();
+        let v = dilih_core::env::var("LARP_SEND_AS_PREPARED").unwrap_or_default();
         let m = match v.trim() {
             "" | "0" => OFF,
             "report" => REPORT,
@@ -118,9 +118,7 @@ fn name(m: u8) -> &'static str {
 fn parts() -> usize {
     static PARTS: OnceLock<usize> = OnceLock::new();
     *PARTS.get_or_init(|| {
-        std::env::var("LARP_SEND_AS_PREPARED_PARTS")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
+        dilih_core::switch::num::<usize>("LARP_SEND_AS_PREPARED_PARTS")
             .unwrap_or(3usize)
             .clamp(2, 8)
     })

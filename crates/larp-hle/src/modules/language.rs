@@ -51,7 +51,7 @@ pub(crate) fn chosen() -> Option<&'static str> {
     static CHOSEN: OnceLock<Option<String>> = OnceLock::new();
     CHOSEN
         .get_or_init(|| {
-            let text = std::env::var("LARP_GAME_LANGUAGE").ok().or_else(|| crate::settings::chosen("game_language").map(str::to_owned));
+            let text = dilih_core::env::var("LARP_GAME_LANGUAGE").ok().or_else(|| crate::settings::chosen("game_language").map(str::to_owned));
             let locale = parse(text.as_deref());
             if let Some(locale) = &locale {
                 tracing::info!(locale = %locale, "game language: the title is given this locale in place of Windows' (game_language)");

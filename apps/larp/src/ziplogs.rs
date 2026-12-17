@@ -173,7 +173,7 @@ fn write_zip(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
 /// `%LOCALAPPDATA%\dilih-stable\launcher` since 1.4, else an older
 /// launcher's `%LOCALAPPDATA%\larp-launcher` when only it has a launcher.ini).
 fn launcher_dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("LARP_LAUNCHER_DIR").filter(|d| !d.is_empty()) {
+    if let Some(d) = dilih_core::env::var_os("LARP_LAUNCHER_DIR").filter(|d| !d.is_empty()) {
         return Some(d.into());
     }
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
@@ -185,7 +185,7 @@ fn launcher_dir() -> Option<PathBuf> {
 /// The folders logs are looked for in.
 fn log_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(d) = std::env::var_os("LARP_LOG_DIR").filter(|d| !d.is_empty()) {
+    if let Some(d) = dilih_core::env::var_os("LARP_LOG_DIR").filter(|d| !d.is_empty()) {
         dirs.push(d.into());
     }
     if let Some(l) = launcher_dir() {

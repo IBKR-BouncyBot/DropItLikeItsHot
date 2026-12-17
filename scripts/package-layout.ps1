@@ -9,6 +9,9 @@
 #                       vise-scripts\autosave.luau (our VISE script, opt-in: the launcher's VISE page copies it into
 #                       VISE's scripts\). VISE itself is not in the package (owner 12-12): Add-ons > VISE > Install
 #                       downloads it when the player asks; any bin\vise\ file is refused here.
+#                       No replacement shaders (owner 12-15: no game-derived shader file in a package; the translator's
+#                       rules by hash do their work, docs\dev\NATIVE-RULES.md): bin\shader-replace and any .dxil,
+#                       .views or .interface file anywhere are refused here.
 #
 # The player's saves and cache (data\ and cache\ beside dilih-stable.exe) are never in the package.
 
@@ -24,12 +27,12 @@ $PackageAllowed = @(
     '^bin\\fsr\\amd_fidelityfx_(loader|upscaler|framegeneration)_dx12\.dll$'
     '^bin\\fonts\\(ChakraPetch-SemiBold|InterVariable|JetBrainsMono-Bold)\.ttf$'
     '^bin\\vise-scripts\\autosave\.luau$'
-    '^bin\\shader-replace\\[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)$'
-    '^bin\\shader-replace\\[0-9a-f]{16}\.(compute|pixel)\.(hdr|atlas|novig|lamp|leaf|vodka)\.dxil$'
-    '^bin\\shader-replace\\[0-9a-f]{16}\.(compute|pixel)\.((atlas|lamp|leaf)\.)?fast\.dxil$'
     '^bin\\licenses\\SOURCES\.txt$'
     '^bin\\licenses\\[^\\]+\\[^\\.]+(\.(txt|md|rtf|pdf|html?))?$'
 )
+# Never in a package, whatever the list above takes: a replacement shader folder (of any name beginning so, at any
+# depth) or a compiled shader or its sidecar.
+$PackageNoShaders = '(^|\\)shader-replace[^\\]*\\|\.(dxil|views|interface|reads|hlsl|hlsli)$'
 # What must be there.
 $PackageRequired = @('dilih-stable.exe', 'README.txt', 'CHANGELOG.md', 'CREDITS.md', 'LICENSE', 'data\7952987A\settings.ini',
     'bin\larp.exe', 'bin\larp-avx2.exe', 'bin\bindings.ini', 'bin\BUILD.txt', 'bin\SOURCE-OFFER.txt', 'bin\licenses\SOURCES.txt',
@@ -40,7 +43,9 @@ $PackageRequired = @('dilih-stable.exe', 'README.txt', 'CHANGELOG.md', 'CREDITS.
 # The package folder's problems, one line each (none: it is fine).
 function Test-PackageLayout([string]$dir) {
     $rel = @(Get-ChildItem -Recurse -File $dir | ForEach-Object { $_.FullName.Substring($dir.Length + 1) })
-    foreach ($r in $rel) { if (-not ($PackageAllowed | Where-Object { $r -cmatch $_ })) { "not for a tester package: $r" } }
+    foreach ($r in $rel) { if (-not ($PackageAllowed | Where-Object { $r -cmatch $_ }) -or $r -match $PackageNoShaders) { "not for a tester package: $r" } }
+    # (an empty one too: nothing reads it, and files appear in folders that exist)
+    if (Test-Path (Join-Path $dir 'bin\shader-replace')) { 'a bin\shader-replace folder: a package has no replacement shaders' }
     foreach ($r in $PackageRequired) { if ($rel -notcontains $r) { "missing: $r" } }
     # The top level: the five files, guides\, data\, bin\ and nothing else (empty folders included).
     foreach ($e in Get-ChildItem $dir) {

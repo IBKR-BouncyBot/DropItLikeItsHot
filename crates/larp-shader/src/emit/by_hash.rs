@@ -3,7 +3,8 @@
 //! code never changes and a rule here is for good. A rule belongs here when only that program
 //! needs it; what many programs need is a rule of the translation itself.
 //!
-//! Three kinds of rule, each with the key available where it is consulted:
+//! Three kinds of rule, each with the key available where it is consulted (a fourth, the
+//! operations on single places of a program, is `super::ops`, keyed as the first):
 //!
 //! - Replaced code ([`CODE`]): a stretch of the program's GFX10 code is swapped for other
 //!   GFX10 code before the program is decoded (a program may have several such stretches),
@@ -52,6 +53,92 @@ pub(crate) struct Code {
 /// The table.
 pub(crate) const CODE: &[Code] = include!("by_hash/code.rs");
 
+/// `LARP_NATIVE_RULES`: which programs take their rules by hash (this module's tables and
+/// [`super::sites`]' table; `docs/dev/NATIVE-RULES.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeRules {
+    /// Every rule (unset, empty, `all`, `1`, `on`).
+    All,
+    /// No rule: every program is the plain translation (`none`, `0`, `off`).
+    None,
+    /// Only the programs whose hash (the 16 hex digits the layer prints) begins with one of
+    /// these, lower case.
+    Only(Vec<String>),
+}
+
+impl NativeRules {
+    /// The value as read, and its parts that are no hash prefix (1 to 16 hex digits), which
+    /// are left out.
+    pub fn parse(value: Option<&str>) -> (Self, Vec<String>) {
+        let text = value.unwrap_or("").trim().to_ascii_lowercase();
+        match text.as_str() {
+            "" | "all" | "1" | "on" => return (Self::All, Vec::new()),
+            "none" | "0" | "off" => return (Self::None, Vec::new()),
+            _ => {}
+        }
+        let hex = |p: &&str| p.len() <= 16 && p.bytes().all(|b| b.is_ascii_hexdigit());
+        let (taken, refused): (Vec<&str>, Vec<&str>) = text.split(',').map(str::trim).filter(|p| !p.is_empty()).partition(hex);
+        (Self::Only(taken.into_iter().map(str::to_owned).collect()), refused.into_iter().map(str::to_owned).collect())
+    }
+
+    /// Whether the program with hash `h` takes its rules. `h` 0 is a program whose hash is
+    /// not known where a rule keyed by code is looked up (IR built outside a translation).
+    // shortcut: with a list, such a program takes its code rules; pass the hash down
+    // `NativeProgram::patched_code` when a tool outside `translate` needs the list exact.
+    pub fn takes(&self, h: u64) -> bool {
+        match self {
+            Self::All => true,
+            Self::None => false,
+            Self::Only(prefixes) => h == 0 || prefixes.iter().any(|p| format!("{h:016x}").starts_with(p.as_str())),
+        }
+    }
+}
+
+thread_local! {
+    /// [`with_native_rules`]' choice on this thread.
+    static NATIVE_RULES: std::cell::RefCell<Option<NativeRules>> = const { std::cell::RefCell::new(None) };
+    /// [`with_test_code`]'s rule on this thread.
+    static TEST_CODE: std::cell::Cell<Option<&'static Code>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` (translations on this thread) as a run with `LARP_NATIVE_RULES` at `rules`
+/// translates, whatever the environment says: the arms of the comparison of a program with
+/// and without its rules (`tests/page_boundaries/native_compare.rs`). Not for cached
+/// translations: the shader cache's key holds the environment's value.
+pub fn with_native_rules<R>(rules: NativeRules, f: impl FnOnce() -> R) -> R {
+    let before = NATIVE_RULES.replace(Some(rules));
+    let result = f();
+    NATIVE_RULES.set(before);
+    result
+}
+
+/// Runs `f` with one more [`Code`] rule for every program translated on this thread: bytes
+/// `from..to` of its code become `words` (then `s_nop`). For tests on synthetic programs,
+/// which no table names; the rule goes by `LARP_NATIVE_RULES` like the tables'.
+#[doc(hidden)]
+pub fn with_test_code<R>(from: usize, to: usize, words: &'static [u32], f: impl FnOnce() -> R) -> R {
+    // (a few bytes kept for the life of a test process)
+    let rule: &'static Code = Box::leak(Box::new(Code { len: 0, fnv: 0, from, to, words, every_host: true }));
+    let before = TEST_CODE.replace(Some(rule));
+    let result = f();
+    TEST_CODE.set(before);
+    result
+}
+
+/// `LARP_NATIVE_RULES` as the environment has it, read once: the choice, and the parts of a
+/// list that are no hash prefix and were left out (for the line a program says at its start;
+/// this crate has no log).
+pub fn native_rules() -> &'static (NativeRules, Vec<String>) {
+    static ENV: std::sync::OnceLock<(NativeRules, Vec<String>)> = std::sync::OnceLock::new();
+    ENV.get_or_init(|| NativeRules::parse(dilih_core::env::var("LARP_NATIVE_RULES").ok().as_deref()))
+}
+
+/// Whether the program with hash `h` (0: not known here) takes its rules by hash:
+/// [`native_rules`], or [`with_native_rules`]' choice.
+pub(super) fn native(h: u64) -> bool {
+    NATIVE_RULES.with_borrow(|over| over.as_ref().unwrap_or(&native_rules().0).takes(h))
+}
+
 /// The replacement of CS_DefragHeap_ComputeRelocations' scan (0xcc..0x5dc), for the two builds
 /// of the program in [`CODE`]: see the comment of the first.
 const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
@@ -76,20 +163,35 @@ const NO_LENS_FLARE: &[Code] = include!("by_hash/no_lens_flare.rs");
 
 fn no_lens_flare() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_NO_LENS_FLARE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_NO_LENS_FLARE"))
 }
 
-/// `LARP_SHADOW_ATLAS_LAYOUT=1`: entries of [`CODE`]'s kind that make the two translated writers of
-/// the ray-traced local shadows' atlas store `round(63 sqrt(v)) << 2 | class` (see the file); the
-/// replacements of the same atlas take their `.atlas` variants with it (`larp_gpu::shader_replace`).
-/// Off, as [`NO_VIGNETTE`].
+/// `LARP_SHADOW_ATLAS_LAYOUT=1`: entries of [`CODE`]'s kind that make the nine programs of the
+/// ray-traced local shadows' atlas (two screen-space writers, five trace programs, two denoisers)
+/// store and read its byte as `round(63 sqrt(v)) << 2 | class` (see the file; the denoisers'
+/// 6-bit hold is `super::ops`'). A research folder's `.atlas` files go by the same switch
+/// (`larp_gpu::shader_replace`). Off, as [`NO_VIGNETTE`].
 const SHADOW_ATLAS: &[Code] = include!("by_hash/shadow_atlas.rs");
 
 /// Whether the shadow atlas layout is on (by default; `LARP_SHADOW_ATLAS_LAYOUT=0` turns it off):
-/// [`SHADOW_ATLAS`] and the replacements' `.atlas` variants.
+/// [`SHADOW_ATLAS`], and a research folder's `.atlas` files.
 pub fn shadow_atlas_layout() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var_os("LARP_SHADOW_ATLAS_LAYOUT").is_some_and(|v| v == "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SHADOW_ATLAS_LAYOUT"))
+}
+
+/// `LARP_LAMP_SHADOW_FIX` (on unless `=0`; only with [`shadow_atlas_layout`]): entries of [`CODE`]'s
+/// kind that make the same nine programs keep the visibility itself in the atlas byte, where the
+/// title keeps its square root (see the file; the denoisers' mean of nine and the packed
+/// denoiser's columns are `super::ops`'). Off, as [`NO_VIGNETTE`].
+const LAMP_SHADOW: &[Code] = include!("by_hash/lamp_shadow.rs");
+
+/// Whether the lamp shadow fix is on: `LARP_LAMP_SHADOW_FIX` (on unless `=0`) with the shadow atlas
+/// layout, whose byte it changes the meaning of. [`LAMP_SHADOW`], `super::ops`' entries for it, and
+/// a research folder's `.lamp` files.
+pub fn lamp_shadow_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| shadow_atlas_layout() && dilih_core::switch::on("LARP_LAMP_SHADOW_FIX"))
 }
 
 /// `LARP_FOG_TILE_BOUNDS` (on unless `=0`): entries of [`CODE`]'s kind that keep the padding lanes
@@ -100,7 +202,7 @@ const FOG_TILE_GUARD: &[u32] = include!("by_hash/fog_tile_guard.rs");
 
 fn fog_tile_bounds() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_FOG_TILE_BOUNDS").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_FOG_TILE_BOUNDS"))
 }
 
 /// `LARP_GI_ULTRA_REFLECT_FIX` (on unless `=0`): entries of [`CODE`]'s kind for GI Ultra's reflections (see the file):
@@ -113,7 +215,7 @@ const GI_ULTRA_REFLECT: &[Code] = include!("by_hash/gi_ultra_reflect.rs");
 /// turns it off.
 pub fn gi_ultra_reflect_fix() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_GI_ULTRA_REFLECT_FIX").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_GI_ULTRA_REFLECT_FIX"))
 }
 
 /// Compute programs that get more LDS than their header allocates
@@ -127,7 +229,7 @@ const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
 
 /// [`LDS_BYTES`]' entry for a program's code as stored, where the switch is on.
 fn lds_rule(code: &[u8]) -> Option<u32> {
-    lds_rule_in(code, gi_ultra_reflect_fix())
+    lds_rule_in(code, gi_ultra_reflect_fix() && native(current_hash()))
 }
 
 fn lds_rule_in(code: &[u8], on: bool) -> Option<u32> {
@@ -146,24 +248,29 @@ pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
 }
 
 /// The rules of [`CODE`] (and, switched on, [`NO_VIGNETTE`], [`NO_SCREEN_GRADIENT_DM`],
-/// [`NO_LENS_FLARE`], [`SHADOW_ATLAS`], [`FOG_TILE_BOUNDS`] and [`GI_ULTRA_REFLECT`]) for a program's
+/// [`NO_LENS_FLARE`], [`SHADOW_ATLAS`], [`LAMP_SHADOW`], [`FOG_TILE_BOUNDS`] and [`GI_ULTRA_REFLECT`]) for a program's
 /// GFX10 code as stored, on this host, in the table's order: a program may have several, each a
 /// stretch of its own.
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
     let asked = super::postfx::asked();
     let opt_in = [
-        (asked.vignette || super::postfx::vignette_tint_only(), NO_VIGNETTE),
+        (super::postfx::vignette() != super::postfx::Vignette::Game, NO_VIGNETTE),
         (asked.gradient, NO_SCREEN_GRADIENT_DM),
         (no_lens_flare(), NO_LENS_FLARE),
         (shadow_atlas_layout(), SHADOW_ATLAS),
+        (lamp_shadow_fix(), LAMP_SHADOW),
         (fog_tile_bounds(), FOG_TILE_BOUNDS),
         (gi_ultra_reflect_fix(), GI_ULTRA_REFLECT),
     ];
+    // (`LARP_NATIVE_RULES`, by the hash of the program being translated on this thread)
+    let native = native(current_hash());
     CODE.iter()
         .chain(opt_in.into_iter().filter(|&(on, _)| on).flat_map(|(_, entries)| entries))
         .filter(|r| r.every_host || super::host_uses_wave32())
         .filter(move |r| r.len == len && r.fnv == fnv)
+        .chain(TEST_CODE.get())
+        .filter(move |_| native)
 }
 
 /// `code` (a program's GFX10 code as stored) with what [`CODE`] replaces in that program on
@@ -229,6 +336,9 @@ fn key(c: &Container) -> Option<u64> {
 
 /// The rules of the program in `c`.
 pub(super) fn rules(c: &Container) -> Rules {
+    if !native(hash(c)) {
+        return Rules::default();
+    }
     let Some(key) = key(c) else {
         return Rules::default();
     };
@@ -288,6 +398,38 @@ pub(super) fn current_hash() -> u64 {
     HASH.get()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`denoiser_exact_mul`] as if `LARP_DENOISER_EXACT_MUL` were on
+    /// (`Some(true)`) or off (`Some(false)`), whatever the environment says.
+    pub(super) static TEST_DENOISER_EXACT_MUL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_DENOISER_EXACT_MUL` (on by default; `0` or `off` turns it off).
+fn denoiser_exact_mul() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_DENOISER_EXACT_MUL.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_DENOISER_EXACT_MUL"))
+}
+
+/// Whether the program `h` keeps the console's legacy multiply (`0 x anything = 0`, the guarded
+/// product) where `LARP_FAST_FP` would make it the plain one: with `LARP_DENOISER_EXACT_MUL` on
+/// (the default) and `LARP_FAST_FP` on, for the 53 programs larp-more-better itself keeps on its
+/// exact multiply ([`super::bitcode::opt::lmb::sound`]: the ray-traced reflection, diffuse and
+/// shadow denoisers, their history passes, the shadow masks, bloom and corona), which "read
+/// zero factors and potentially infinite HDR operands". There the plain product of a zero weight
+/// and an infinite or NaN value read from a history or trace texture is a NaN where the console
+/// gives 0, and a denoiser spreads it through its filters and keeps it in its history: black or
+/// white specks and blotches that live on in the ray-traced light. The `LARP_LMB_FLM3` pass already
+/// leaves these programs alone. Part of each such program's translation: [`rules_for_program`]
+/// keys it, so only those 53 translate again when the switch changes.
+pub(super) fn denoiser_exact_mul_of(h: u64) -> bool {
+    super::fast_fp() && denoiser_exact_mul() && super::bitcode::opt::lmb::sound(h)
+}
+
 /// What is done differently for a program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rule {
@@ -342,6 +484,13 @@ pub(super) enum Rule {
     /// and the reservation's base through group memory, and loses one host wave's slots on a
     /// host: the entry's comment says what was seen.
     LocalWaves,
+    /// A console wave64 compute program on a host of 32-lane waves: before any other form, each
+    /// host wave as a console wave of its own whatever its wave-wide values are
+    /// (`lower::with_local_waves_any`): a ballot, minimum, maximum, OR or sum over the wave is
+    /// over the host wave's 32 lanes, and no group barrier or group memory is spent on the
+    /// other half. Approximate where the program's wave-wide values are not the allocation
+    /// idiom's (`lower::wave_local`): only for speed rules that say so (`by_hash/speed.rs`).
+    HalfWaves,
 }
 
 const WHOLE: &[(u64, Rule)] = include!("by_hash/whole.rs");
@@ -371,7 +520,7 @@ const RT_OPAQUE_SPATIAL_FILTER: u64 = 0xff6f_df23_ce0b_9048;
 /// keeps the game's. Part of the translation, so of the shader cache's key ([`rules_for_program`]).
 fn rr_rt_blend() -> Option<f32> {
     static CAP: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| rr_rt_blend_of(std::env::var("LARP_RR_RT_BLEND").ok().as_deref()))
+    *CAP.get_or_init(|| rr_rt_blend_of(dilih_core::env::var("LARP_RR_RT_BLEND").ok().as_deref()))
 }
 
 /// [`rr_rt_blend`] from the variable's text.
@@ -403,7 +552,7 @@ pub(super) fn idle_lds_reads(c: &Container) -> bool {
 }
 
 fn idle_lds_reads_of(h: u64) -> bool {
-    IDLE_LDS_READS.contains(&h) || (WATER_LDS_GUARDS.contains(&h) && water_lds_guards())
+    native(h) && (IDLE_LDS_READS.contains(&h) || (WATER_LDS_GUARDS.contains(&h) && water_lds_guards()))
 }
 
 /// More of [`IDLE_LDS_READS`]' kind, each for a captured fault, on unless `LARP_WATER_LDS_GUARD=0`:
@@ -418,7 +567,7 @@ const WATER_LDS_GUARDS: &[u64] = &[
 fn water_lds_guards() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // Off by default since the 1.3 playtest (water reports); `=1` guards the reads again.
-    *ON.get_or_init(|| std::env::var_os("LARP_WATER_LDS_GUARD").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_WATER_LDS_GUARD"))
 }
 
 /// Programs that are one console wave per group and keep wave-uniform data in VGPRs: the
@@ -513,6 +662,9 @@ pub(super) fn lowering(c: &Container) -> Lowering {
 }
 
 fn lowering_of(h: u64) -> Lowering {
+    if !native(h) {
+        return Lowering::default();
+    }
     Lowering {
         alike: ALIKE.contains(&h),
         halves: HALF_WAVE_LDS.contains(&h),
@@ -607,9 +759,63 @@ pub(super) fn loops_open(c: &Container) -> bool {
 
 fn loops_open_of(h: u64) -> bool {
     LOOPS_OPEN.contains(&h)
+        && native(h)
         && !(HAIR_SHADOWS.contains(&h) && hair_shadows() != HairShadows::Stripped)
         && !pairs_of(h)
         && !crate::ir::tiled_guard_whole()
+        && !(TILED_CB.contains(&h) && tiled_cb_local())
+}
+
+/// The two of [`LOOPS_OPEN`] that `LARP_TILED_CB_LOCAL` takes out of it: with their loops open
+/// the exact two-halves form wins the ladder (a group barrier at every wave-wide vote); with
+/// the whole guard they fall through to local 32-lane waves, as under `LARP_TILED_GUARD=whole`,
+/// which closes all nine and turns the unspill fallback on for every program besides. Not
+/// opening these loops follows larp-more-better v0.4.1 (GPL-3.0-or-later).
+const TILED_CB: [u64; 2] = [
+    0x922e1d0ee1e19a85, // CS_ShadowRenderTiledCascadesAlphaCB
+    0xbe6ce5d849d51127, // CS_ShadowRenderTiledCascadesCB
+];
+
+thread_local! {
+    /// Inside [`without_tiled_cb_local`] on this thread.
+    static TILED_CB_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`tiled_cb_local`] whatever the environment says.
+    pub(crate) static TEST_TILED_CB_LOCAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_TILED_CB_LOCAL` (on by default, `=0` turns it off; read once; in `crate::SWITCHES`): the two programs
+/// of [`TILED_CB`] keep the whole stall guard, and so their cache keys take tag 10
+/// ([`rules_for`]); no other program changes.
+pub fn tiled_cb_local() -> bool {
+    if TILED_CB_OFF.get() {
+        return false;
+    }
+    #[cfg(test)]
+    if let Some(on) = TEST_TILED_CB_LOCAL.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_TILED_CB_LOCAL"))
+}
+
+/// `f` with `LARP_TILED_CB_LOCAL` read as off on this thread: a translation made inside, and
+/// its rules ([`rules_for`]), are those of a run with the switch off (the plain twin,
+/// `LARP_TILED_CB_LOCAL_LIVE`).
+pub fn without_tiled_cb_local<R>(f: impl FnOnce() -> R) -> R {
+    let was = TILED_CB_OFF.replace(true);
+    let r = f();
+    TILED_CB_OFF.set(was);
+    r
+}
+
+/// Whether `LARP_TILED_CB_LOCAL` changes the program of console hash `h` (its first 8 BLAKE3
+/// bytes, as logged) in this run.
+pub fn tiled_cb_local_changes(h: u64) -> bool {
+    TILED_CB.contains(&h) && tiled_cb_local()
 }
 
 /// The hair's tiled self-shadow programs, for over-bright hair in the sun (backlit). Leaving
@@ -659,7 +865,7 @@ fn tiled_pairs() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| tiled_pairs_of(std::env::var("LARP_TILED_SHADOWS").ok().as_deref()))
+    *ON.get_or_init(|| tiled_pairs_of(dilih_core::env::var("LARP_TILED_SHADOWS").ok().as_deref()))
 }
 
 /// Whether `value` of `LARP_TILED_SHADOWS` leaves lane pairs on: unset, `pairs` or any other
@@ -685,7 +891,7 @@ fn pairs_of(h: u64) -> bool {
 /// `LARP_HAIR_SHADOWS` (read once): `stripped` (default), `guarded` or `pairs`.
 fn hair_shadows() -> HairShadows {
     static MODE: std::sync::OnceLock<HairShadows> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| hair_shadows_of(std::env::var("LARP_HAIR_SHADOWS").ok().as_deref()))
+    *MODE.get_or_init(|| hair_shadows_of(dilih_core::env::var("LARP_HAIR_SHADOWS").ok().as_deref()))
 }
 
 /// Clean-up passes held to these bits for these programs (`by_hash/opt_passes.rs`).
@@ -693,7 +899,261 @@ const OPT_PASSES: &[(u64, u32)] = include!("by_hash/opt_passes.rs");
 
 /// The clean-up passes [`OPT_PASSES`] holds the program with hash `h` to, if any.
 pub(super) fn opt_passes_of(h: u64) -> Option<u32> {
-    OPT_PASSES.iter().find(|e| e.0 == h).map(|e| e.1)
+    OPT_PASSES.iter().find(|e| e.0 == h && native(h)).map(|e| e.1)
+}
+
+/// Compute programs with a loop limit of their own, above the stage's (see the file).
+const LOOP_LIMITS: &[(u64, u32)] = include!("by_hash/loop_limits.rs");
+
+/// The loop limit [`LOOP_LIMITS`] gives the program with hash `h`, if any.
+pub(super) fn loop_limit_of(h: u64) -> Option<u32> {
+    LOOP_LIMITS.iter().find(|e| e.0 == h && native(h)).map(|e| e.1)
+}
+
+/// A place among a program's descriptors: the root parameter slot of a table and the byte
+/// in the table at which the descriptor begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub slot: u8,
+    pub offset: u32,
+}
+
+/// One program of [`LEAF_ALPHA`]: where its candidate bodies have the two things the sun
+/// shadows' alpha test (`super::leaf`) takes from them. Read from our own translation of the
+/// programs (the descriptors its bodies' reads and sample take), not from their code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LeafAlpha {
+    pub hash: u64,
+    /// The view of the pass's material records (116 bytes each) the bodies index: the place
+    /// of the table their reads of a record's words load it from.
+    pub records: Place,
+    /// The sampler of the bodies' own texture read: an immediate sampler, its four words.
+    pub sampler: [u32; 4],
+}
+
+/// The programs whose candidate commits take the sun shadows' alpha test (see the file).
+const LEAF_ALPHA: &[LeafAlpha] = include!("by_hash/leaf_alpha.rs");
+
+thread_local! {
+    /// For tests on this thread: [`sun_leaf_alpha`] whatever the environment says.
+    static TEST_SUN_LEAF_ALPHA: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_SUN_LEAF_ALPHA` (on unless `=0`; read once): leaves, fences and other cut-outs shadow
+/// the sun by their texture's alpha. Since the native rules the translator's own
+/// ([`LEAF_ALPHA`], `super::leaf`; before, twenty replacement files, which a research folder
+/// may still hold and which still go by it). Part of the listed programs' cache key
+/// ([`rules_for`]) and of no other's.
+pub fn sun_leaf_alpha() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    TEST_SUN_LEAF_ALPHA.get().unwrap_or_else(|| *ON.get_or_init(|| dilih_core::switch::on("LARP_SUN_LEAF_ALPHA")))
+}
+
+/// Runs `f` (translations on this thread) as a run with `LARP_SUN_LEAF_ALPHA` at `on` (tests).
+#[cfg(test)]
+pub(crate) fn with_sun_leaf_alpha<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let before = TEST_SUN_LEAF_ALPHA.replace(Some(on));
+    let out = f();
+    TEST_SUN_LEAF_ALPHA.set(before);
+    out
+}
+
+/// The entry of [`LEAF_ALPHA`] for the program with hash `h`, where the test is made: the
+/// switch on, the program's rules taken (`LARP_NATIVE_RULES`), and its walks host ray queries
+/// (the test is made at a query's candidate).
+pub(super) fn leaf_alpha_of(h: u64) -> Option<&'static LeafAlpha> {
+    LEAF_ALPHA.iter().find(|e| e.hash == h && native(h) && sun_leaf_alpha() && super::sites::host_ray_queries() && super::sites::has_bodies(h))
+}
+
+/// Of [`rules_for`]: the entry [`leaf_alpha_of`] gives the program with hash `h`, every field
+/// (tag 12). Whether there is one: with `LARP_SUN_LEAF_ALPHA=0` nothing is fed, and the program
+/// has the key it had before the test was the translator's.
+fn feed_leaf_alpha(h: u64, f: &mut Feed) -> bool {
+    let Some(LeafAlpha { hash: _, records, sampler }) = leaf_alpha_of(h) else { return false };
+    f.u64(12);
+    f.u8(records.slot);
+    f.u32(records.offset);
+    for &word in sampler {
+        f.u32(word);
+    }
+    true
+}
+
+/// The programs whose fused multiply-adds `LARP_NATIVE_FAST` leaves fused (see the file).
+const NATIVE_FAST: &[u64] = include!("by_hash/native_fast.rs");
+
+thread_local! {
+    /// For tests on this thread: [`native_fast`] whatever the environment says.
+    static TEST_NATIVE_FAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_NATIVE_FAST` (off unless `1`; read once): the programs of [`NATIVE_FAST`] are
+/// translated as their replacement files' twins without `precise` were compiled: the console's
+/// fused f32 multiply-adds stay fused (DXIL `FMad`, which the host may fuse) where
+/// `LARP_FMA_SPLIT` makes every other program's a multiply and an add the host keeps apart. Part
+/// of the listed programs' cache key ([`rules_for`], tag 13) and of no other's.
+pub fn native_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    TEST_NATIVE_FAST.get().unwrap_or_else(|| *ON.get_or_init(|| dilih_core::switch::on("LARP_NATIVE_FAST")))
+}
+
+/// Runs `f` (translations on this thread) as a run with `LARP_NATIVE_FAST` at `on` (tests).
+#[cfg(test)]
+pub(crate) fn with_native_fast<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    let before = TEST_NATIVE_FAST.replace(Some(on));
+    let out = f();
+    TEST_NATIVE_FAST.set(before);
+    out
+}
+
+/// Whether the program with hash `h` keeps its fused multiply-adds fused: listed in
+/// [`NATIVE_FAST`], the switch on and the program's rules taken (`LARP_NATIVE_RULES`), and
+/// `LARP_FMA_SPLIT` on for it (off, or the program not among `LARP_FMA_SPLIT_ONLY`'s, its
+/// multiply-adds are fused already and nothing differs).
+pub(super) fn native_fast_of(h: u64) -> bool {
+    native_fast() && super::lower::fma_split_for(h) && NATIVE_FAST.binary_search(&h).is_ok() && native(h)
+}
+
+/// Of [`rules_for`]: tag 13 where [`native_fast_of`] holds for the program with hash `h`.
+fn feed_native_fast(h: u64, f: &mut Feed) -> bool {
+    if !native_fast_of(h) {
+        return false;
+    }
+    f.u64(13);
+    true
+}
+
+/// What a speed rule (`by_hash/speed.rs`) changes in its program's translation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Speed {
+    /// The program takes the clean-up passes every program takes (`super::shader_opt`) where
+    /// an [`OPT_PASSES`] entry held it to fewer, and these passes (bits of `bitcode::opt`) on
+    /// top; 0 for none more.
+    Passes(u32),
+    /// The program's form on a host of 32-lane waves ([`Rule`]): [`Rule::HalfWaves`] or
+    /// [`Rule::LanePairs`], tried before any other form (`super::emit_forms`). Where it does not
+    /// take, the program goes on through its forms as without the rule (what [`WHOLE`] names
+    /// for it first).
+    Form(Rule),
+}
+
+/// The speed rules: per entry the program's hash, what the rule changes, and whether the
+/// rule is exact (the program then computes what it computes without the rule, for every
+/// input). See the file.
+const SPEED: &[(u64, Speed, bool)] = include!("by_hash/speed.rs");
+
+/// `LARP_NATIVE_SPEED`: which speed rules ([`SPEED`]) are taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeSpeed {
+    /// None (unset, empty, `0`, `off`, `none`; the default for 1.5: the timing test decides
+    /// later): every program is translated as before the speed rules.
+    Off,
+    /// The exact ones (`1`, `on`, `exact`).
+    Exact,
+    /// Every one, the approximate ones too (`all`).
+    All,
+}
+
+impl NativeSpeed {
+    /// The value as read; anything else is the default ([`Self::Off`]).
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+            "1" | "on" | "true" | "yes" | "exact" => Self::Exact,
+            "all" => Self::All,
+            _ => Self::Off,
+        }
+    }
+}
+
+thread_local! {
+    /// For tests on this thread: [`native_speed`] whatever the environment says.
+    static TEST_NATIVE_SPEED: std::cell::Cell<Option<NativeSpeed>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_NATIVE_SPEED` (read once): which speed rules are taken. Keyed per program
+/// ([`rules_for`], tag 14), so changing it prepares only the programs whose rules it changes.
+pub fn native_speed() -> NativeSpeed {
+    static MODE: std::sync::OnceLock<NativeSpeed> = std::sync::OnceLock::new();
+    TEST_NATIVE_SPEED
+        .get()
+        .unwrap_or_else(|| *MODE.get_or_init(|| NativeSpeed::parse(dilih_core::env::var("LARP_NATIVE_SPEED").ok().as_deref())))
+}
+
+/// Runs `f` (translations on this thread) as a run with `LARP_NATIVE_SPEED` at `mode` (tests).
+#[cfg(test)]
+pub(crate) fn with_native_speed<T>(mode: NativeSpeed, f: impl FnOnce() -> T) -> T {
+    let before = TEST_NATIVE_SPEED.replace(Some(mode));
+    let out = f();
+    TEST_NATIVE_SPEED.set(before);
+    out
+}
+
+/// The speed rules the program with hash `h` takes: its entries of [`SPEED`] that
+/// `LARP_NATIVE_SPEED` takes (an approximate one only with `all`), when its rules are taken
+/// (`LARP_NATIVE_RULES`).
+fn speeds_of(h: u64) -> impl Iterator<Item = Speed> {
+    let mode = native_speed();
+    let taken = mode != NativeSpeed::Off && native(h);
+    SPEED
+        .iter()
+        .filter(move |e| taken && e.0 == h && (e.2 || mode == NativeSpeed::All))
+        .map(|e| e.1)
+}
+
+/// The passes a speed rule adds for the program with hash `h` (its [`OPT_PASSES`] hold, if
+/// any, lifted): `None` where it takes no such rule.
+pub(super) fn speed_passes_of(h: u64) -> Option<u32> {
+    speeds_of(h).fold(None, |acc, s| match s {
+        Speed::Passes(more) => Some(acc.unwrap_or(0) | more),
+        Speed::Form(_) => acc,
+    })
+}
+
+/// The form a speed rule gives the program in `c`, if any.
+pub(super) fn speed_form(c: &Container) -> Option<Rule> {
+    speed_form_of(hash(c))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: the form [`speed_form`] gives every program.
+    pub(super) static TEST_SPEED_FORM: std::cell::Cell<Option<Rule>> = const { std::cell::Cell::new(None) };
+}
+
+/// The form a speed rule gives the program with hash `h`, if any.
+fn speed_form_of(h: u64) -> Option<Rule> {
+    #[cfg(test)]
+    if let Some(rule) = TEST_SPEED_FORM.get() {
+        return Some(rule);
+    }
+    speeds_of(h).find_map(|s| match s {
+        Speed::Form(rule) => Some(rule),
+        Speed::Passes(_) => None,
+    })
+}
+
+/// Of [`rules_for`]: the speed rules the program with hash `h` takes (tag 14), each by its
+/// kind and value. Whether there is one: with none taken nothing is fed, and the program has
+/// the key it had before the speed rules.
+fn feed_speed(h: u64, f: &mut Feed) -> bool {
+    let mut any = false;
+    for s in speeds_of(h) {
+        if !any {
+            f.u64(14);
+            any = true;
+        }
+        match s {
+            Speed::Passes(more) => {
+                f.u64(0);
+                f.u32(more);
+            }
+            Speed::Form(rule) => {
+                f.u64(1);
+                f.u64(rule_code(rule));
+            }
+        }
+    }
+    any
 }
 
 /// Whether the program in `c` is one of [`STRIPPED_GONE`].
@@ -705,7 +1165,7 @@ fn stripped_gone_of(h: u64) -> bool {
     if pairs_of(h) {
         return false;
     }
-    STRIPPED_GONE.contains(&h)
+    STRIPPED_GONE.contains(&h) && native(h)
 }
 
 /// The hash `c` is known by, as a number (its 16 hex digits).
@@ -717,6 +1177,14 @@ pub(super) fn hash(c: &Container) -> u64 {
 /// The rule for the program in `c`, if it has one.
 pub(super) fn rule(c: &Container) -> Option<Rule> {
     rule_of(hash(c))
+}
+
+/// One line where the form a rule names is the one the program in `c` is translated in (the
+/// rule is tried only where the program's own form still needs the console's waves, and is
+/// left where it does not take): `NATIVE-FORM <hash>: <rule>`, as the ray-query sites and the
+/// operations say theirs.
+pub(super) fn form_note(c: &Container, rule: Rule) {
+    eprintln!("NATIVE-FORM {:016x}: translated as {rule:?}", hash(c));
 }
 
 #[cfg(test)]
@@ -738,7 +1206,7 @@ fn rule_of(h: u64) -> Option<Rule> {
     if h == RESOLVE_VOLUMETRICS && resolve_volumetrics_whole() {
         return Some(Rule::WaveWide);
     }
-    WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
+    WHOLE.iter().find(|e| e.0 == h && native(h)).map(|e| e.1)
 }
 
 /// shadowmask:CS_RTConstantCostShadowsTileClassificationNormalCones (15 x 9 groups over the
@@ -754,7 +1222,75 @@ const LOCAL_SHADOW_CLASSIFIER: u64 = 0x2620_6188_6907_2a85;
 
 fn local_shadow_classifier() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_LOCAL_SHADOW_CLASSIFIER").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_LOCAL_SHADOW_CLASSIFIER"))
+}
+
+/// The programs that get a shared-memory fence before each LDS access where their console wave
+/// runs as one host wave (`Lower`'s `lds_wave_fence`), with `LARP_LDS_WAVE_FENCE` unset or on:
+/// the lamp shadows' checkerboard mask generators (`shadowmask` `_5e982407`).
+/// CS_GenerateShadowMasks_Checkerboard_NoHair is the one the title runs with lamp shadows at Low,
+/// every player's default: a console program of 32 lanes in groups of 4 x 8 (one wave), in which
+/// the lane that reserves a 4 x 8 block's atlas slot hands it to the others through LDS with no
+/// `s_barrier`, as lanes of a console wave in lockstep may. On a host that is a race (D3D12 orders
+/// LDS between threads only at a barrier, and NVIDIA's lanes of one wave need not run in
+/// lockstep): a lane that reads before the write takes another block's slot or an older frame's,
+/// and the block's lamp shadow comes out as a hard square, lit or dark, that changes from frame to
+/// frame, the blocks of issue #309 (and #367, #401, #426: interiors, night lamps, under cars). The
+/// other two are its permutations of the same source; the fence goes only where a program's wave
+/// is one host wave and it uses LDS. The fence is gamingwithhomie/larp `388f3b245` (after
+/// MaxiMaster3557's cnf-larp-arc-b580 `0fbca5ac`), which removed the same 8 x 8 squares on Intel
+/// cards; there it is for every such program on an Intel card, here for these on every card.
+const LDS_WAVE_FENCE: [u64; 3] = [
+    0x5cf0_0dc3_9042_edaf, // CS_GenerateShadowMasks_Checkerboard_NoHair (lamp shadows Low)
+    0x208e_39fa_fbdf_639d, // CS_GenerateShadowMasks_Checkerboard
+    0x4760_8b6c_1315_2cd1, // CS_GenerateShadowMasksCheckerboard_SampleHairScreenSpace
+];
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: the programs [`lds_wave_fence_of`] names, in place of the
+    /// switch's.
+    pub(super) static TEST_LDS_WAVE_FENCE: std::cell::RefCell<Option<Vec<u64>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether program `h` gets the fences of [`LDS_WAVE_FENCE`]: `LARP_LDS_WAVE_FENCE` unset or
+/// an on word gives that list, `0` (or another off word, or empty) none; else the hashes
+/// between commas or spaces (16 hex digits, `0x` or not), `default` among them adding the list.
+pub(super) fn lds_wave_fence_of(h: u64) -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LDS_WAVE_FENCE.with_borrow(|l| l.as_ref().map(|l| l.contains(&h))) {
+        return on;
+    }
+    static LIST: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| lds_wave_fence_list(dilih_core::env::var("LARP_LDS_WAVE_FENCE").ok().as_deref()))
+        .contains(&h)
+}
+
+/// Whether the program being emitted on this thread gets the fences ([`lds_wave_fence_of`]).
+pub(super) fn current_lds_wave_fence() -> bool {
+    lds_wave_fence_of(current_hash())
+}
+
+/// `LARP_LDS_WAVE_FENCE`'s value (`None`: unset) as the programs it names.
+fn lds_wave_fence_list(value: Option<&str>) -> Vec<u64> {
+    let Some(value) = value.map(str::trim) else {
+        return LDS_WAVE_FENCE.to_vec();
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "" | "0" | "off" | "false" | "no" => return Vec::new(),
+        "1" | "on" | "true" | "yes" | "default" => return LDS_WAVE_FENCE.to_vec(),
+        _ => {}
+    }
+    let mut named = Vec::new();
+    for word in value.split([',', ' ']).map(str::trim).filter(|w| !w.is_empty()) {
+        let hex = word.strip_prefix("0x").unwrap_or(word);
+        match u64::from_str_radix(hex, 16) {
+            _ if word.eq_ignore_ascii_case("default") => named.extend(LDS_WAVE_FENCE),
+            Ok(h) if hex.len() == 16 => named.push(h),
+            _ => {}
+        }
+    }
+    named
 }
 
 /// CS_ResolveVolumetrics (8 x 8 x 1, one console wave a tile): the volumetrics (fog, sky haze)
@@ -770,7 +1306,7 @@ const RESOLVE_VOLUMETRICS: u64 = 0x89ed_0b98_1f99_573c;
 
 fn resolve_volumetrics_whole() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_RESOLVE_VOLUMETRICS_WHOLE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_RESOLVE_VOLUMETRICS_WHOLE"))
 }
 
 /// [`rules_for`] of a program no table names.
@@ -791,11 +1327,70 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         return NO_RULES;
     };
     let program = super::translated_program(&c).ok();
-    rules_for_program(&c, program.as_ref())
+    let rules = rules_for_program(&c, program.as_ref());
+    // `LARP_FIRE_FIX` (see [`FIRE_LISTS`]): a translation of its own for each number of rounds.
+    // Here and not in [`rules_for_program`], whose answer also says which forms `emit` tries
+    // for a program: those stay as they were.
+    match own_loop_limit(hash(&c)) {
+        Some(rounds) => fire_rules(&rules, rounds),
+        None => rules,
+    }
+}
+
+/// [`rules_for`]'s digest of a program of [`FIRE_LISTS`] whose list walks stop after `rounds`:
+/// its other rules' digest (`rules`), then the rounds.
+fn fire_rules(rules: &[u8; 32], rounds: u32) -> [u8; 32] {
+    let mut f = Feed(blake3::Hasher::new());
+    f.0.update(rules);
+    f.u64(0x4649_5245_4c49_5354); // "FIRELIST"
+    f.u32(rounds);
+    *f.0.finalize().as_bytes()
+}
+
+/// The entity fire programs of the fire visibility buffer (`firevbuffer`, `firevbuffer_emissive`:
+/// what draws the fire on a burning car, object or person) whose one uncounted loop walks a
+/// linked list of fire volumes for every pixel of a fire tile: a node is a 16-bit record number
+/// and the next node's number, the walk ends at record 0xFFFF or once the pixel's intensity
+/// reaches 1, and each round loads the node and a 48-byte record (about eight buffer loads).
+/// Nothing in the code bounds the walk: on the console the list ends. Here a list that does not
+/// end (a node buffer the card has not got yet or holds zeros in: node 0 names record 0 and
+/// itself as the next) is walked to the compute stage's limit of 4,096 rounds by every pixel of
+/// every fire tile, each round giving what the first one gave (the intensity is a running
+/// maximum): tens of milliseconds of card time a frame while something burns (issue #409: the
+/// card at 45 to 89 ms a frame for as long as a car burned, draws and the CPU's share
+/// unchanged). With `LARP_FIRE_FIX` (on unless `0`) these programs' loops stop after
+/// [`FIRE_ROUNDS`] rounds, or after the number the switch gives.
+// shortcut: a bound, not the reason the list does not end; a list of more than the bound's
+// records at one place loses the ones behind it. Find what leaves the list open and take the
+// bound away then.
+const FIRE_LISTS: &[u64] = include!("by_hash/fire_lists.rs");
+
+/// The rounds `LARP_FIRE_FIX` gives the walks of [`FIRE_LISTS`] unless it names a number: far
+/// above the fire volumes one place holds, a sixty-fourth of the stage's limit.
+const FIRE_ROUNDS: u32 = 64;
+
+/// The loop limit of the program `h` of its own, if it has one (`LARP_FIRE_FIX`,
+/// [`FIRE_LISTS`]).
+pub(super) fn own_loop_limit(h: u64) -> Option<u32> {
+    static ROUNDS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let rounds = *ROUNDS.get_or_init(|| fire_rounds_of(dilih_core::env::var("LARP_FIRE_FIX").ok().as_deref()));
+    rounds.filter(|_| FIRE_LISTS.contains(&h))
+}
+
+/// `LARP_FIRE_FIX`'s rounds: `0` or `off` none (the compute stage's 4,096); a number from 2 that
+/// many, at most the stage's; unset, `1` or anything else [`FIRE_ROUNDS`].
+fn fire_rounds_of(value: Option<&str>) -> Option<u32> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off") => None,
+        Some(v) => Some(v.parse::<u32>().ok().filter(|&n| n >= 2).map_or(FIRE_ROUNDS, |n| n.min(1 << 12))),
+        None => Some(FIRE_ROUNDS),
+    }
 }
 
 pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::NativeProgram>) -> [u8; 32] {
     let h = hash(c);
+    // (the code rules below go by this thread's program, `LARP_NATIVE_RULES`)
+    let _hash = enter_hash(h);
     let mut f = Feed(blake3::Hasher::new());
     let mut any = false;
     // [`CODE`], by the code of the program `translate` builds from
@@ -811,6 +1406,12 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
         f.bool(*every_host);
         any = true;
     }
+    // the operations on places of the program (`super::ops`), by the same code
+    if let Some(p) = program {
+        any |= super::ops::feed(&p.code, &mut f);
+    }
+    // the pattern rules of the program (`super::patterns`), by its hash
+    any |= super::patterns::feed(h, &mut f);
     // [`LDS_BYTES`], by the same code (`LARP_GI_ULTRA_REFLECT_FIX`, on unless `=0`)
     if let Some(bytes) = program.and_then(|p| lds_rule(&p.code)) {
         f.u64(0x4c44_535f_4259_5445); // "LDS_BYTE"
@@ -834,13 +1435,7 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
     // [`WHOLE`]
     if let Some(rule) = rule_of(h) {
         f.u64(3);
-        f.u64(match rule {
-            Rule::WaveWide => 0,
-            Rule::LanePairs => 1,
-            Rule::ConsoleBranches => 2,
-            Rule::WaveWideMade => 3,
-            Rule::LocalWaves => 4,
-        });
+        f.u64(rule_code(rule));
         any = true;
     }
     // the lowering lists
@@ -877,6 +1472,11 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
         f.u64(6);
         any = true;
     }
+    // [`LDS_WAVE_FENCE`] (`LARP_LDS_WAVE_FENCE`, tag 15; 11 to 14 are the native rules)
+    if lds_wave_fence_of(h) {
+        f.u64(15);
+        any = true;
+    }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
     // [`OPT_PASSES`] (tag 9)
@@ -885,7 +1485,20 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
         f.u32(passes);
         any = true;
     }
-    // the stall guard's cautious half kept (`LARP_HAIR_SHADOWS`, `LARP_TILED_GUARD=whole`, tag 10)
+    // [`LOOP_LIMITS`] (tag 11)
+    if let Some(limit) = loop_limit_of(h) {
+        f.u64(11);
+        f.u32(limit);
+        any = true;
+    }
+    // [`LEAF_ALPHA`] (tag 12; `LARP_SUN_LEAF_ALPHA`)
+    any |= feed_leaf_alpha(h, &mut f);
+    // [`NATIVE_FAST`] (tag 13; `LARP_NATIVE_FAST`)
+    any |= feed_native_fast(h, &mut f);
+    // [`SPEED`] (tag 14; `LARP_NATIVE_SPEED`)
+    any |= feed_speed(h, &mut f);
+    // the stall guard's cautious half kept (`LARP_HAIR_SHADOWS`, `LARP_TILED_GUARD=whole`,
+    // `LARP_TILED_CB_LOCAL`, tag 10)
     if LOOPS_OPEN.contains(&h) && !loops_open_of(h) {
         f.u64(10);
         any = true;
@@ -900,6 +1513,11 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
         f.u64(0x5252_5f53_5041_5449);
         any = true;
     }
+    // the denoisers' exact legacy multiply (`LARP_DENOISER_EXACT_MUL`): a translation of its own
+    if denoiser_exact_mul_of(h) {
+        f.u64(0x4558_4143_545f_4d55); // "EXACT_MU"
+        any = true;
+    }
     // the PostFX words of the picture switches that are on (`super::postfx`)
     if let Some(p) = program.as_ref().filter(|p| !p.postfx.is_empty()) {
         f.u64(8);
@@ -910,6 +1528,18 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
         any = true;
     }
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
+}
+
+/// A form's number in [`rules_for`]' digest.
+fn rule_code(rule: Rule) -> u64 {
+    match rule {
+        Rule::WaveWide => 0,
+        Rule::LanePairs => 1,
+        Rule::ConsoleBranches => 2,
+        Rule::WaveWideMade => 3,
+        Rule::LocalWaves => 4,
+        Rule::HalfWaves => 5,
+    }
 }
 
 /// The encoding [`rules_for`] digests: every number as 8 bytes little-endian, a list with its
@@ -962,6 +1592,312 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LARP_LDS_WAVE_FENCE` reads as its entry says: the three programs unset, for an on word
+    /// and for `default`; none for an off word or empty; else the hashes named.
+    #[test]
+    fn lds_wave_fence_reads_its_programs() {
+        let three = LDS_WAVE_FENCE.to_vec();
+        for v in [None, Some("1"), Some(" on "), Some("default"), Some("YES")] {
+            assert_eq!(lds_wave_fence_list(v), three, "{v:?}");
+        }
+        for v in ["0", "off", "", "  ", "No"] {
+            assert!(lds_wave_fence_list(Some(v)).is_empty(), "{v:?}");
+        }
+        assert_eq!(lds_wave_fence_list(Some("0ea6fac38d096770")), vec![0x0ea6_fac3_8d09_6770]);
+        let mut both = vec![0x307e_048e_4cdd_99d4];
+        both.extend(LDS_WAVE_FENCE);
+        assert_eq!(lds_wave_fence_list(Some("0x307e048e4cdd99d4, default, nonsense, 12")), both);
+    }
+
+    /// The test override names programs as the switch would; the default list holds the
+    /// program of lamp shadows at Low.
+    #[test]
+    fn lds_wave_fence_names_its_programs() {
+        TEST_LDS_WAVE_FENCE.set(Some(vec![0x1234]));
+        assert!(lds_wave_fence_of(0x1234));
+        assert!(!lds_wave_fence_of(0x1235));
+        TEST_LDS_WAVE_FENCE.set(None);
+        assert_eq!(LDS_WAVE_FENCE.len(), 3);
+        assert!(LDS_WAVE_FENCE.contains(&0x5cf0_0dc3_9042_edaf));
+    }
+
+    /// `LARP_FIRE_FIX` reads as its entry says: off at `0` and `off`, a number of rounds from 2
+    /// held to the compute stage's limit, the default's rounds unset, at `1` and on anything else.
+    #[test]
+    fn fire_fix_reads_its_rounds() {
+        assert_eq!(fire_rounds_of(None), Some(FIRE_ROUNDS));
+        assert_eq!(fire_rounds_of(Some("1")), Some(FIRE_ROUNDS));
+        assert_eq!(fire_rounds_of(Some("")), Some(FIRE_ROUNDS));
+        assert_eq!(fire_rounds_of(Some("x")), Some(FIRE_ROUNDS));
+        assert_eq!(fire_rounds_of(Some("0")), None);
+        assert_eq!(fire_rounds_of(Some(" OFF ")), None);
+        assert_eq!(fire_rounds_of(Some(" 128 ")), Some(128));
+        assert_eq!(fire_rounds_of(Some("2")), Some(2));
+        assert_eq!(fire_rounds_of(Some("65536")), Some(1 << 12));
+    }
+
+    /// The fire list programs, and no other, have a loop limit of their own with the switch unset
+    /// (the tests' environment), and a rules digest that is neither a program's without rules
+    /// nor the same for two numbers of rounds.
+    #[test]
+    fn fire_lists_have_their_own_limit_and_key() {
+        assert_eq!(FIRE_LISTS.len(), 7);
+        for &h in FIRE_LISTS {
+            assert_eq!(own_loop_limit(h), Some(FIRE_ROUNDS), "{h:016x}");
+            // none of them has another rule by its hash: only the bound changes their key
+            assert_eq!(rule_of(h), None, "{h:016x}");
+            assert!(!stripped_gone_of(h), "{h:016x}");
+        }
+        // their decal twins and a program of the tile balance cap keep the stage's limit
+        for h in [0xe4a9_f58e_3acf_cf7b, 0xc418_3d3c_bee2_8e8e, 0x7b2c_3c1d_b229_8f44, 0] {
+            assert_eq!(own_loop_limit(h), None, "{h:016x}");
+        }
+        let (a, b) = (fire_rules(&NO_RULES, FIRE_ROUNDS), fire_rules(&NO_RULES, 128));
+        assert_ne!(a, NO_RULES);
+        assert_ne!(a, b);
+        assert_ne!(a, fire_rules(&[1; 32], FIRE_ROUNDS));
+    }
+
+    /// `LARP_NATIVE_RULES`: unset and `all` are every rule, `none` no rule, anything else a
+    /// list of hash prefixes; a part that is no hash prefix is left out and named.
+    #[test]
+    fn native_rules_reads_all_none_or_hash_prefixes() {
+        for all in [None, Some(""), Some(" ALL "), Some("1"), Some("on")] {
+            assert_eq!(NativeRules::parse(all), (NativeRules::All, vec![]), "{all:?}");
+        }
+        for none in ["none", " None", "0", "off"] {
+            assert_eq!(NativeRules::parse(Some(none)), (NativeRules::None, vec![]), "{none}");
+        }
+        let (only, refused) = NativeRules::parse(Some(" 2620,89ED0B981F99573C ,, 0xff, 12345678901234567"));
+        assert_eq!(only, NativeRules::Only(vec!["2620".into(), "89ed0b981f99573c".into()]));
+        assert_eq!(refused, ["0xff", "12345678901234567"]);
+        assert!(only.takes(LOCAL_SHADOW_CLASSIFIER) && only.takes(RESOLVE_VOLUMETRICS));
+        assert!(!only.takes(0x2621_0000_0000_0000));
+        assert!(only.takes(0), "a program whose hash is not known keeps its code rules");
+        assert!(NativeRules::All.takes(1) && !NativeRules::None.takes(1) && !NativeRules::None.takes(0));
+        // Nothing but refused parts: a list that names no program, not every rule.
+        assert_eq!(NativeRules::parse(Some("sun")).0, NativeRules::Only(vec![]));
+    }
+
+    /// [`LEAF_ALPHA`] is the twenty sun shadow programs, each once and each a ray-query program
+    /// with candidate bodies (the test is made at a candidate's commit); an entry is taken with
+    /// `LARP_SUN_LEAF_ALPHA` on and the program's rules taken, and only then is it in the key.
+    #[test]
+    fn leaf_alpha_lists_the_sun_shadow_programs_and_follows_its_switches() {
+        use crate::emit::sites;
+        assert_eq!(LEAF_ALPHA.len(), 20);
+        let digest = |h: u64| {
+            let mut f = Feed(blake3::Hasher::new());
+            feed_leaf_alpha(h, &mut f).then(|| *f.0.finalize().as_bytes())
+        };
+        for (k, e) in LEAF_ALPHA.iter().enumerate() {
+            assert!(sites::has_bodies(e.hash), "{:016x}: no ray-query program with a candidate body", e.hash);
+            assert!(LEAF_ALPHA[..k].iter().all(|o| o.hash < e.hash), "{:016x}: listed in order, once", e.hash);
+            // (a view descriptor is 32 bytes; a sampler's words are not all 0)
+            assert_eq!(e.records.offset % 32, 0, "{:016x}", e.hash);
+            assert_ne!(e.sampler, [0; 4], "{:016x}", e.hash);
+            with_sun_leaf_alpha(true, || {
+                assert_eq!(leaf_alpha_of(e.hash), Some(e));
+                assert!(digest(e.hash).is_some());
+                with_native_rules(NativeRules::None, || assert_eq!((leaf_alpha_of(e.hash), digest(e.hash)), (None, None)));
+                with_native_rules(NativeRules::Only(vec![format!("{:016x}", e.hash)]), || assert!(leaf_alpha_of(e.hash).is_some()));
+                with_native_rules(NativeRules::Only(vec!["0000".into()]), || assert!(leaf_alpha_of(e.hash).is_none()));
+            });
+            with_sun_leaf_alpha(false, || assert_eq!((leaf_alpha_of(e.hash), digest(e.hash)), (None, None)));
+        }
+        // A ray-query program that is not a sun shadow program has no entry.
+        with_sun_leaf_alpha(true, || {
+            let other = (0..sites::PROGRAMS).filter_map(sites::program_hash).find(|h| LEAF_ALPHA.iter().all(|e| e.hash != *h)).expect("a program without the test");
+            assert_eq!((leaf_alpha_of(other), digest(other)), (None, None));
+        });
+    }
+
+    /// [`NATIVE_FAST`] is the 64 programs of the ray-query sites table, sorted, each once; an
+    /// entry is taken (and keyed, tag 13) with `LARP_NATIVE_FAST` on, the program's rules taken
+    /// and `LARP_FMA_SPLIT` on for it, and no other program is. With `LARP_FMA_SPLIT_ONLY` at its
+    /// default (one tiled shadow program split) none is: their multiply-adds are fused already.
+    #[test]
+    fn native_fast_lists_the_sites_programs_and_follows_its_switches() {
+        with_native_fast(true, || assert!(NATIVE_FAST.iter().all(|&h| !native_fast_of(h) || crate::emit::lower::fma_split_for(h))));
+        crate::emit::lower::with_fma_split(false, || with_native_fast(true, || assert!(NATIVE_FAST.iter().all(|&h| !native_fast_of(h)))));
+        crate::emit::lower::with_fma_split(true, native_fast_follows_its_switches);
+    }
+
+    fn native_fast_follows_its_switches() {
+        use crate::emit::sites;
+        let listed: Vec<u64> = (0..sites::PROGRAMS).filter_map(sites::program_hash).collect();
+        let mut want = listed.clone();
+        want.sort_unstable();
+        want.dedup();
+        assert_eq!(NATIVE_FAST.len(), 64);
+        assert_eq!(NATIVE_FAST, &want[..], "the sites table's programs, sorted, each once");
+        let digest = |h: u64| {
+            let mut f = Feed(blake3::Hasher::new());
+            feed_native_fast(h, &mut f).then(|| *f.0.finalize().as_bytes())
+        };
+        for &h in NATIVE_FAST {
+            with_native_fast(true, || {
+                assert!(native_fast_of(h) && digest(h).is_some(), "{h:016x}");
+                with_native_rules(NativeRules::None, || assert_eq!((native_fast_of(h), digest(h)), (false, None)));
+                with_native_rules(NativeRules::Only(vec![format!("{h:016x}")]), || assert!(native_fast_of(h)));
+                with_native_rules(NativeRules::Only(vec!["0000".into()]), || assert!(!native_fast_of(h)));
+            });
+            with_native_fast(false, || assert_eq!((native_fast_of(h), digest(h)), (false, None), "{h:016x}"));
+        }
+        // Programs of other tables (the sites programs some of them name aside) are not taken.
+        with_native_fast(true, || {
+            let others = WHOLE.iter().map(|e| e.0).chain(LOOP_LIMITS.iter().map(|e| e.0)).chain(ALIKE.iter().copied());
+            for h in others.filter(|h| !listed.contains(h)) {
+                assert_eq!((native_fast_of(h), digest(h)), (false, None), "{h:016x}");
+            }
+            assert!(!native_fast_of(0));
+        });
+    }
+
+    /// The rules by hash follow `LARP_NATIVE_RULES` in every lookup, and so does the key:
+    /// a program left out has the digest of a program no table names.
+    #[test]
+    fn native_rules_gate_the_lookups_and_the_key() {
+        // (a program no switch gives a form: `pairs_of`)
+        let h = WHOLE.iter().map(|e| e.0).find(|&h| !pairs_of(h)).expect("a program of WHOLE alone");
+        let named = ALIKE[0];
+        assert!(rule_of(h).is_some() && lowering_of(named).alike);
+        with_native_rules(NativeRules::None, || {
+            assert_eq!(rule_of(h), None);
+            assert_eq!(lowering_of(named), Lowering::default());
+            assert!(OPT_PASSES.iter().all(|e| opt_passes_of(e.0).is_none()));
+            assert!(LOOP_LIMITS.iter().all(|e| loop_limit_of(e.0).is_none()));
+            assert!(IDLE_LDS_READS.iter().all(|&h| !idle_lds_reads_of(h)));
+            let mut f = Feed(blake3::Hasher::new());
+            assert!(!crate::emit::sites::feed(crate::emit::sites::program_hash(0).expect("a listed program"), &mut f));
+        });
+        let only = NativeRules::Only(vec![format!("{h:016x}")]);
+        with_native_rules(only, || {
+            assert!(rule_of(h).is_some());
+            assert_eq!(lowering_of(named).alike, named == h);
+        });
+        // (and the choice ends with the call)
+        assert!(lowering_of(named).alike);
+    }
+
+    /// `LARP_NATIVE_SPEED`: `exact`, `1` or `on` the exact speed rules; `all` the approximate
+    /// ones too; unset, `0`, `off`, `none` and anything else none (off by default for 1.5).
+    #[test]
+    fn native_speed_reads_off_exact_or_all() {
+        for exact in [Some("exact"), Some(" 1 "), Some("on"), Some(" EXACT ")] {
+            assert_eq!(NativeSpeed::parse(exact), NativeSpeed::Exact, "{exact:?}");
+        }
+        for off in [None, Some(""), Some("0"), Some(" OFF"), Some("none"), Some("false"), Some("no"), Some("what")] {
+            assert_eq!(NativeSpeed::parse(off), NativeSpeed::Off, "{off:?}");
+        }
+        assert_eq!(NativeSpeed::parse(Some(" All ")), NativeSpeed::All);
+        // (the tests' environment leaves it unset: off by default for 1.5)
+        assert_eq!(native_speed(), NativeSpeed::Off);
+    }
+
+    /// [`SPEED`]: an entry is taken (and keyed, tag 14) by `LARP_NATIVE_SPEED` as its exactness
+    /// says (an exact one with `exact`, an approximate one only with `all`), never with `off` or
+    /// with the program's rules left out (`LARP_NATIVE_RULES`); what it gives is its own; no
+    /// program without an entry takes one.
+    #[test]
+    fn speed_rules_follow_their_switches() {
+        let digest = |h: u64| {
+            let mut f = Feed(blake3::Hasher::new());
+            feed_speed(h, &mut f).then(|| *f.0.finalize().as_bytes())
+        };
+        assert!(!SPEED.is_empty());
+        for &(h, speed, exact) in SPEED {
+            for mode in [NativeSpeed::Off, NativeSpeed::Exact, NativeSpeed::All] {
+                with_native_speed(mode, || {
+                    let taken = mode == NativeSpeed::All || mode == NativeSpeed::Exact && exact;
+                    assert_eq!(speeds_of(h).any(|s| s == speed), taken, "{h:016x} {mode:?}");
+                    assert_eq!(digest(h).is_some(), speeds_of(h).next().is_some(), "{h:016x} {mode:?}");
+                    match speed {
+                        Speed::Passes(more) => {
+                            assert_eq!(speed_passes_of(h).map(|p| p & more == more), taken.then_some(true), "{h:016x}");
+                        }
+                        Speed::Form(rule) => {
+                            assert!(matches!(rule, Rule::HalfWaves | Rule::LanePairs), "{h:016x}: {rule:?}");
+                            // the program's first taken form entry, in the table's order
+                            let first = SPEED.iter().find(|e| {
+                                e.0 == h && matches!(e.1, Speed::Form(_)) && (mode == NativeSpeed::All || mode == NativeSpeed::Exact && e.2)
+                            });
+                            assert_eq!(speed_form_of(h), first.map(|e| match e.1 {
+                                Speed::Form(r) => r,
+                                Speed::Passes(_) => unreachable!(),
+                            }), "{h:016x} {mode:?}");
+                            if taken {
+                                assert!(speed_form_of(h).is_some());
+                            }
+                        }
+                    }
+                    with_native_rules(NativeRules::None, || {
+                        assert_eq!((speeds_of(h).next(), digest(h)), (None, None), "{h:016x}");
+                    });
+                    with_native_rules(NativeRules::Only(vec![format!("{h:016x}")]), || {
+                        assert_eq!(speeds_of(h).any(|s| s == speed), taken, "{h:016x}");
+                    });
+                });
+            }
+        }
+        // the keys of two modes differ for a program whose rules they change
+        for &(h, _, exact) in SPEED {
+            let all = with_native_speed(NativeSpeed::All, || digest(h));
+            let off = with_native_speed(NativeSpeed::Off, || digest(h));
+            assert!(all.is_some() && off.is_none(), "{h:016x}");
+            if !exact {
+                assert_ne!(with_native_speed(NativeSpeed::Exact, || digest(h)), all, "{h:016x}");
+            }
+        }
+        // Programs of the other tables without an entry take none.
+        with_native_speed(NativeSpeed::All, || {
+            let others = WHOLE.iter().map(|e| e.0).chain(LOOP_LIMITS.iter().map(|e| e.0)).chain(OPT_PASSES.iter().map(|e| e.0));
+            for h in others.filter(|h| !SPEED.iter().any(|e| e.0 == *h)) {
+                assert_eq!((speeds_of(h).next(), digest(h)), (None, None), "{h:016x}");
+            }
+            assert_eq!(speeds_of(0).next(), None);
+        });
+    }
+
+    /// A [`Speed::Passes`] entry lifts its program's [`OPT_PASSES`] hold: the program takes the
+    /// clean-up passes a program without rules takes (and the entry's own on top); with the
+    /// speed rules off it is held as before.
+    #[test]
+    fn a_speed_rule_lifts_the_clean_up_hold() {
+        let passes = |h: u64| {
+            let _hash = enter_hash(h);
+            crate::emit::shader_opt()
+        };
+        let plain = passes(0x0123_4567_89ab_cdef);
+        assert_ne!(plain, 0);
+        for &(h, speed, exact) in SPEED {
+            let Speed::Passes(more) = speed else { continue };
+            let held = OPT_PASSES.iter().find(|e| e.0 == h).map(|e| e.1);
+            with_native_speed(NativeSpeed::Off, || assert_eq!(passes(h), held.map_or(plain, |k| plain & k), "{h:016x}"));
+            with_native_speed(NativeSpeed::All, || assert_eq!(passes(h), plain | more, "{h:016x}"));
+            if exact {
+                with_native_speed(NativeSpeed::Exact, || assert_eq!(passes(h), plain | more, "{h:016x}"));
+            }
+            // (unset: off for 1.5, the hold as before)
+            assert_eq!(passes(h), held.map_or(plain, |k| plain & k), "{h:016x}");
+        }
+    }
+
+    /// [`with_test_code`]'s rule reaches a program's code, and not with the rules off.
+    #[test]
+    fn a_test_code_rule_goes_by_the_switch() {
+        let code = || {
+            let mut code = vec![0u8; 16];
+            replace_code(&mut code);
+            code
+        };
+        let patched = with_test_code(4, 12, &[7], code);
+        assert_eq!(patched[4..8], 7u32.to_le_bytes());
+        assert_eq!(patched[8..12], S_NOP.to_le_bytes());
+        assert_eq!(with_test_code(4, 12, &[7], || with_native_rules(NativeRules::None, code)), vec![0u8; 16]);
+        assert_eq!(code(), vec![0u8; 16]);
+    }
 
     /// `LARP_RR_RT_BLEND` reads as frontier's: off unset, at `1` and on text it cannot read; a cap
     /// below 1 clamped to 0..0.99; the cap for the opaque temporal resolve alone.
@@ -1076,7 +2012,7 @@ mod tests {
     /// depend on the order.
     #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 15] = [
+        let tables: [(&str, Vec<u64>); 16] = [
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("OWN_BARRIERS", OWN_BARRIERS.iter().map(|e| e.0).collect()),
@@ -1090,6 +2026,7 @@ mod tests {
             ("EXCHANGED_ADDS", EXCHANGED_ADDS.to_vec()),
             ("STRIPPED_GONE", STRIPPED_GONE.to_vec()),
             ("OPT_PASSES", OPT_PASSES.iter().map(|e| e.0).collect()),
+            ("LOOP_LIMITS", LOOP_LIMITS.iter().map(|e| e.0).collect()),
             ("LOOPS_OPEN", LOOPS_OPEN.to_vec()),
             ("TILED_PAIRS", TILED_PAIRS.to_vec()),
         ];
@@ -1151,6 +2088,83 @@ mod tests {
         assert_eq!(lds_rule_in(&code, false), None);
     }
 
+    /// The local shadows' atlas: [`SHADOW_ATLAS`] and [`LAMP_SHADOW`] change the same nine programs
+    /// and no other table's; each stretch is inside its program's code, as long as its words or
+    /// longer, and apart from every other stretch of the two tables (they apply together); and
+    /// `super::ops`' places in those programs are in none of the stretches.
+    #[test]
+    fn atlas_and_lamp_rules_keep_apart() {
+        let programs = |t: &[Code]| t.iter().map(|r| (r.len, r.fnv)).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(programs(SHADOW_ATLAS), programs(LAMP_SHADOW));
+        assert_eq!(programs(SHADOW_ATLAS).len(), 9);
+        let others = CODE.iter().chain(NO_VIGNETTE).chain(NO_SCREEN_GRADIENT_DM).chain(NO_LENS_FLARE).chain(FOG_TILE_BOUNDS).chain(GI_ULTRA_REFLECT);
+        for r in others {
+            assert!(!programs(SHADOW_ATLAS).contains(&(r.len, r.fnv)), "{:#018x}: another table replaces code in an atlas program", r.fnv);
+        }
+        let all: Vec<&Code> = SHADOW_ATLAS.iter().chain(LAMP_SHADOW).collect();
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.from < a.to && a.to <= a.len && a.from % 4 == 0 && a.to % 4 == 0 && a.every_host, "{:#018x} at {:#x}", a.fnv, a.from);
+            assert!(a.words.len() * 4 <= a.to - a.from, "{:#018x} at {:#x}: too many words", a.fnv, a.from);
+            for b in &all[i + 1..] {
+                assert!(a.fnv != b.fnv || a.to <= b.from || b.to <= a.from, "{:#018x}: {:#x} and {:#x} overlap", a.fnv, a.from, b.from);
+            }
+            for at in crate::emit::ops::places(a.len, a.fnv) {
+                assert!(at < a.from || a.to <= at, "{:#018x}: an operation at {at:#x} inside the stretch at {:#x}", a.fnv, a.from);
+            }
+        }
+    }
+
+    /// What the atlas and lamp entries of the seven programs that had replacement files put in
+    /// place of the title's instructions: a read's value and class, a store's byte, and plain
+    /// copies for the square root and the square. (The two screen-space writers' atlas entries
+    /// are read by `tests/shadow_atlas.rs`.)
+    #[test]
+    fn atlas_and_lamp_words_are_the_layouts() {
+        let text = |words: &[u32]| -> Vec<String> {
+            let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            bytes.extend(0xBF81_0000u32.to_le_bytes()); // s_endpgm, so the decoder ends there
+            let insts = crate::gfx10::decode(&bytes).unwrap();
+            insts[..insts.len() - 1].iter().map(|i| i.text(false)).collect()
+        };
+        let reg = |operand: &str| operand.trim().strip_prefix('v').and_then(|n| n.parse::<u8>().ok());
+        let screen_space = [0x40c3_10aa_bce1_82f4, 0x342a_9848_c7dc_1377];
+        let (mut reads, mut stores) = (0, 0);
+        for r in SHADOW_ATLAS.iter().filter(|r| !screen_space.contains(&r.fnv)) {
+            let t = text(r.words);
+            match t.as_slice() {
+                [value, class] => {
+                    // v_lshrrev_b32 value, 2, byte; v_and_b32 class, 3, byte
+                    let (v, c) = (value.strip_prefix("v_lshrrev_b32 ").unwrap(), class.strip_prefix("v_and_b32 ").unwrap());
+                    let (v, c): (Vec<&str>, Vec<&str>) = (v.split(',').collect(), c.split(',').collect());
+                    assert_eq!((v[1].trim(), c[1].trim()), ("2", "3"), "{t:?}");
+                    assert_eq!(reg(v[2]), reg(c[2]), "{t:?}: one byte");
+                    assert_ne!(reg(v[0]), reg(v[2]), "{t:?}: the value must not take the byte's register before the class is read");
+                    assert_eq!(r.to - r.from, 12);
+                    reads += 1;
+                }
+                [store] => {
+                    // v_lshl_or_b32 byte, value, 2, class
+                    let s: Vec<&str> = store.strip_prefix("v_lshl_or_b32 ").unwrap().split(',').collect();
+                    assert_eq!(s[2].trim(), "2", "{t:?}");
+                    assert!(reg(s[1]).is_some() && reg(s[3]).is_some() && reg(s[1]) != reg(s[3]), "{t:?}");
+                    assert_eq!(r.to - r.from, 8);
+                    stores += 1;
+                }
+                _ => panic!("{:#018x} at {:#x}: {t:?}", r.fnv, r.from),
+            }
+        }
+        // (the reads and stores of the seven: 8 + 4 + 2 + 1 + 2 + 9 + 9 and 4 + 4 + 2 + 1 + 2 + 2 + 2)
+        assert_eq!((reads, stores), (35, 17));
+        // The lamp entries: one copy each, for every read and every store of the seven, and the
+        // three stores of the two screen-space writers.
+        for r in LAMP_SHADOW {
+            let t = text(r.words);
+            assert!(t.len() == 1 && t[0].starts_with("v_mov_b32 v") && r.to - r.from == 4, "{:#018x} at {:#x}: {t:?}", r.fnv, r.from);
+        }
+        assert_eq!(LAMP_SHADOW.len(), reads + stores + 3);
+        assert_eq!(LAMP_SHADOW.iter().filter(|r| screen_space.contains(&r.fnv)).count(), 3);
+    }
+
     /// A [`WHOLE`] rule is tried before the stripped forms and wins where it translates: a
     /// program [`STRIPPED_GONE`] names must not also have one (the tiled shadow programs left
     /// lane pairs for the stripped form, which ended their dark blocks).
@@ -1202,7 +2216,8 @@ mod tests {
 
     /// `LARP_TILED_GUARD=whole` (#432's final form): no tiled shadow program opens its loops,
     /// so each keeps the stall guard's cautious half and its cache key takes tag 10; unset,
-    /// the six that only this switch decides open them as before.
+    /// the six that only this switch decides open them as before (the two of
+    /// `LARP_TILED_CB_LOCAL`, on by default, with that switch off).
     #[test]
     fn tiled_guard_whole_keeps_every_guard() {
         assert_eq!(LOOPS_OPEN.len(), 9);
@@ -1210,7 +2225,9 @@ mod tests {
             assert!(LOOPS_OPEN.contains(&h) && STRIPPED_GONE.contains(&h), "{h:016x}");
             assert!(!HAIR_SHADOWS.contains(&h) && !TILED_PAIRS.contains(&h), "{h:016x}");
             assert!(!WHOLE.iter().any(|e| e.0 == h), "{h:016x}");
-            assert!(with_tiled_guard(false, || loops_open_of(h)), "{h:016x} opens by default");
+            let before = TEST_TILED_CB_LOCAL.replace(Some(false));
+            assert!(with_tiled_guard(false, || loops_open_of(h)), "{h:016x} opens without the whole guard");
+            TEST_TILED_CB_LOCAL.set(before);
         }
         with_tiled_guard(true, || {
             // (so `rules_for_program` feeds each its tag 10)
@@ -1230,6 +2247,35 @@ mod tests {
         assert!(!whole(Some("pairs")));
         assert!(whole(Some("whole")));
         assert!(whole(Some(" Whole ")));
+    }
+
+    /// `LARP_TILED_CB_LOCAL` (on by default): the two CB cascade programs alone keep the whole guard (and so
+    /// take tag 10); every other program of [`LOOPS_OPEN`] opens its loops as without it, and
+    /// inside [`without_tiled_cb_local`] so do the two. The unspill fallback stays off.
+    #[test]
+    fn tiled_cb_local_closes_the_two_cb_programs_loops_alone() {
+        fn with<R>(on: bool, f: impl FnOnce() -> R) -> R {
+            let before = TEST_TILED_CB_LOCAL.replace(Some(on));
+            let r = with_tiled_guard(false, f);
+            TEST_TILED_CB_LOCAL.set(before);
+            r
+        }
+        let open = || LOOPS_OPEN.iter().map(|&h| loops_open_of(h)).collect::<Vec<_>>();
+        let plain = with(false, open);
+        with(false, || assert!(TILED_CB.iter().all(|&h| loops_open_of(h) && !tiled_cb_local_changes(h))));
+        with(true, || {
+            for (i, &h) in LOOPS_OPEN.iter().enumerate() {
+                let one = TILED_CB.contains(&h);
+                assert_eq!(loops_open_of(h), plain[i] && !one, "{h:016x}");
+                assert_eq!(tiled_cb_local_changes(h), one, "{h:016x}");
+            }
+            // (a program outside the list)
+            assert!(!tiled_cb_local_changes(0xd3e5b737ea7cc150));
+            let before = crate::ir::TEST_UNSPILL_FALLBACK.replace(None);
+            assert_eq!(crate::ir::unspill_fallback(), dilih_core::switch::on("LARP_UNSPILL_FALLBACK"));
+            crate::ir::TEST_UNSPILL_FALLBACK.set(before);
+            assert_eq!(without_tiled_cb_local(open), plain);
+        });
     }
 
     /// `LARP_TILED_GUARD=whole` also gives parked pairs' codes back (`ir::unspill_fallback`),

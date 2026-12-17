@@ -339,7 +339,7 @@ mod tests {
     #[test]
     #[ignore = "needs the sort's compiled replacement (LARP_RAY_TILES_DXIL) and a D3D12 card"]
     fn the_sort_keeps_every_tile() {
-        let path = std::env::var_os("LARP_RAY_TILES_DXIL").expect("LARP_RAY_TILES_DXIL");
+        let path = dilih_core::env::var_os("LARP_RAY_TILES_DXIL").expect("LARP_RAY_TILES_DXIL");
         let dxil = std::fs::read(path).unwrap();
         let lengths: [(&str, Box<dyn Fn(u32) -> u32>); 3] = [
             (

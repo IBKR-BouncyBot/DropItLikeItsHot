@@ -225,7 +225,7 @@ enum Mode {
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = match std::env::var("LARP_CORES").as_deref().map(str::trim) {
+        let mode = match dilih_core::env::var("LARP_CORES").as_deref().map(str::trim) {
             Ok("title") => Mode::Title,
             Ok("spread") => Mode::Spread,
             Ok("free") => Mode::Free,
@@ -372,7 +372,7 @@ const FTZ_DAZ: u32 = 0x8000 | 0x0040;
 fn flush_denormals() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let flush = std::env::var("LARP_DENORMALS")
+        let flush = dilih_core::env::var("LARP_DENORMALS")
             .ok()
             .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "keep" | "0" | "off"));
         if flush {
@@ -705,7 +705,7 @@ enum Boost {
 
 fn boost_mode() -> Boost {
     static MODE: OnceLock<Boost> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("LARP_PRIORITY_BOOST").as_deref().map(str::trim) {
+    *MODE.get_or_init(|| match dilih_core::env::var("LARP_PRIORITY_BOOST").as_deref().map(str::trim) {
         // On (`keep`) by default in larp-dilih 1.2.3, with the thread set (`LARP_RECORD_SIDE`).
         Err(_) => Boost::Keep,
         Ok("") | Ok("0") | Ok("off") => Boost::Off,

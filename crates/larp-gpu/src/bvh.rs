@@ -91,7 +91,7 @@ pub(crate) fn packed_indices(ib: u64) -> u64 {
 /// larpcity/larp #2282 (GPL-3.0-or-later).
 fn all_blocks() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_RT_INDEX_ALL_BLOCKS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_RT_INDEX_ALL_BLOCKS"))
 }
 
 thread_local! {

@@ -59,7 +59,7 @@ const RAW: [&str; 5] = [
 /// `LARP_MOVREL_WATERFALL=1`: see [`track`]. In [`crate::SWITCHES`].
 fn movrel_waterfall_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_MOVREL_WATERFALL").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_MOVREL_WATERFALL"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

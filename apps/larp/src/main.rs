@@ -205,6 +205,14 @@ enum Command {
         /// Progress as lines on stdout (`progress <done>/<total> <phase> <seconds left>`), for the launcher.
         #[arg(long)]
         progress: bool,
+        /// Development: give every translation to the DXIL validator (`dxil.dll`, `LARP_DXIL`) and count.
+        #[arg(long)]
+        validate: bool,
+        /// Development: only count, from the pipeline list in this folder (a cache's `pipelines`),
+        /// the mesh programs past D3D12's 32 KiB of outputs and how many fit with
+        /// `LARP_MESH_PRUNE_OUTPUTS`; nothing is translated or made.
+        #[arg(long, value_name = "PIPELINES_FOLDER")]
+        mesh_prune_count: Option<PathBuf>,
     },
 }
 
@@ -221,13 +229,13 @@ enum Console {
 }
 
 fn main() -> Result<()> {
-    // SAFETY: no other thread runs yet. First: every switch read after it sees trimmed values.
-    unsafe { larp_core::sense::trim_env() };
     agility::choose();
     larp_core::logging::init();
     // SAFETY: no other thread runs yet.
     unsafe { larp_core::sense::scrub_env() };
     larp_core::sense::say_dev();
+    tracing::info!("{}", dilih_core::switch::set_line());
+    dilih_core::switch::warn_odd_values();
     // `LARP_LIVE_FILE` (unset: nothing): switches a bench flips while the game runs.
     larp_core::live::start();
     larp_tracy::thread_name("larp-main");
@@ -260,7 +268,7 @@ fn main() -> Result<()> {
         } => {
             // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
-            if let Some(n) = std::env::var("LARP_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = dilih_core::switch::num::<u32>("LARP_VIEW_LIMIT") {
                 larp_hle::translate_as_host(n);
             }
             translate::run(paths, validate, pipelines, list, jobs, conservative)
@@ -313,7 +321,14 @@ fn main() -> Result<()> {
             println!("{}", larp_pipeline::prune::prune(&cfg.cache_dir, &options).line());
             Ok(())
         }
-        Command::Precompile { paths, used_only, if_needed, jobs, progress } => precompile::run(paths, used_only, if_needed, jobs, progress),
+        Command::Precompile { mesh_prune_count: Some(dir), .. } => {
+            print!("{}", larp_hle::modules::d3d12x::precompile::mesh_prune_count(&dir).map_err(anyhow::Error::msg)?);
+            Ok(())
+        }
+        Command::Precompile { paths, used_only, if_needed, jobs, progress, validate, mesh_prune_count: None } => {
+            larp_hle::modules::d3d12x::precompile::validate::ON.store(validate, std::sync::atomic::Ordering::Relaxed);
+            precompile::run(paths, used_only, if_needed, jobs, progress)
+        }
     }
 }
 

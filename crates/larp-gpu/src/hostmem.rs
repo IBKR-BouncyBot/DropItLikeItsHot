@@ -481,5 +481,5 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
 /// `LARP_VRAM_LINE=1`: the account's line at info, in a release build too.
 fn vram_line() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_VRAM_LINE").is_ok_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_VRAM_LINE"))
 }

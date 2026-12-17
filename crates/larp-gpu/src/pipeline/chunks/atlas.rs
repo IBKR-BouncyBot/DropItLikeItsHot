@@ -42,7 +42,7 @@ const EMBEDDED_FOR: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f
 /// `LARP_CHUNKS_ATLAS`: 0 off, 1 beside the library (the default), 2 alone (`only`).
 fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("LARP_CHUNKS_ATLAS").as_deref().map(str::trim) {
+    *MODE.get_or_init(|| match dilih_core::env::var("LARP_CHUNKS_ATLAS").as_deref().map(str::trim) {
         Ok("0") => 0,
         Ok("only") => 2,
         _ => 1,

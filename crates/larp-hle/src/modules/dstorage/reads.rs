@@ -33,7 +33,7 @@ fn limit() -> Option<&'static Limit> {
     static LIMIT: OnceLock<Option<Limit>> = OnceLock::new();
     LIMIT
         .get_or_init(|| {
-            let value = std::env::var("LARP_DSTORAGE_FILE_READS").ok()?;
+            let value = dilih_core::env::var("LARP_DSTORAGE_FILE_READS").ok()?;
             let Some(reads) = reads_of(&value) else {
                 tracing::warn!(%value, "dstorage: LARP_DSTORAGE_FILE_READS must be between 1 and 64; no limit");
                 return None;

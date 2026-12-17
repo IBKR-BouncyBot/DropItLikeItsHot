@@ -32,7 +32,7 @@ pub(crate) const CONSOLE_TILE_SIZE: u32 = 8;
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = opted_in(std::env::var_os("LARP_VRS").as_deref());
+        let on = dilih_core::switch::on("LARP_VRS");
         tracing::info!(on, "vrs: variable rate shading (LARP_VRS)");
         on
     })
@@ -43,14 +43,6 @@ fn enabled() -> bool {
 /// image is never moved into `SHADING_RATE_SOURCE`.
 pub(crate) fn active() -> bool {
     enabled() && crate::host::host().is_some_and(|h| caps(h).tier2())
-}
-
-/// `1`, `on` or `true` (trimmed, any case); anything else, or unset, is off.
-fn opted_in(value: Option<&std::ffi::OsStr>) -> bool {
-    value
-        .and_then(|v| v.to_str())
-        .map(str::trim)
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true"))
 }
 
 /// The host GPU's variable rate shading support (`D3D12_OPTIONS6`); logged once.
@@ -1048,18 +1040,6 @@ mod tests {
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
             Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         }
-    }
-
-    #[test]
-    fn opt_in_values() {
-        use std::ffi::OsStr;
-        for on in ["1", "on", "ON", "true", " 1 "] {
-            assert!(opted_in(Some(OsStr::new(on))), "{on:?}");
-        }
-        for off in ["0", "off", "", "yes", "2"] {
-            assert!(!opted_in(Some(OsStr::new(off))), "{off:?}");
-        }
-        assert!(!opted_in(None));
     }
 
     #[test]

@@ -48,7 +48,7 @@ static RATE_FLOOR_US: AtomicU64 = AtomicU64::new(0);
 /// c705f19 (finn, GPL-3.0).
 pub fn set_rate_floor(fps: u32) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("LARP_RATE_FLOOR").is_some_and(|v| v == "1")) {
+    if !*ON.get_or_init(|| dilih_core::switch::on("LARP_RATE_FLOOR")) {
         return;
     }
     let floor_us = rate_floor_us(fps);
@@ -93,7 +93,7 @@ static LAST_BEGIN: Mutex<Option<Instant>> = Mutex::new(None);
 /// larp-frontier, CNF's larp source of 2026-12-07 and DelusionFix v1.6.0.
 fn even_pacing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_EVEN_PACING").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_EVEN_PACING"))
 }
 
 /// Under `LARP_EVEN_PACING`: when a frame due at `target` that begins `now`

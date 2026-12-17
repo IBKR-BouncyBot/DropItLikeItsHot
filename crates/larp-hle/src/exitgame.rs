@@ -61,7 +61,7 @@ type Enter = unsafe extern "system" fn(*mut u8);
 /// Whether Exit Game is wanted, and whether that was asked (`LARP_EXIT_GAME`, else the settings'
 /// `exit_game`) rather than the default.
 fn wanted() -> (bool, bool) {
-    let text = std::env::var("LARP_EXIT_GAME").ok().or_else(|| crate::settings::chosen("exit_game").map(str::to_owned));
+    let text = dilih_core::env::var("LARP_EXIT_GAME").ok().or_else(|| crate::settings::chosen("exit_game").map(str::to_owned));
     wanted_by(text.as_deref())
 }
 

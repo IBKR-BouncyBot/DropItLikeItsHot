@@ -57,7 +57,7 @@ fn parse(value: Option<&str>) -> Option<bool> {
 /// Whether the switch is set at all (`keep` too): the timing lines of a
 /// test (`make::playstat`).
 pub(crate) fn set() -> bool {
-    std::env::var(SWITCH).is_ok_and(|v| !v.trim().is_empty())
+    dilih_core::env::var(SWITCH).is_ok_and(|v| !v.trim().is_empty())
 }
 
 /// Whether `trim` is asked for (read once; an unknown value is said once and
@@ -65,7 +65,7 @@ pub(crate) fn set() -> bool {
 pub(crate) fn trim() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let value = std::env::var(SWITCH).ok();
+        let value = dilih_core::env::var(SWITCH).ok();
         parse(value.as_deref()).unwrap_or_else(|| {
             tracing::warn!(value = value.as_deref().unwrap_or_default(), "{SWITCH}: not trim or keep; kept as before");
             false

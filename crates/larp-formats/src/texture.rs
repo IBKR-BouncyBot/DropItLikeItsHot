@@ -202,7 +202,7 @@ fn detile_lut() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_DETILE_LUT").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_DETILE_LUT"))
 }
 
 #[cfg(test)]
@@ -372,7 +372,7 @@ fn thick_slabs() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_THICK_SLABS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_THICK_SLABS"))
 }
 
 #[cfg(test)]

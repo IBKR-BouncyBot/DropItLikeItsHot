@@ -118,7 +118,7 @@ fn pieces_per_heap(i: usize) -> u64 {
 pub(crate) fn mode() -> u8 {
     static M: OnceLock<u8> = OnceLock::new();
     *M.get_or_init(|| {
-        let m = match std::env::var("LARP_COPY_SLABS").as_deref().map(str::trim) {
+        let m = match dilih_core::env::var("LARP_COPY_SLABS").as_deref().map(str::trim) {
             Ok("report") => 1,
             Ok("verify") => 2,
             Ok("0" | "off") => 0,
@@ -145,15 +145,13 @@ fn live() -> bool {
 /// `LARP_COPY_SLABS_MEM=card`: the slabs in the card's memory the CPU maps.
 fn mem_card() -> bool {
     static C: OnceLock<bool> = OnceLock::new();
-    *C.get_or_init(|| std::env::var("LARP_COPY_SLABS_MEM").is_ok_and(|v| v.trim() == "card"))
+    *C.get_or_init(|| dilih_core::env::var("LARP_COPY_SLABS_MEM").is_ok_and(|v| v.trim() == "card"))
 }
 
 fn bound() -> u64 {
     static B: OnceLock<u64> = OnceLock::new();
     *B.get_or_init(|| {
-        std::env::var("LARP_COPY_SLABS_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
+        dilih_core::switch::num::<u64>("LARP_COPY_SLABS_MB")
             .unwrap_or(256)
             .clamp(16, 4096)
             << 20
@@ -164,7 +162,7 @@ fn bound() -> u64 {
 pub(crate) fn one_maker_mode() -> u8 {
     static M: OnceLock<u8> = OnceLock::new();
     *M.get_or_init(|| {
-        let m = match std::env::var("LARP_ONE_MAKER").as_deref().map(str::trim) {
+        let m = match dilih_core::env::var("LARP_ONE_MAKER").as_deref().map(str::trim) {
             Ok("report") => 1,
             Ok("0" | "off") => 0,
             _ => 2,
@@ -664,9 +662,7 @@ fn card_low(s: &Slabs, i: usize) {
 fn card_bound() -> u64 {
     static B: OnceLock<u64> = OnceLock::new();
     *B.get_or_init(|| {
-        std::env::var("LARP_COPY_SLABS_CARD_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
+        dilih_core::switch::num::<u64>("LARP_COPY_SLABS_CARD_MB")
             .unwrap_or(1024)
             .clamp(16, 4096)
             << 20

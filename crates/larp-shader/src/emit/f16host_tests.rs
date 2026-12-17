@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::core::Interface;
 
 fn dxc() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("LARP_DXC") {
+    if let Some(p) = dilih_core::env::var_os("LARP_DXC") {
         return Some(p.into());
     }
     let kits = PathBuf::from(r"C:\Program Files (x86)\Windows Kits\10\bin");

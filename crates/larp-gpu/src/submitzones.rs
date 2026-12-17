@@ -132,7 +132,7 @@ static US: [AtomicU64; PLACES] = [const { AtomicU64::new(0) }; PLACES];
 /// with each frame line ([`times_line`]); without the profiler.
 pub(crate) fn timed() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_SUBMIT_TIMES").is_ok_and(|v| !v.is_empty() && v != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SUBMIT_TIMES"))
 }
 
 /// Whether the places are clocked: for [`times_line`] (`LARP_SUBMIT_TIMES`)

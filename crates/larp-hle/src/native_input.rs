@@ -38,7 +38,7 @@ const INPUT_UPDATE_ENTRY: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x48];
 
 /// Places native input when `LARP_NATIVE_INPUT=1` and the title is the build it knows.
 pub fn install(hash: &str, base: usize) {
-    if !std::env::var_os("LARP_NATIVE_INPUT").is_some_and(|v| v == "1") {
+    if !dilih_core::switch::on("LARP_NATIVE_INPUT") {
         return;
     }
     if !hash.eq_ignore_ascii_case(BUILD) {
@@ -107,7 +107,7 @@ unsafe extern "C" fn input_update(_regs: *mut larp_loader::callhook::Regs) {
 /// first-person toggle and F8 free.
 fn diag_keys() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_NATIVE_DIAG").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_NATIVE_DIAG"))
 }
 
 /// `LARP_NATIVE_MINIGAME_POINTING`: the right stick a minigame's, found from the controls.
@@ -224,7 +224,7 @@ fn key_sources(name: &str) -> Vec<u32> {
         "WHEELUP" => vec![WHEEL_UP_VK],
         "WHEELDOWN" => vec![WHEEL_DOWN_VK],
         // larp frontier: the other names the launcher's Controls tab records.
-        "CAPS" => vec![0x14],
+        "CAPS" | "CAPSLOCK" => vec![0x14],
         "PGUP" => vec![0x21],
         "PGDN" => vec![0x22],
         "END" => vec![0x23],
@@ -248,6 +248,12 @@ fn key_sources(name: &str) -> Vec<u32> {
             Vec::new()
         }
     }
+}
+
+#[test]
+fn caps_lock_is_a_keyboard_source_by_both_of_its_names() {
+    assert_eq!(key_sources("CapsLock"), vec![0x14]);
+    assert_eq!(key_sources("Caps"), vec![0x14]);
 }
 
 /// (pad source, GameInput bit, keyboard sources) from `LARP_NATIVE_BINDINGS`.
@@ -333,7 +339,7 @@ static POINT_FED: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 fn axis_bindings() -> &'static [(u32, u32, u32, u32)] {
     static A: OnceLock<Vec<(u32, u32, u32, u32)>> = OnceLock::new();
     A.get_or_init(|| {
-        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
+        let Some(path) = dilih_core::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut out: Vec<(u32, u32, u32, u32)> = Vec::new();
         let mut pairs: Vec<(u32, u32, bool)> = Vec::new();
@@ -441,7 +447,7 @@ fn our_window_in_front() -> bool {
 fn native_bindings() -> &'static [Native] {
     static B: OnceLock<Vec<Native>> = OnceLock::new();
     B.get_or_init(|| {
-        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else {
+        let Some(path) = dilih_core::env::var_os("LARP_NATIVE_BINDINGS") else {
             tracing::warn!("native input: native_input needs native_bindings in options.ini; nothing bound");
             return Vec::new();
         };
@@ -927,10 +933,10 @@ fn subscribe_keyboard() {
 /// `None` when native input is off.
 pub fn prompt_keys() -> Option<Vec<(larp_core::pad::PadControl, Vec<u8>)>> {
     use larp_core::pad::PadControl as P;
-    if !std::env::var_os("LARP_NATIVE_INPUT").is_some_and(|v| v == "1") {
+    if !dilih_core::switch::on("LARP_NATIVE_INPUT") {
         return None;
     }
-    let text = std::fs::read_to_string(std::env::var_os("LARP_NATIVE_BINDINGS")?).ok()?;
+    let text = std::fs::read_to_string(dilih_core::env::var_os("LARP_NATIVE_BINDINGS")?).ok()?;
     let names: [(&str, P); 22] = [
         ("A", P::A), ("B", P::B), ("X", P::X), ("Y", P::Y), ("LB", P::LeftShoulder), ("RB", P::RightShoulder),
         ("LS", P::LeftStick), ("RS", P::RightStick), ("Menu", P::Menu), ("View", P::View), ("DpadUp", P::Up),
@@ -1064,7 +1070,7 @@ fn dump() {
 /// moves: the game keeps a key's value positive, native test 4).
 fn analog_movement() -> bool {
     static ANALOG: OnceLock<bool> = OnceLock::new();
-    *ANALOG.get_or_init(|| std::env::var_os("LARP_NATIVE_MOVEMENT").is_none_or(|v| v != "keys"))
+    *ANALOG.get_or_init(|| !dilih_core::env::var("LARP_NATIVE_MOVEMENT").is_ok_and(|v| v.trim() == "keys"))
 }
 
 /// Mappings left alone because their layout is not the known one (first 16).
@@ -1261,7 +1267,7 @@ fn patch_seconds(m: u64, entries: &[(u32, u32, u32)], table: &[Native], alloc: e
 fn pointing_hashes() -> &'static [u32] {
     static H: OnceLock<Vec<u32>> = OnceLock::new();
     H.get_or_init(|| {
-        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
+        let Some(path) = dilih_core::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut h: Vec<u32> = text
             .lines()
@@ -1971,7 +1977,7 @@ fn ecs_component(base: u64, comp_idx: u64) -> Option<u64> {
 }
 
 fn probe_log_dir() -> std::path::PathBuf {
-    if let Some(p) = std::env::var_os("LARP_NATIVE_BINDINGS") {
+    if let Some(p) = dilih_core::env::var_os("LARP_NATIVE_BINDINGS") {
         let path = std::path::PathBuf::from(p);
         if let Some(parent) = path.parent() {
             let d = parent.join("logs");
@@ -2272,7 +2278,7 @@ mod ped_diff {
     static STATE: Mutex<Option<State>> = Mutex::new(None);
 
     fn log_dir() -> std::path::PathBuf {
-        if let Some(p) = std::env::var_os("LARP_NATIVE_BINDINGS") {
+        if let Some(p) = dilih_core::env::var_os("LARP_NATIVE_BINDINGS") {
             let path = std::path::PathBuf::from(p);
             if let Some(parent) = path.parent() {
                 let d = parent.join("logs");
@@ -2666,7 +2672,7 @@ const ACTION_BIND: usize = 0x223_2a50;
 fn alias_bindings() -> &'static [(u32, u32, String)] {
     static A: OnceLock<Vec<(u32, u32, String)>> = OnceLock::new();
     A.get_or_init(|| {
-        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
+        let Some(path) = dilih_core::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut out = Vec::new();
         for line in text.lines() {
@@ -2830,7 +2836,7 @@ fn action_blocked(hash: u32) -> bool {
 fn action_bindings() -> &'static [(u32, String, Vec<u32>)] {
     static A: OnceLock<Vec<(u32, String, Vec<u32>)>> = OnceLock::new();
     A.get_or_init(|| {
-        let Some(path) = std::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
+        let Some(path) = dilih_core::env::var_os("LARP_NATIVE_BINDINGS") else { return Vec::new() };
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let mut out = Vec::new();
         let mut blocked: Vec<u32> = Vec::new();
@@ -3298,7 +3304,7 @@ fn action_name(hash: u32) -> String {
     static TABLE: OnceLock<Vec<(u32, String)>> = OnceLock::new();
     let t = TABLE.get_or_init(|| {
         let mut t: Vec<(u32, String)> = KNOWN_NAMES.iter().map(|n| (joaat(&format!("INPUT_{n}")), (*n).to_owned())).collect();
-        let file = std::env::var_os("LARP_NATIVE_BINDINGS").and_then(|p| std::path::Path::new(&p).parent().map(|d| d.join("action-names.txt")));
+        let file = dilih_core::env::var_os("LARP_NATIVE_BINDINGS").and_then(|p| std::path::Path::new(&p).parent().map(|d| d.join("action-names.txt")));
         let text = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let before = t.len();
         for line in text.lines() {
@@ -3586,6 +3592,12 @@ fn timeline_mark(what: &str) {
 }
 
 // ---------------------------------------------------------------------------
+/// Whether `LARP_MENU_POINTER` is one of `words` (`1`, `scaleform`, `scaleform-probe`, `hover`,
+/// `hover-probe`), the spaces around it left out.
+fn menu_pointer_is(words: &[&str]) -> bool {
+    dilih_core::env::var("LARP_MENU_POINTER").is_ok_and(|v| words.contains(&v.trim()))
+}
+
 // Menu pointer (LARP_MENU_POINTER=1, options.ini menu_pointer = on): EXPERIMENT.
 // GTA VI keeps the PC cursor actions (INPUT_CURSOR_X / _Y / _ACCEPT / _CANCEL)
 // with NO mappings on console. Native input creates one mapping for each with
@@ -3618,7 +3630,7 @@ static CURSOR_STATE: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 pub fn menu_pointer_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_MENU_POINTER").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| menu_pointer_is(&["1"]))
 }
 
 /// Install: the UI message ctor hook (pointer flag), or with
@@ -3982,14 +3994,14 @@ fn dump_scaleform(out: &mut String, base: u64) {
 
 pub fn scaleform_pointer_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_MENU_POINTER").is_some_and(|v| v == "scaleform" || v == "scaleform-probe"))
+    *ON.get_or_init(|| menu_pointer_is(&["scaleform", "scaleform-probe"]))
 }
 
 /// `menu_pointer = scaleform-probe`: the Advance hook only READS (no mice, no
 /// cursor): each movie's AS3 VM class slots, logged (build 20d).
 pub fn scaleform_probe_only() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_MENU_POINTER").is_some_and(|v| v == "scaleform-probe"))
+    *ON.get_or_init(|| menu_pointer_is(&["scaleform-probe"]))
 }
 
 // ---------------------------------------------------------------------------
@@ -4460,14 +4472,14 @@ static HOVER_WALKS: AtomicU64 = AtomicU64::new(0);
 
 pub fn menu_hover_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_MENU_POINTER").is_some_and(|v| v == "hover"))
+    *ON.get_or_init(|| menu_pointer_is(&["hover"]))
 }
 
 /// `menu_pointer = hover-probe` (build 21d research): only the UI message handler
 /// hook, which records WHO calls it (stack scan) and how often - no walk.
 pub fn menu_hover_probe() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_MENU_POINTER").is_some_and(|v| v == "hover-probe"))
+    *ON.get_or_init(|| menu_pointer_is(&["hover-probe"]))
 }
 
 fn install_menu_hover(base: usize) {
@@ -5840,9 +5852,7 @@ const NATIVE_LOOK_BASE: f32 = 0.0015;
 fn native_look_multiplier() -> f32 {
     static M: OnceLock<f32> = OnceLock::new();
     let start = *M.get_or_init(|| {
-        std::env::var("LARP_NATIVE_LOOK_SCALE")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
+        dilih_core::switch::num::<f32>("LARP_NATIVE_LOOK_SCALE")
             .filter(|v| v.is_finite() && *v > 0.0)
             .unwrap_or_else(crate::mouselook::sensitivity_multiplier)
     });
@@ -5858,7 +5868,7 @@ fn native_look_multiplier() -> f32 {
 fn native_look_linear(v: [f32; 2]) -> [f32; 2] {
     static P: OnceLock<f32> = OnceLock::new();
     let p = *P.get_or_init(|| {
-        std::env::var("LARP_NATIVE_LOOK_CURVE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && (1.0..=4.0).contains(v)).unwrap_or(2.0)
+        dilih_core::switch::num::<f32>("LARP_NATIVE_LOOK_CURVE").filter(|v| v.is_finite() && (1.0..=4.0).contains(v)).unwrap_or(2.0)
     });
     // The stick's dead zone, made up for: measured (9 Dec), a slow mouse (a few counts a frame, fed
     // about 0.1) turned a third as far per count as a quick one, the loss a dead zone of about 0.05
@@ -5866,7 +5876,7 @@ fn native_look_linear(v: [f32; 2]) -> [f32; 2] {
     // moves, and the slower aimed look, turn as far per count as quick ones.
     static DZ: OnceLock<f32> = OnceLock::new();
     let dz = *DZ.get_or_init(|| {
-        std::env::var("LARP_NATIVE_LOOK_DEADZONE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && (0.0..0.5).contains(v)).unwrap_or(0.05)
+        dilih_core::switch::num::<f32>("LARP_NATIVE_LOOK_DEADZONE").filter(|v| v.is_finite() && (0.0..0.5).contains(v)).unwrap_or(0.05)
     });
     let m = (v[0] * v[0] + v[1] * v[1]).sqrt();
     if m <= 0.0 || !m.is_finite() {
@@ -5884,7 +5894,7 @@ fn native_look_scale() -> f32 {
 fn native_aim_scale() -> f32 {
     static S: OnceLock<f32> = OnceLock::new();
     *S.get_or_init(|| {
-        std::env::var("LARP_NATIVE_AIM_SCALE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.05 && *v <= 2.0).unwrap_or(0.7)
+        dilih_core::switch::num::<f32>("LARP_NATIVE_AIM_SCALE").filter(|v| v.is_finite() && *v > 0.05 && *v <= 2.0).unwrap_or(0.7)
     })
 }
 
@@ -5893,13 +5903,13 @@ fn native_aim_scale() -> f32 {
 fn native_look_y_factor() -> f32 {
     static F: OnceLock<f32> = OnceLock::new();
     *F.get_or_init(|| {
-        std::env::var("LARP_NATIVE_LOOK_Y_FACTOR").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0)
+        dilih_core::switch::num::<f32>("LARP_NATIVE_LOOK_Y_FACTOR").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0)
     })
 }
 
 fn native_look_invert_y() -> bool {
     static I: OnceLock<bool> = OnceLock::new();
-    *I.get_or_init(|| std::env::var_os("LARP_NATIVE_LOOK_INVERT_Y").is_some_and(|v| v == "1"))
+    *I.get_or_init(|| dilih_core::switch::on("LARP_NATIVE_LOOK_INVERT_Y"))
 }
 
 /// A control's index by name hash (found once, kept).

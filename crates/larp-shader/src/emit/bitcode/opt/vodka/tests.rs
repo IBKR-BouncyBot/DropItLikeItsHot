@@ -76,7 +76,7 @@ fn calls_reached(m: &Module, name: &str) -> usize {
 
 /// Runs `m` on `inputs`: the stores it makes, in order (and how it ended). Reads a value
 /// before its definition ran: a panic.
-fn run(m: &Module, inputs: &[u32]) -> Vec<(String, Vec<u64>)> {
+pub(crate) fn run(m: &Module, inputs: &[u32]) -> Vec<(String, Vec<u64>)> {
     let mut vals: Vec<Option<u64>> = vec![None; m.insts.len()];
     let mut memory = [0u64; 16];
     let mut trace = Vec::new();
@@ -449,7 +449,7 @@ impl Gen {
     }
 }
 
-fn random_program(seed: u64) -> Module {
+pub(crate) fn random_program(seed: u64) -> Module {
     let mut k = kit();
     let i32t = k.m.int(32);
     let fty = k.m.func_ty(i32t, vec![i32t, i32t]);
@@ -1200,7 +1200,7 @@ fn the_shared_scan_finds_the_records_the_loop_did() {
 /// A compute program of waves of 32 with something for each pass: raw reads of a root view
 /// one dword at a time, a heap handle made in both arms of a branch, barriers in a row, a
 /// first-lane read of a group number, a first-lane loop, the interval lookup.
-fn every_pass_shader() -> Shader {
+pub(crate) fn every_pass_shader() -> Shader {
     let mut s = Shader::new(false);
     s.threads = Some([64, 1, 1]);
     s.wave_size = Some(32);
@@ -1347,9 +1347,12 @@ fn every_pass_on_writes_dxil_the_validator_takes() {
 /// modules (vodka's generator) and of the program above, through the default passes, recorded
 /// at `origin/rel/1.4.1` (2193745bf) with this test's own code there. Unset, the switch adds
 /// vodka's passes to the default ones (on since 1.4.1; the run's environment leaves
-/// `LARP_SHADER_OPT` and `LARP_VODKA_PASSES` unset).
+/// `LARP_SHADER_OPT` and `LARP_VODKA_PASSES` unset). Without the `opt::lmb` passes, two of
+/// which are on by default since the rework's second candidates.
 #[test]
 fn the_default_passes_write_what_1_4_1_wrote() {
+    use super::super::lmb::TEST_PASSES;
+    let was_lmb = TEST_PASSES.replace(Some(0));
     let mut digest = blake3::Hasher::new();
     for seed in 1..=50u64 {
         let mut m = random_program(seed);
@@ -1376,6 +1379,7 @@ fn the_default_passes_write_what_1_4_1_wrote() {
     assert_eq!(default_and_vodka, unset, "the switches unset give the default passes and vodka's");
     assert_ne!(dxil, unset, "unset is no longer 1.4.1's output");
     let hex = digest.finalize().to_hex().to_string();
+    TEST_PASSES.set(was_lmb);
     assert_eq!(hex, BASE_DIGEST, "default-pass output changed from 1.4.1: {hex}");
 }
 

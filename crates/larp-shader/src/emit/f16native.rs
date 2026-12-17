@@ -52,11 +52,7 @@
 /// today's emulation.
 pub fn f16_native_live() -> bool {
     static LIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LIVE.get_or_init(|| parse(std::env::var("LARP_F16_NATIVE").ok().as_deref()))
-}
-
-fn parse(v: Option<&str>) -> bool {
-    v.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on"))
+    *LIVE.get_or_init(|| dilih_core::switch::on("LARP_F16_NATIVE"))
 }
 
 #[cfg(test)]
@@ -145,16 +141,6 @@ pub(crate) mod model {
 #[cfg(test)]
 mod tests {
     use super::model::{emulated, short};
-    use super::parse;
-
-    #[test]
-    fn the_switch_parses_or_stays_off() {
-        assert!(!parse(None));
-        assert!(!parse(Some("0")));
-        assert!(!parse(Some("report")));
-        assert!(parse(Some(" 1 ")));
-        assert!(parse(Some("on")));
-    }
 
     /// The f32 of half `h`, exactly, built in f64 (independent of both forms).
     fn widen(h: u32) -> u32 {

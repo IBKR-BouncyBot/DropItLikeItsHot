@@ -34,7 +34,7 @@ namespace Larp
                     Opt o = Array.Find(opts, y => y.Key == r[0]);
                     Same("preset " + p.Id + ": " + r[0] + " is a row", (o != null).ToString(), "True");
                     if (o == null) continue;
-                    Same("preset " + p.Id + ": " + r[0] + " = " + r[1] + " is offered to players", (o.Has(r[1]) && o.Offers(r[1], false) && !o.Locked).ToString(), "True");
+                    Same("preset " + p.Id + ": " + r[0] + " = " + r[1] + " is offered to players", o.Has(r[1]).ToString(), "True");
                 }
                 // Every settings.ini key it sets, through the Ray tracing row's preset or its own Ini: a text a player's run
                 // takes (or default), never in a known issue's range.
@@ -63,7 +63,7 @@ namespace Larp
             Same("preset ps5pro", all(pro), "console=series-x,textures=full,raytracing=ultra;global_illumination_quality=high,shadow_soft_shadows=default");
             Same("preset ps5pro: the Ray tracing row's Ultra", string.Join(",", rays.Inis) + "=" + string.Join(",", rays.Presets[Array.IndexOf(rays.Values, "ultra")]),
                 "rt_directional_shadows,rt_local_shadows,bvh_quality,rt_dynamic_shadows,rt_lod_light_shadows=low,low,ultra,on,on");
-            // dilih: the settings the benches run (owner 12-13: "match the vodka bench"): each row at its default but
+            // dilih: the settings the benches run (owner 12-13): each row at its default but
             // Upscaler quality (Quality; the row's default is Performance); Series X's GI, larp's Low soft shadows, Low
             // structures, Reflex at its default (off without frame generation).
             foreach (string[] r in dilih.Rows)
@@ -72,7 +72,7 @@ namespace Larp
                 if (o != null && r[0] != "console" && r[0] != "textures" && r[0] != "upscaler_mode") Same("preset dilih: " + r[0] + " is its default", r[1], o.Otherwise);
             }
             Same("preset dilih: console and textures as the defaults", Array.Find(opts, o => o.Key == "console").Otherwise + " " + Array.Find(opts, o => o.Key == "textures").Otherwise, "series-x full");
-            Same("preset dilih", all(dilih), "console=series-x,textures=full,raytracing=auto,rt_clarity=off,pacing=off,upscaler_mode=quality,sharpening=off,rr=off,framegen=off;"
+            Same("preset dilih", all(dilih), "console=series-x,textures=full,raytracing=auto,pacing=off,upscaler_mode=quality,sharpening=off,rr=off,framegen=off;"
                 + "global_illumination_quality=default,shadow_soft_shadows=low,bvh_quality=low,reflex=default");
             // The bench's settings.ini, key by key: Quality upscaling, no sharpening, Ray Reconstruction, Reflex or frame
             // generation, full textures, GI Medium (Series X's own), Low structures and soft shadows.

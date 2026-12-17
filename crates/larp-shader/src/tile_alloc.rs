@@ -21,7 +21,7 @@ const S_NOP: u32 = 0xBF80_0000;
 
 /// Whether the patch is enabled (only with the switch `1`, on 32-lane hosts).
 fn enabled() -> bool {
-    std::env::var(SWITCH).ok().as_deref() == Some("1")
+    dilih_core::switch::on(SWITCH)
 }
 
 /// Applies the tile-list allocation patch when running for a 32-lane host.

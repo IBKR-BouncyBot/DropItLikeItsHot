@@ -268,7 +268,7 @@ impl Host {
             // the simulation of that player case on a PC that has them (docs/SWITCHES.md, "No GPU upload heaps").
             // =cvv skips GPU_UPLOAD so NVAPI CVV (with LARP_CVV=1) is used. LARP_CVV_FALLBACK=1: CVV where
             // there are no upload heaps, simulated (=off) or not (`crate::nvapi::pick_way`).
-            let pick = std::env::var("LARP_CARD_MAP").unwrap_or_default();
+            let pick = dilih_core::env::var("LARP_CARD_MAP").unwrap_or_default();
             let upload_heaps = crate::hostcaps::of(&self.device).upload_heaps;
             let fallback = crate::nvapi::fallback_asked();
             let way = crate::nvapi::pick_way(
@@ -585,7 +585,7 @@ impl Host {
         size: u64,
         lead: u64,
     ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
-        let card_map = std::env::var("LARP_CARD_MAP").unwrap_or_default();
+        let card_map = dilih_core::env::var("LARP_CARD_MAP").unwrap_or_default();
         if !crate::heapfeed::mapped_heap_allowed(crate::hostcaps::of(&self.device).upload_heaps, &card_map) {
             return None;
         }

@@ -266,7 +266,7 @@ impl Module {
     /// Computes immediate post-dominators on reachable blocks using a virtual
     /// exit node at index `n = self.blocks.len()`.
     /// Blocks that cannot reach any `Ret` (e.g. infinite loops) get `ipdom = n`.
-    fn post_dominators(&self, reached: &[bool]) -> Vec<usize> {
+    pub(super) fn post_dominators(&self, reached: &[bool]) -> Vec<usize> {
         let n = self.blocks.len();
         let vexit = n;
         // Reverse adjacency: edges from `s` -> `b` (and `vexit` -> `b` for Ret blocks).

@@ -39,7 +39,7 @@ fn asked(text: Option<&str>) -> bool {
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let env = std::env::var("LARP_PAD_HIDES_CURSOR").ok();
+        let env = dilih_core::env::var("LARP_PAD_HIDES_CURSOR").ok();
         let on = asked(env.as_deref().or_else(|| crate::settings::chosen("pad_hides_cursor")));
         if on {
             tracing::info!("input: the cursor hides over the focused window while a pad plays (pad_hides_cursor)");

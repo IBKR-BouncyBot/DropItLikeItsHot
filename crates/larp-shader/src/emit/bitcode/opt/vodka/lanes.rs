@@ -81,7 +81,7 @@ impl Module {
     /// (vodka's `wave_uniform_set`, the fixed point from "all" down), with one rule more: an
     /// operand made in a loop the instruction is not in is not one (each lane holds what it
     /// had when it left the loop; vodka's form does not look).
-    pub(super) fn wave_uniform_set(&self) -> Vec<bool> {
+    pub(in crate::emit::bitcode) fn wave_uniform_set(&self) -> Vec<bool> {
         let mut uni = vec![false; self.insts.len()];
         if self.blocks.is_empty() {
             return uni;
@@ -263,7 +263,7 @@ impl Module {
     /// is `v`, and a heap handle whose index every lane holds alike is not marked
     /// non-uniform (but for one a size query reads: AMD's compiler faults on those,
     /// `amdxc64.dll+0x861b9f`).
-    pub(super) fn fold_uniform_wave_reads(&mut self) -> bool {
+    pub(in crate::emit::bitcode) fn fold_uniform_wave_reads(&mut self) -> bool {
         let uni = self.wave_uniform_set();
         let places = self.places();
         let mut keep_nu = vec![false; self.insts.len()];
@@ -475,7 +475,7 @@ impl Module {
     /// takes its payload where they match, for 64 rounds or more: each round the first lane
     /// left matches, so every lane of a wave of 64 or fewer matches; a payload that reads
     /// nothing the rounds made is that payload made once, before the loop, in every lane.
-    pub(super) fn collapse_invariant_wave_waterfalls(&mut self) -> bool {
+    pub(in crate::emit::bitcode) fn collapse_invariant_wave_waterfalls(&mut self) -> bool {
         let n_blocks = self.blocks.len();
         if n_blocks < 3 {
             return false;
@@ -813,7 +813,7 @@ impl Module {
     /// what it reads is made already; [`super::super::REUSE`] then takes the copies. Only for
     /// an index every lane holds alike (the lanes of one branch can agree on an index the
     /// block above's do not), and no division moves (one by 0 where it did not run).
-    pub(super) fn hoist_heap_handles(&mut self) -> bool {
+    pub(in crate::emit::bitcode) fn hoist_heap_handles(&mut self) -> bool {
         let effects = self.effects();
         let is_heap = |m: &Module, id: u32| -> bool {
             matches!(&m.insts[id as usize].op, Op::Call(f, args)

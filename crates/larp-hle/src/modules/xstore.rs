@@ -185,7 +185,7 @@ fn owned_source<'a>(given: [(&'static str, Option<&'a str>); 4]) -> Option<(&'st
 fn owned_ids() -> &'static [String] {
     static OWNED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     OWNED.get_or_init(|| {
-        let var = |name: &str| std::env::var(name).ok();
+        let var = |name: &str| dilih_core::env::var(name).ok();
         let (durables, owned, victory) = (var("LARP_OWNED_DURABLES"), var("LARP_OWNED"), var("VICTORY_OWNED_DURABLES"));
         let file = crate::settings::owned_addons();
         let Some((from, text)) = owned_source([

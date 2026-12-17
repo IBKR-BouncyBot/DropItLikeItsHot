@@ -273,7 +273,7 @@ fn before(pool: Pool, usable: usize) -> usize {
 /// Whether the pools are sized by the rule: unless `LARP_THREADS_AUTO=0`.
 pub fn auto() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_THREADS_AUTO").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_THREADS_AUTO"))
 }
 
 /// The pool's size: by the rule, or with `LARP_THREADS_AUTO=0` its size
@@ -350,7 +350,7 @@ pub enum BulkMode {
 
 pub fn bulk_mode() -> BulkMode {
     static MODE: OnceLock<BulkMode> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("LARP_BULK_CORES").as_deref().map(str::trim) {
+    *MODE.get_or_init(|| match dilih_core::env::var("LARP_BULK_CORES").as_deref().map(str::trim) {
         Err(_) | Ok("") | Ok("0") => BulkMode::Off,
         Ok("report") => BulkMode::Report,
         Ok("1") => BulkMode::On,

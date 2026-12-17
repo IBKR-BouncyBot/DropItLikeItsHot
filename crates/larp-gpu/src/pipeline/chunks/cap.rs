@@ -72,7 +72,7 @@ pub(crate) fn parse_cap(v: Option<&str>) -> Result<Option<usize>, ()> {
 pub(crate) fn cap() -> Option<usize> {
     static CAP: OnceLock<Option<usize>> = OnceLock::new();
     *CAP.get_or_init(|| {
-        let raw = std::env::var("LARP_PIPELINES_CAP").ok();
+        let raw = dilih_core::env::var("LARP_PIPELINES_CAP").ok();
         match parse_cap(raw.as_deref()) {
             Ok(Some(n)) => {
                 tracing::info!(

@@ -7,8 +7,7 @@ use std::sync::OnceLock;
 #[inline]
 pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
     *cell.get_or_init(|| {
-        let on = std::env::var_os(var)
-            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"));
+        let on = dilih_core::switch::on(var);
         tracing::info!(on, "perf: {label} ({var})");
         on
     })
@@ -58,17 +57,9 @@ pub(crate) fn present_fast() -> bool {
     larp_core::live::PRESENT_FAST.on_or(|| env_bool(&ON, "LARP_PRESENT_FAST", "the present's own list sent the short way"))
 }
 
-/// Whether an opt-in switch is on: `1`, `on` or `true` (trimmed).
-fn opt_in(value: Option<&std::ffi::OsStr>) -> bool {
-    value
-        .and_then(|v| v.to_str())
-        .map(str::trim)
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true"))
-}
-
 fn env_opt_in(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
     *cell.get_or_init(|| {
-        let on = opt_in(std::env::var_os(var).as_deref());
+        let on = dilih_core::switch::on(var);
         if on {
             tracing::info!("perf: {label} ({var})");
         }
@@ -126,7 +117,7 @@ fn parse_direct_copy_limit(value: Option<&std::ffi::OsStr>) -> u64 {
 pub(crate) fn direct_copy_limit_bytes() -> u64 {
     static LIMIT: OnceLock<u64> = OnceLock::new();
     *LIMIT.get_or_init(|| {
-        let bytes = parse_direct_copy_limit(std::env::var_os("LARP_DIRECT_COPY_KB").as_deref());
+        let bytes = parse_direct_copy_limit(dilih_core::env::var_os("LARP_DIRECT_COPY_KB").as_deref());
         if bytes != 0 {
             tracing::info!(kb = bytes / 1024, "perf: uploads copied on the graphics queue (LARP_DIRECT_COPY_KB)");
         }
@@ -200,11 +191,15 @@ pub(crate) fn amd_copy_barrier_guard() -> bool {
     env_opt_in(&ON, "LARP_AMD_COPY_BARRIER_GUARD", "AMD: copy-queue runs sent one by one, no global barrier")
 }
 
-/// `LARP_OPT_SKIP_UNTOUCHED_LISTS=1`: a title list with nothing recorded (no work, barrier, query
-/// or step) is left out of its submission (Logan, larpcity/larp #1230).
+/// `LARP_OPT_SKIP_UNTOUCHED_LISTS` (on by default; `0` turns it off): a title list with nothing
+/// recorded (no work, barrier, query or step) is left out of its submission (Logan,
+/// larpcity/larp #1230). Live (`larp_core::live`), asked for each list of each submission:
+/// a list is left out or sent whole.
+#[inline]
 pub(crate) fn skip_untouched_lists() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_opt_in(&ON, "LARP_OPT_SKIP_UNTOUCHED_LISTS", "untouched title lists left out of submissions")
+    larp_core::live::OPT_SKIP_UNTOUCHED_LISTS
+        .on_or(|| env_bool(&ON, "LARP_OPT_SKIP_UNTOUCHED_LISTS", "untouched title lists left out of submissions"))
 }
 
 /// `LARP_EARLY_COPY_SIGNAL=1`: the copy queue's fence is signalled right after a submission's
@@ -331,7 +326,7 @@ pub(crate) fn frame_sleep(dur: std::time::Duration) {
 
 #[cfg(test)]
 mod tests {
-    use super::{opt_in, parse_direct_copy_limit};
+    use super::parse_direct_copy_limit;
 
     #[test]
     fn wait_until_sleeps_all_but_the_tail() {
@@ -362,11 +357,5 @@ mod tests {
         assert_eq!((p(""), p("0"), p(" off "), p("garbage")), (0, 0, 0, 0));
         assert_eq!((p("256"), p(" 1024 ")), (256 << 10, 1024 << 10));
         assert_eq!((p("all"), p("MAX")), (u64::MAX, u64::MAX));
-    }
-
-    #[test]
-    fn opt_in_switches_need_a_yes() {
-        assert!(!opt_in(None) && !opt_in(Some(OsStr::new("0"))) && !opt_in(Some(OsStr::new("off"))));
-        assert!(opt_in(Some(OsStr::new(" 1 "))) && opt_in(Some(OsStr::new("ON"))) && opt_in(Some(OsStr::new("true"))));
     }
 }

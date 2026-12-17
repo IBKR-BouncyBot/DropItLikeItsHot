@@ -35,7 +35,7 @@ namespace Larp
             public string Card, Driver, Larp, GameExe, ShaderReplace, Heap, CacheDir;
             public DateTime DriverDate;
             public double CardGb, RamGb, CommitGb;
-            public int ShaderFiles = -1;   // -1: no folder
+            public int ShaderFiles = -1;   // files in bin\shader-replace (an older version's leftovers); -1: no folder
             public int? Hags;              // HwSchMode: 2 on, 1 off, null not set
             public bool? WinDev;           // Windows Developer Mode (WinDevMode.On; null: not known)
             public bool? PageAuto;         // Windows manages the page file's size
@@ -44,6 +44,7 @@ namespace Larp
             public string CpuBuild;        // the program Play starts and why (CpuLevel.Choice.Line), null: no larp.exe
             public List<KeyValuePair<string, double>> Free = new List<KeyValuePair<string, double>>();   // drive, GB free
             public List<string> Overlays = new List<string>();
+            public string HookedRun = "";                        // when that run started (RunTime), "" if not known
             public List<string> Hooked = new List<string>();   // overlays larp found in the last run's game (its log)
             public List<string> Remappers = new List<string>();
             public bool Steam;             // Steam is running (its Steam Input can remap a controller too)
@@ -91,6 +92,17 @@ namespace Larp
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             return found;
+        }
+
+        // When the run of log `path` started, from its name (larp-yyyyMMdd-HHmmss.log), as "14 Dec 18:25"; "" for
+        // another name. The Overlays check says it, so an old run's overlay does not read as one there now (#417).
+        public static string RunTime(string path)
+        {
+            DateTime t;
+            string name = path == null ? "" : Path.GetFileNameWithoutExtension(path);
+            return name.StartsWith("larp-", StringComparison.Ordinal)
+                && DateTime.TryParseExact(name.Substring(5), "yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out t)
+                ? t.ToString("d MMM HH:mm", System.Globalization.CultureInfo.InvariantCulture) : "";
         }
 
         // The overlays among running processes `names` (each once, in Hooks' order).
@@ -202,13 +214,10 @@ namespace Larp
                 if (missing.Length > 0) c.Fix = FixGame;
             }
 
-            // The replacement shaders (bin\shader-replace, which larp needs to start).
-            if (f.Larp != null)
-            {
-                if (f.ShaderFiles < 0) add("Replacement shaders", "No shader-replace folder beside larp.exe.", Problem, "larp stops at its start without it: unzip the release again into a new folder.");
-                else if (f.ShaderFiles == 0) add("Replacement shaders", "The folder is empty.", Warning, "The translator's own shaders run instead of larp's replacements (some pictures differ).");
-                else add("Replacement shaders", f.ShaderFiles + " files.", Ok, null);
-            }
+            // Replacement shaders (bin\shader-replace): no package has them any more and larp does not read the folder.
+            // Files there are an older version's, left by an update into the same folder.
+            if (f.Larp != null && f.ShaderFiles > 0)
+                add("Replacement shaders", f.ShaderFiles + " files of an older version in bin\\shader-replace.", Warning, "They are not used any more: delete the folder, or unzip the release into a new folder.");
 
             // The NVIDIA shader heap (Play checks it before every start).
             if (f.Card != null && MainForm.HeapCheck(f.Card))
@@ -281,7 +290,7 @@ namespace Larp
 
             // Overlays.
             string seen = (f.Overlays.Count == 0 ? "" : string.Join(", ", f.Overlays.ToArray()) + " running.")
-                + (f.Hooked.Count == 0 ? "" : (f.Overlays.Count == 0 ? "" : " ") + "In the last run's game: " + string.Join(", ", f.Hooked.ToArray()) + ".");
+                + (f.Hooked.Count == 0 ? "" : (f.Overlays.Count == 0 ? "" : " ") + "In the last run's game" + (f.HookedRun.Length > 0 ? " (" + f.HookedRun + ")" : "") + ": " + string.Join(", ", f.Hooked.ToArray()) + ".");
             bool anyOverlay = f.Overlays.Count + f.Hooked.Count > 0;
             add("Overlays", anyOverlay ? seen : "None of the known ones running or in the last run's game.", anyOverlay ? Warning : Ok,
                 anyOverlay ? "Overlays that hook into games can make larp stutter or crash: close them, or turn their in-game overlay off." : null);
@@ -479,7 +488,7 @@ namespace Larp
                 f.Steam = names.Exists(n => n.Equals("steam", StringComparison.OrdinalIgnoreCase));
                 f.Overlays = OverlaysIn(names);
             } });
-            l.Add(new Step { Name = "last run's log", Checks = new string[] { "Overlays" }, Read = delegate(Facts f) { f.Hooked = Hooked(MainForm.NewestLogIn(Store.LogDir)); } });
+            l.Add(new Step { Name = "last run's log", Checks = new string[] { "Overlays" }, Read = delegate(Facts f) { string log = MainForm.NewestLogIn(Store.LogDir); f.Hooked = Hooked(log); f.HookedRun = RunTime(log); } });
             return l;
         }
 

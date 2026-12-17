@@ -41,7 +41,7 @@ const NEUTRAL: f32 = 0.5;
 /// `LARP_NAN_COUNT=1` (read once; in `crate::SWITCHES`).
 pub fn nan_count_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_NAN_COUNT").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_NAN_COUNT"))
 }
 
 /// A program's two dwords among the counts: in the first table by the hash's low bits, in the
@@ -66,7 +66,7 @@ fn parse_list(value: Option<&str>) -> Vec<String> {
 
 fn scrub_list() -> &'static [String] {
     static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| parse_list(std::env::var("LARP_NAN_SCRUB").ok().as_deref()))
+    LIST.get_or_init(|| parse_list(dilih_core::env::var("LARP_NAN_SCRUB").ok().as_deref()))
 }
 
 /// Whether `list` names the program with hash `hash` whose container is `raw`. Pure, for testing.

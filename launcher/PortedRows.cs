@@ -1,4 +1,4 @@
-// Rows ported from skuza-oss/vodka 0.5.5 (1.4; CREDITS.md), in a file of their own so the option list (Settings.Options
+// Rows ported from a community fork (1.4; CREDITS.md), in a file of their own so the option list (Settings.Options
 // in Launcher.cs) gains one line for them. Each row follows the list's rules: its group says where it shows, Ini or Env
 // where larp reads it (launcher\tests check both against larp's source).
 using System.Collections.Generic;
@@ -13,7 +13,7 @@ namespace Larp
         // Appended to the option list, after its own rows. `f10`: the line that says a row is in F10 too.
         public static void Add(List<Opt> list, string f10)
         {
-            // Windows' language by default, as before (vodka #231, after megumiss's PR #137 there). settings.ini's
+            // Windows' language by default, as before. settings.ini's
             // game_language (larp-game settings.rs), so F10's Display page has it too.
             list.Add(new Opt(Group.Game, "game_language", "Game language", "auto",
                 new string[] { "auto", "en-US", "fr-FR", "de-DE", "it-IT", "es-ES", "es-MX", "pt-BR", "pt-PT", "ru-RU", "pl-PL", "ko-KR", "zh-CN", "zh-TW" },
@@ -21,13 +21,13 @@ namespace Larp
                     "Portuguese (Brazil)", "Portuguese (Portugal)", "Russian", "Polish", "Korean", "Chinese (Simplified)", "Chinese (Traditional)" },
                 "The language of the game's text and subtitles. Windows' language (the default) is what the game picks by itself; another gives the game that language whatever Windows is set to. Taken at the next Play." + f10)
                 { Ini = "game_language" });
-            // On by default, as the launcher has done since 1.4's shell (vodka 0.5.5 has the same, on by default, with a
+            // On by default, as the launcher has done since 1.4's shell (the fork has the same, on by default, with a
             // toggle): Off keeps the launcher's window as it is while the game runs.
             list.Add(new Opt(Group.Advanced, "minimize", "Launcher while playing", "on",
                 new string[] { "on", "off" },
                 new string[] { "Minimised", "Left open" },
                 "Minimised (the default): the launcher goes to the taskbar once the game's window shows and comes back when the game ends. Left open: the launcher's window stays as it is while the game runs."));
-            // Off by default (vodka #223 there): only the panel is left out; the pipelines are made and the game is held at
+            // Off by default: only the panel is left out; the pipelines are made and the game is held at
             // its menu as before.
             list.Add(new Opt(Group.Advanced, "pipeline_banner", "Pipeline progress", "shown",
                 new string[] { "shown", "hidden" },

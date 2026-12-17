@@ -40,7 +40,7 @@ fn name(raw: &[u8]) -> String {
 #[test]
 #[ignore = "reads LARP_SURVEY_CONTAINERS"]
 fn approx_survey() {
-    let path = std::env::var("LARP_SURVEY_CONTAINERS").expect("LARP_SURVEY_CONTAINERS");
+    let path = dilih_core::env::var("LARP_SURVEY_CONTAINERS").expect("LARP_SURVEY_CONTAINERS");
     let data = std::fs::read(path).unwrap();
     let was = lower::TEST_HOST_WAVE32.replace(Some(true));
     let mut seen = std::collections::HashSet::new();

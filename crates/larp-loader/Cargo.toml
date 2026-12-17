@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+dilih-core.workspace = true
 larp-core.workspace = true
 larp-pe.workspace = true
 anyhow.workspace = true

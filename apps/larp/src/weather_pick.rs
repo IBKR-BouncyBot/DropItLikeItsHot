@@ -15,6 +15,11 @@
 //! - the game's own: the game's clear (+0x2370e70: override -1, the cycle steps on again), once,
 //!   and only when the weather held is the one set here.
 //! - the clock set (+0x3cde5e0) and the minute length set (+0x30138d0), as the script natives.
+//!   The hour is set at a choice and again at each save's load; while the load and the scripts
+//!   it starts settle (90 s of play), a jump of the clock sets it again ([`TodHold`]): a save's
+//!   load sets the clock more than once, and the hour set only at the first jump came back to
+//!   the save's (1.4.2: the night test runs stayed in daylight). A clock set back again and
+//!   again is a mission's or scene's own time: left to it, and the menu says so.
 //! - with `LARP_LIVE_TIME_RESET=1` (benches; off by default), the same clock set at each live
 //!   arm flip, back to the time read at the first one (`larp_core::live::ClockReset`).
 
@@ -83,11 +88,15 @@ static ENDED: AtomicU32 = AtomicU32::new(u32::MAX);
 static HOLD_TIME: Mutex<(u32, f64, Option<Instant>)> = Mutex::new((u32::MAX, 0.0, None));
 /// The time choice handled (`world::time`).
 static TIME_SEEN: AtomicU32 = AtomicU32::new(0);
-/// The hour set from the settings at the start, set again at the clock's first jump (the
-/// save's load setting its own time); -1 none.
-static TIME_AGAIN: AtomicI32 = AtomicI32::new(-1);
-/// The clock's second of the day at the last frame (-1 not read yet).
-static TIME_LAST: AtomicI32 = AtomicI32::new(-1);
+/// The time of day option's hold of its hour while a load settles ([`TodHold`]).
+static TIME_HOLD: Mutex<TodHold> = Mutex::new(TodHold::new());
+/// A save loaded its weather and clock block (`weather::hook_weather_clock_load`): the hour
+/// chosen is set again at the next frame.
+static TIME_LOADED: AtomicBool = AtomicBool::new(false);
+/// The time of day option's last frame, for its seconds of play.
+static TIME_FRAME: Mutex<Option<Instant>> = Mutex::new(None);
+/// Seconds of play until the next debug line of the clock and the scene.
+static TIME_TRACE: Mutex<f64> = Mutex::new(0.0);
 /// The clock set and the minute length set are the ones expected (checked at install).
 static CLOCK_OK: AtomicBool = AtomicBool::new(false);
 static DAY_OK: AtomicBool = AtomicBool::new(false);
@@ -201,7 +210,114 @@ fn set_clock_hms(hour: u32, minute: u32, second: u32) {
     // with an hour of 0-23, a minute and second of 0-59 and no network sync.
     let f: extern "system" fn(u32, u32, u32, bool) = unsafe { std::mem::transmute(BASE.load(Ordering::Relaxed) + SET_CLOCK) };
     f(hour, minute, second, false);
-    TIME_LAST.store(day_second(), Ordering::Relaxed);
+    time_hold().seen(day_second());
+}
+
+fn time_hold() -> std::sync::MutexGuard<'static, TodHold> {
+    TIME_HOLD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A clock second of the day as `hh:mm`.
+fn hm(second: i32) -> String {
+    let s = second.rem_euclid(86_400);
+    format!("{:02}:{:02}", s / 3600, s / 60 % 60)
+}
+
+/// Called after a save loaded its weather and clock block: the hour chosen is set again.
+pub fn save_loaded() {
+    TIME_LOADED.store(true, Ordering::Release);
+}
+
+/// A game second's step in one frame larger than this (forward), or any step back, is a jump:
+/// something set the clock, not its running (at the shortest day length, 0.1x, a game hour
+/// passes in 30 s of play, far more than a frame).
+const RUN_MAX: i32 = 3600;
+/// Seconds of play, after the hour was set again, the clock must run on with no jump before
+/// the option lets it be: a save's load and the scripts it starts set the clock more than once.
+const SETTLE_S: f64 = 90.0;
+/// How often the hour is set again in one settling before the option leaves the clock to what
+/// keeps setting it (a mission or a scene holding its own time).
+const MAX_AGAIN: u32 = 6;
+
+/// Whether the clock moved from `last` to `now` (seconds of the day) by something setting it.
+fn jumped(last: i32, now: i32) -> bool {
+    last >= 0 && now >= 0 && (now - last).rem_euclid(86_400) > RUN_MAX
+}
+
+/// What the time of day option does in a frame ([`TodHold::step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TodAct {
+    Nothing,
+    /// The clock jumped from the first second to the second, nothing to set again (no hour
+    /// chosen, or the hour's hold over): said in the log only.
+    Jumped(i32, i32),
+    /// The clock jumped from the first second to the second: set the hour again.
+    Again(i32, i32, u32),
+    /// The clock jumped again and again: left to what sets it, now at this second.
+    Left(i32),
+    /// The clock ran on for [`SETTLE_S`] with the hour: the hold is over.
+    Settled,
+}
+
+/// The time of day option's hold of its hour: after the hour is set (a choice, a save's load),
+/// a jump of the clock sets it again, until the clock has run on for [`SETTLE_S`] of play; a
+/// clock jumping back [`MAX_AGAIN`] times more is left to what sets it.
+#[derive(Debug, Clone, Copy)]
+struct TodHold {
+    /// The hour held (`None`: nothing held).
+    hour: Option<u32>,
+    /// Waiting for the first jump (the settings' hour, set before the save's load): the settle
+    /// time does not count yet.
+    first: bool,
+    /// Seconds of play since the hour was last set.
+    ran: f64,
+    /// Sets again since the hold began.
+    again: u32,
+    /// The clock's second of the day at the last frame (-1 not read).
+    last: i32,
+}
+
+impl TodHold {
+    const fn new() -> Self {
+        TodHold { hour: None, first: false, ran: 0.0, again: 0, last: -1 }
+    }
+
+    /// The hour set now: held from here. `first`: wait for the first jump before settling.
+    fn hold(&mut self, hour: Option<u32>, first: bool) {
+        *self = TodHold { hour, first: first && hour.is_some(), last: self.last, ..TodHold::new() };
+    }
+
+    /// The clock read `now` just after it was set here.
+    fn seen(&mut self, now: i32) {
+        self.last = now;
+    }
+
+    /// One frame: the clock reads `now` (second of the day), `dt` seconds of play since the
+    /// last frame.
+    fn step(&mut self, now: i32, dt: f64) -> TodAct {
+        let last = std::mem::replace(&mut self.last, now);
+        let Some(hour) = self.hour else {
+            return if jumped(last, now) { TodAct::Jumped(last, now) } else { TodAct::Nothing };
+        };
+        if jumped(last, now) {
+            if self.again >= MAX_AGAIN {
+                self.hour = None;
+                return TodAct::Left(now);
+            }
+            self.again += 1;
+            self.first = false;
+            self.ran = 0.0;
+            return TodAct::Again(last, now, hour);
+        }
+        if !self.first {
+            self.ran += dt;
+            if self.ran >= SETTLE_S {
+                self.hour = None;
+                return TodAct::Settled;
+            }
+        }
+        TodAct::Nothing
+    }
 }
 
 /// The clock now, if it reads as a time of day.
@@ -234,35 +350,93 @@ fn live_clock_step() {
     }
 }
 
-/// The time of day option, once a frame before the weather's: a new choice sets the clock
-/// once; one from the settings at the start is set again when the clock first jumps.
+/// The time of day option, once a frame before the weather's: a new choice sets the clock, and
+/// so does a save's load; a jump of the clock while the load and its scripts settle sets the
+/// hour again ([`TodHold`]); a clock set back again and again is left to the mission or scene
+/// that holds it, and the menu says so.
 fn clock_step() {
+    let dt = {
+        let mut f = TIME_FRAME.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        // Frames more than a quarter second apart count a quarter second (a pause, a load).
+        let dt = f.map_or(0.0, |l| now.duration_since(l).as_secs_f64().min(0.25));
+        *f = Some(now);
+        dt
+    };
+    trace_scene(dt);
     let (hour, asked) = world::time();
+    let loaded = TIME_LOADED.swap(false, Ordering::AcqRel);
     if TIME_SEEN.swap(asked, Ordering::Relaxed) != asked {
-        TIME_AGAIN.store(-1, Ordering::Relaxed);
+        let was = day_second();
         match hour {
-            None => world::set_status(Line::Time, "the game's clock".into()),
+            None => {
+                time_hold().hold(None, false);
+                world::set_status(Line::Time, "the game's clock".into());
+            }
             Some(h) => {
                 set_clock(h);
-                // The settings' first apply is the first choice; the menu's come after.
-                if asked == 1 {
-                    TIME_AGAIN.store(h as i32, Ordering::Relaxed);
-                }
-                tracing::info!(target: "weather", "time of day option: clock set to {h:02}:00");
+                // The settings' first apply comes before the save's load: its hour is set
+                // again at the clock's first jump, then held while the load settles.
+                time_hold().hold(Some(h), asked == 1);
+                tracing::info!(target: "weather", "time of day option: clock set to {h:02}:00 (was {})", hm(was));
                 world::set_status(Line::Time, format!("set to {h:02}:00; the clock runs on"));
             }
         }
         return;
     }
-    let now = day_second();
-    let last = TIME_LAST.swap(now, Ordering::Relaxed);
-    let again = TIME_AGAIN.load(Ordering::Relaxed);
-    // Two game hours or more in one frame is a jump, not the clock running.
-    if again >= 0 && last >= 0 && (now - last).rem_euclid(86_400) >= 2 * 3600 {
-        TIME_AGAIN.store(-1, Ordering::Relaxed);
-        set_clock(again as u32);
-        tracing::info!(target: "weather", "time of day option: the clock jumped ({last}s to {now}s of the day), set to {again:02}:00 again");
+    if loaded && let Some(h) = hour {
+        let was = day_second();
+        set_clock(h);
+        time_hold().hold(Some(h), false);
+        tracing::info!(target: "weather", "time of day option: a save loaded its time ({}), set to {h:02}:00 again", hm(was));
+        world::set_status(Line::Time, format!("set to {h:02}:00; the clock runs on"));
+        return;
     }
+    let now = day_second();
+    let act = time_hold().step(now, dt);
+    let scene = || crate::weather::scene().map_or_else(String::new, |s| format!(" ({s})"));
+    match act {
+        TodAct::Nothing => {}
+        TodAct::Jumped(last, now) => {
+            tracing::info!(target: "weather", "time of day: the clock jumped from {} to {}{}", hm(last), hm(now), scene());
+        }
+        TodAct::Again(last, now, h) => {
+            set_clock(h);
+            tracing::info!(target: "weather", "time of day option: the clock jumped from {} to {}{}, set to {h:02}:00 again", hm(last), hm(now), scene());
+        }
+        TodAct::Left(now) => {
+            tracing::info!(
+                target: "weather",
+                "time of day option: the clock was set back to {} {MAX_AGAIN} times more{}: a mission or scene holds its own time; left to it",
+                hm(now),
+                scene()
+            );
+            world::set_status(
+                Line::Time,
+                format!("a mission or scene holds the clock ({}); choose the hour again (or load a save) after it", hm(now)),
+            );
+        }
+        TodAct::Settled => {
+            tracing::info!(target: "weather", "time of day option: the clock runs on from the hour set (now {}){}", hm(now), scene());
+        }
+    }
+}
+
+/// With the weather log at debug (`LARP_LOG=info,weather=debug`): the clock and the scene every
+/// 30 s of play, to tell a clock set back from a light that does not follow it.
+fn trace_scene(dt: f64) {
+    if !tracing::enabled!(target: "weather", tracing::Level::DEBUG) {
+        return;
+    }
+    let mut left = TIME_TRACE.lock().unwrap_or_else(|e| e.into_inner());
+    *left -= dt;
+    if *left > 0.0 {
+        return;
+    }
+    *left = 30.0;
+    let minute: u32 = global(MINUTE_MS);
+    let scene = crate::weather::scene().map_or_else(|| "no scene state".to_owned(), |s| s.to_string());
+    tracing::debug!(target: "weather", "time of day: clock {} ({} s of the day), a game minute {minute} ms; {scene}", hm(day_second()), day_second());
 }
 
 /// The title's string hash (lower case, one at a time), as its weather names are hashed.
@@ -555,6 +729,84 @@ mod tests {
         assert!(!matches(image.as_ptr() as usize, image.len(), 0x10, &[0x56, 0x57]));
         assert!(!matches(image.as_ptr() as usize, image.len(), 0xff, &[0xcc, 0xcc]), "past the end");
         assert!(matches(image.as_ptr() as usize, image.len(), 0x10, &[0xcc, 0xcc]));
+    }
+
+    const H22: i32 = 22 * 3600;
+    const H13: i32 = 13 * 3600 + 25 * 60;
+
+    #[test]
+    fn the_clock_running_is_no_jump() {
+        assert!(!jumped(H22, H22 + 1));
+        assert!(!jumped(H22, H22 + RUN_MAX), "an hour in a frame still runs");
+        assert!(!jumped(86_399, 0), "midnight");
+        assert!(!jumped(-1, H13), "not read yet");
+        assert!(jumped(H22, H13), "set back to the afternoon");
+        assert!(jumped(H22, H22 - 60), "a minute back");
+        assert!(jumped(H13, H22), "set ahead");
+    }
+
+    /// The night run of 2026-12-16: the settings' 22:00 set, the save's load sets 13:25, set
+    /// again; its scripts set 13:25 once more: set again too, then the clock runs on and the
+    /// hold ends.
+    #[test]
+    fn a_load_that_sets_the_clock_twice_gets_the_hour_back_twice() {
+        let mut t = TodHold::new();
+        t.hold(Some(22), true);
+        t.seen(H22);
+        // Before the load: the settle time does not count while waiting for the first jump.
+        for _ in 0..1000 {
+            assert_eq!(t.step(H22, 0.25), TodAct::Nothing);
+        }
+        assert_eq!(t.step(H13, 0.016), TodAct::Again(H22, H13, 22));
+        t.seen(H22);
+        assert_eq!(t.step(H22 + 1, 0.016), TodAct::Nothing);
+        assert_eq!(t.step(H13, 0.016), TodAct::Again(H22 + 1, H13, 22));
+        t.seen(H22);
+        let mut now = H22;
+        let mut settled = false;
+        for _ in 0..400 {
+            now += 3;
+            match t.step(now, 0.25) {
+                TodAct::Nothing => {}
+                TodAct::Settled => {
+                    settled = true;
+                    break;
+                }
+                a => panic!("{a:?}"),
+            }
+        }
+        assert!(settled, "90 s of play with no jump ends the hold");
+        // After the hold, a mission's set is the mission's: said, not undone.
+        assert_eq!(t.step(H13, 0.016), TodAct::Jumped(now, H13));
+        assert_eq!(t.step(H13 + 1, 0.016), TodAct::Nothing);
+    }
+
+    #[test]
+    fn a_clock_held_by_a_scene_is_left_to_it() {
+        let mut t = TodHold::new();
+        t.hold(Some(22), false);
+        t.seen(H22);
+        for i in 0..MAX_AGAIN {
+            assert_eq!(t.step(H13, 0.016), TodAct::Again(H22, H13, 22), "set again {i}");
+            t.seen(H22);
+        }
+        assert_eq!(t.step(H13, 0.016), TodAct::Left(H13));
+        assert_eq!(t.step(H13 + 1, 0.016), TodAct::Nothing, "left to it");
+        // A new choice (or a save's load) holds the hour again.
+        t.hold(Some(22), false);
+        t.seen(H22);
+        assert_eq!(t.step(H13, 0.016), TodAct::Again(H22, H13, 22));
+    }
+
+    #[test]
+    fn the_games_clock_holds_nothing() {
+        let mut t = TodHold::new();
+        t.hold(None, true);
+        t.seen(H13);
+        assert_eq!(t.step(H13 + 1, 0.25), TodAct::Nothing);
+        assert_eq!(t.step(H22, 0.25), TodAct::Jumped(H13 + 1, H22));
+        assert_eq!(hm(H13), "13:25");
+        assert_eq!(hm(-60), "23:59");
     }
 
     #[test]

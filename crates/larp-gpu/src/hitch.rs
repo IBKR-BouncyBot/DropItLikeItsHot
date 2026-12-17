@@ -72,7 +72,7 @@ impl Fold {
 fn threshold() -> Option<Duration> {
     static AT: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
     *AT.get_or_init(|| {
-        let ms = std::env::var("LARP_HITCH_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(50);
+        let ms = dilih_core::switch::num::<u64>("LARP_HITCH_MS").unwrap_or(50);
         (ms > 0).then(|| Duration::from_millis(ms))
     })
 }

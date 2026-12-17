@@ -92,7 +92,7 @@ fn mode() -> Mode {
 fn mode_env() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = mode_of(std::env::var_os("LARP_TEX_EARLY").as_deref());
+        let mode = mode_of(dilih_core::env::var_os("LARP_TEX_EARLY").as_deref());
         if mode != Mode::Off {
             tracing::info!(
                 "mip handles: textures are made ahead of their drain on one thread of their own, at most {EARLY_MOST} \

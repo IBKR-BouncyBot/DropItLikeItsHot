@@ -129,7 +129,7 @@ mod imp {
     /// From the earlier DILIH runtime (c719d0cf2).
     fn load_unlocked() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("LARP_HOST_LOAD_UNLOCKED").is_some_and(|v| v == "1"))
+        *ON.get_or_init(|| dilih_core::switch::on("LARP_HOST_LOAD_UNLOCKED"))
     }
 
     fn module(dll: &str) -> Option<usize> {

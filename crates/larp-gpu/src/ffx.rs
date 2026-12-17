@@ -367,7 +367,7 @@ pub fn prepare(library: Library) -> Result<String, String> {
 
 /// The DLL to load for `library`, or why there is none to look for.
 fn library_path(library: Library) -> Result<String, String> {
-    let named = |var: &str| std::env::var(var).ok().filter(|p| !p.trim().is_empty());
+    let named = |var: &str| dilih_core::env::var(var).ok().filter(|p| !p.trim().is_empty());
     match library {
         Library::Amd => {
             let folder =

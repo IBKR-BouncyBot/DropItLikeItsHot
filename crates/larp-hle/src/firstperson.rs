@@ -167,7 +167,7 @@ pub fn view_press_holds_off_first_person() -> bool {
 pub fn log_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_FIRST_PERSON_LOG").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_FIRST_PERSON_LOG");
         if on {
             tracing::info!("first person log (LARP_FIRST_PERSON_LOG=1): every change of the view mode and the fields around it");
         }

@@ -301,15 +301,13 @@ pub fn turn_cap_degrees() -> f32 {
         return f32::from_bits(bits);
     }
     let from_file = || {
-        let text = std::fs::read_to_string(std::env::var_os("LARP_MNK_BINDINGS")?).ok()?;
+        let text = std::fs::read_to_string(dilih_core::env::var_os("LARP_MNK_BINDINGS")?).ok()?;
         text.lines()
             .filter_map(|l| l.split('#').next()?.split_once('='))
             .find(|(k, _)| k.trim().eq_ignore_ascii_case("TurnCap"))
             .and_then(|(_, v)| v.trim().parse::<f32>().ok())
     };
-    let deg = std::env::var("LARP_NATIVE_TURN_CAP")
-        .ok()
-        .and_then(|v| v.trim().parse::<f32>().ok())
+    let deg = dilih_core::switch::num::<f32>("LARP_NATIVE_TURN_CAP")
         .or_else(from_file)
         .filter(|v| v.is_finite() && *v >= 0.0)
         .unwrap_or(DEFAULT_TURN_CAP);
@@ -458,7 +456,7 @@ static AIM_SCALE_READ: AtomicBool = AtomicBool::new(false);
 pub fn aimed_multiplier() -> f32 {
     if !AIM_SCALE_READ.swap(true, Ordering::Relaxed) {
         let from_file = || {
-            let text = std::fs::read_to_string(std::env::var_os("LARP_MNK_BINDINGS")?).ok()?;
+            let text = std::fs::read_to_string(dilih_core::env::var_os("LARP_MNK_BINDINGS")?).ok()?;
             text.lines()
                 .filter_map(|l| l.split('#').next()?.split_once('='))
                 .find(|(k, _)| k.trim().eq_ignore_ascii_case("AimedSensitivity"))
@@ -482,7 +480,7 @@ pub fn aimed_direct() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     installed()
         && *ON.get_or_init(|| {
-            let on = !std::env::var("LARP_AIM_DIRECT").is_ok_and(|v| v.trim() == "0");
+            let on = dilih_core::switch::on("LARP_AIM_DIRECT");
             tracing::info!(on, "mouse: aimed in, the camera turns 1:1 through the look, not the stick (LARP_AIM_DIRECT)");
             on
         })
@@ -617,7 +615,7 @@ fn clip_to(hwnd: *mut std::ffi::c_void) {
 /// beside the window, a fast flick no longer takes the focus away). F2 still frees it.
 pub fn confine_wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("LARP_MOUSE_CONFINE").is_ok_and(|v| matches!(v.trim(), "0" | "off")))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_MOUSE_CONFINE"))
 }
 
 /// Whether [`confine`] holds the pointer now.
@@ -667,7 +665,7 @@ pub fn window_message(hwnd: *mut std::ffi::c_void, message: u32, lparam: isize) 
 
 /// `LARP_RAWINPUT_THREAD`: on unless `0`/`off`.
 fn raw_thread_wanted() -> bool {
-    !std::env::var("LARP_RAWINPUT_THREAD").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    dilih_core::switch::on("LARP_RAWINPUT_THREAD")
 }
 
 unsafe extern "system" fn raw_sink(hwnd: windows_sys::Win32::Foundation::HWND, message: u32, wparam: usize, lparam: isize) -> isize {
@@ -1742,7 +1740,7 @@ mod measure {
 
     fn file() -> Option<&'static str> {
         static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-        F.get_or_init(|| std::env::var("LARP_MOUSE_MEASURE").ok().filter(|v| !v.trim().is_empty())).as_deref()
+        F.get_or_init(|| dilih_core::env::var("LARP_MOUSE_MEASURE").ok().filter(|v| !v.trim().is_empty())).as_deref()
     }
 
     /// Whether counts are being fed now (the turn cap stands down, the look takes counts uncaptured).
@@ -1870,7 +1868,7 @@ pub fn acceleration() -> f32 {
     if bits != u32::MAX {
         return f32::from_bits(bits);
     }
-    let a = std::env::var_os("LARP_MNK_BINDINGS")
+    let a = dilih_core::env::var_os("LARP_MNK_BINDINGS")
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|text| {
             text.lines()
@@ -1896,7 +1894,7 @@ pub fn set_acceleration(a: f32) {
 fn acceleration_allowed() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_MOUSE_ACCEL").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_MOUSE_ACCEL");
         if on && acceleration() > 0.0 {
             tracing::info!(acceleration = acceleration(), "mouse: acceleration on (LARP_MOUSE_ACCEL=1, developer switch); the look is not 1:1");
         }
@@ -1926,14 +1924,14 @@ fn launcher_scale(v: Option<&str>) -> f32 {
 /// look's own speed (bindings.ini `Sensitivity`, F10's Mouse sensitivity), for both cameras.
 pub fn launcher_look_scale() -> f32 {
     static S: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *S.get_or_init(|| launcher_scale(std::env::var("LARP_MOUSE_LOOK_SCALE").ok().as_deref()))
+    *S.get_or_init(|| launcher_scale(dilih_core::env::var("LARP_MOUSE_LOOK_SCALE").ok().as_deref()))
 }
 
 /// The launcher's Aiming sensitivity (`LARP_MOUSE_AIM_SCALE`; 1 the default): times the aimed-in
 /// sensitivity (bindings.ini `AimedSensitivity`, F10's).
 pub fn launcher_aim_scale() -> f32 {
     static S: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *S.get_or_init(|| launcher_scale(std::env::var("LARP_MOUSE_AIM_SCALE").ok().as_deref()))
+    *S.get_or_init(|| launcher_scale(dilih_core::env::var("LARP_MOUSE_AIM_SCALE").ok().as_deref()))
 }
 
 /// The aimed-in look's factor: F10's / bindings.ini's [`aimed_multiplier`] times the launcher's

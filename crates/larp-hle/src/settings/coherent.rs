@@ -6,9 +6,11 @@
 //! 40/50, or RTX 20/30 with the MFG Unlocker; Skodar where Streamline takes the card; Reflex on an
 //! NVIDIA card) is held where the card is known: `larp_gpu::dlss`, `dlssfg` and `reflex` fall back with
 //! one line each (DLSS to FSR upscaling, DLSS or Skodar frame generation to the Automatic generator's),
-//! and the menu does not offer those values on another card ([`offered`]). Nothing else limits frame
-//! generation here (1.4): how many frames each generator makes is the card's and the generator's
-//! (`larp_gpu::dlssfg`).
+//! and the menu marks those values on another card ([`offered`]: "not on this card"; they can still be
+//! chosen and are written, the rework, owner 12-15). Nothing else limits frame generation here (1.4):
+//! how many frames each generator makes is the card's and the generator's (`larp_gpu::dlssfg`).
+//!
+//! Nothing here changes a value or keeps one from being chosen: [`coherent`] and [`idle`] only say.
 
 /// What the layer's options that depend on each other ask, as numbers (`None`: default).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -71,12 +73,19 @@ const fn idle_as(short: &'static str, why: &'static str) -> Option<Idle> {
 pub(super) struct Hdr {
     pub on: bool,
     pub tone_mapping: bool,
+    /// The tone mapper is in this build at all (`larp_gpu::tonemap::available`: its replacement
+    /// files, research only). Without it its row and its rows say so and are left alone.
+    pub tone_mapper_available: bool,
 }
 
 impl Hdr {
     /// This run's. Read after the replacement shaders' folder was (`settings::load`).
     pub fn of_run() -> Hdr {
-        Hdr { on: larp_gpu::hdr::hdr_enabled(), tone_mapping: larp_gpu::tonemap::shaders_read() }
+        Hdr {
+            on: larp_gpu::hdr::hdr_enabled(),
+            tone_mapping: larp_gpu::tonemap::shaders_read(),
+            tone_mapper_available: larp_gpu::tonemap::available(),
+        }
     }
 }
 
@@ -85,6 +94,8 @@ impl Hdr {
 /// written for a start with HDR on).
 pub(super) const TONE_MAPPER_RESTART: &str = "its shaders are read once, at start";
 pub(super) const TONE_MAPPER_NEEDS_HDR: &str = "it needs HDR on, and its shaders are read once, at start";
+/// Beside the tone mapper's row and its rows where it is not in this build (`Hdr::tone_mapper_available`).
+pub(super) const TONE_MAPPER_LATER: &str = "coming back in a later version";
 
 /// The rows of the tone mapper's peak and grading (`larp_gpu::tonemap`): only with a tone mapper.
 const TONE_MAPPER_ROWS: [&str; 8] =
@@ -92,15 +103,18 @@ const TONE_MAPPER_ROWS: [&str; 8] =
 
 /// Whether option `key` can have any effect with the other options as `asked` gives them (by key:
 /// the environment's value, else the file's, else the title's own; `None`: the default) and this
-/// run's HDR as `hdr` says: `Some` where it cannot. The menu shows such a row greyed out and leaves
-/// its value alone, so it never asks the title for a frame reset that changes nothing, and the value
-/// chosen is there again once the option it needs is (larp-dilih 1.3: Upscaler mode with the
-/// upscaler off flashed the screen).
+/// run's HDR as `hdr` says: `Some` where it cannot. The menu shows such a row dimmed with the reason
+/// beside it; the row still takes a value (the rework, owner 12-15: no row is locked), kept for when
+/// the option it needs is there.
 pub(super) fn idle(key: &str, asked: &dyn Fn(&str) -> Option<f64>, hdr: Hdr) -> Option<Idle> {
     let upscaler_off = asked("upscaler") == Some(UPSCALER_OFF);
     let off = |k: &str| asked(k) == Some(0.0);
     let tone_mapper_row = TONE_MAPPER_ROWS.contains(&key);
     match key {
+        // Not in this build (no tone mapping files: it comes back as the translator's own in a later
+        // version): the tone mapper and its rows say so, before anything else they wait for.
+        "hdr_tonemap" if !hdr.tone_mapper_available => idle_as(TONE_MAPPER_LATER, larp_gpu::tonemap::NOT_AVAILABLE),
+        _ if tone_mapper_row && !hdr.tone_mapper_available => idle_as(TONE_MAPPER_LATER, larp_gpu::tonemap::NOT_AVAILABLE),
         // The tone mapping works on the HDR10 output alone (`larp_gpu::tonemap::wanted`). The tone
         // mapper itself stays editable (owner, 1.3): its choice waits for a start with HDR on.
         _ if tone_mapper_row && !hdr.on => {
@@ -140,6 +154,10 @@ pub(super) fn idle(key: &str, asked: &dyn Fn(&str) -> Option<f64>, hdr: Hdr) -> 
         "gi_high_plus" if asked("global_illumination_quality").is_some_and(|g| g != 2.0) => {
             idle_as("needs GI at high", "Needs Global illumination quality at High.")
         }
+        "reflection_resolution" if asked("global_illumination_quality").is_some_and(|g| g == 0.0 || g == 3.0) => idle_as(
+            "needs GI at medium or high",
+            "Changes GI Medium and High alone: Low keeps its half-size grid, Ultra has the full size already.",
+        ),
         "season" | "weather_hold" if asked("weather").is_none_or(|w| w < 1.0) => {
             idle_as("needs a weather", "Needs a Weather chosen: with the game's own weather it changes nothing.")
         }
@@ -176,8 +194,8 @@ pub(super) struct Card {
     pub rtx_40: bool,
 }
 
-/// Whether the menu offers `value` of option `key`: not what the card cannot run (`card`). Frame
-/// generation is offered with the upscaler off too (the game's TAA gives it its inputs).
+/// Whether `card` can run `value` of option `key`. For the menu's mark alone ("not on this card"):
+/// every value is offered on every card, and one the card cannot run gives the layer's fallback.
 pub(super) fn offered(key: &str, value: f64, card: Card) -> bool {
     match key {
         // DLSS 1, dlss-rr 3.
@@ -219,7 +237,7 @@ mod tests {
     }
 
     /// A run with HDR on and the tone mapping's shaders read.
-    const HDR_TONE_MAPPED: Hdr = Hdr { on: true, tone_mapping: true };
+    const HDR_TONE_MAPPED: Hdr = Hdr { on: true, tone_mapping: true, tone_mapper_available: true };
 
     /// `idle` with the options as `pairs` give them (any other: default), in [`HDR_TONE_MAPPED`].
     fn idle_with(key: &str, pairs: &[(&str, f64)]) -> Option<&'static str> {
@@ -235,8 +253,8 @@ mod tests {
     #[test]
     fn the_tone_mappers_rows_say_what_they_wait_for() {
         let loaded = HDR_TONE_MAPPED;
-        let not_loaded = Hdr { on: true, tone_mapping: false };
-        let hdr_off = Hdr { on: false, tone_mapping: false };
+        let not_loaded = Hdr { on: true, tone_mapping: false, tone_mapper_available: true };
+        let hdr_off = Hdr { on: false, tone_mapping: false, tone_mapper_available: true };
         for key in TONE_MAPPER_ROWS {
             // Off: a tone mapper first, whether the shaders were read or not.
             for hdr in [loaded, not_loaded] {
@@ -258,6 +276,17 @@ mod tests {
         for hdr in [loaded, not_loaded, hdr_off] {
             assert_eq!(idle_in(hdr, "hdr_tonemap", &[]), None);
             assert_eq!(idle_in(hdr, "hdr_tonemap", &[("hdr_tonemap", 3.0)]), None);
+        }
+        // Not in this build (no tone mapping files): the tone mapper and every row of it, first.
+        for hdr in [loaded, not_loaded, hdr_off] {
+            let later = Hdr { tone_mapper_available: false, ..hdr };
+            for key in TONE_MAPPER_ROWS.into_iter().chain(["hdr_tonemap"]) {
+                for pairs in [&[][..], &[("hdr_tonemap", -1.0)][..], &[("hdr_tonemap", 2.0)][..]] {
+                    assert_eq!(idle_in(later, key, pairs), Some(TONE_MAPPER_LATER), "{key} {pairs:?}");
+                }
+            }
+            // HDR output and the other rows do not depend on it.
+            assert_eq!(idle_in(later, "upscaler", &[]), None);
         }
         // The other rows do not look at HDR.
         assert_eq!(idle_in(hdr_off, "upscaler", &[]), None);
@@ -305,6 +334,9 @@ mod tests {
         assert_eq!(idle_with("first_person_fov", &[("first_person", 1.0)]), None);
         assert_eq!(idle_with("gi_high_plus", &[("global_illumination_quality", 1.0)]), Some("needs GI at high"));
         assert_eq!(idle_with("gi_high_plus", &[("global_illumination_quality", 2.0)]), None);
+        for (gi, short) in [(0.0, Some("needs GI at medium or high")), (1.0, None), (2.0, None), (3.0, Some("needs GI at medium or high"))] {
+            assert_eq!(idle_with("reflection_resolution", &[("global_illumination_quality", gi)]), short, "GI {gi}");
+        }
         for key in ["season", "weather_hold"] {
             assert_eq!(idle_with(key, &[]), Some("needs a weather"), "{key}");
             assert_eq!(idle_with(key, &[("weather", 0.0)]), Some("needs a weather"), "{key}");
@@ -348,7 +380,7 @@ mod tests {
         };
         let mut idle_rows = 0;
         for key in &keys {
-            for hdr in [HDR_TONE_MAPPED, Hdr { on: true, tone_mapping: false }, Hdr { on: false, tone_mapping: false }] {
+            for hdr in [HDR_TONE_MAPPED, Hdr { on: true, tone_mapping: false, tone_mapper_available: true }, Hdr { on: false, tone_mapping: false, tone_mapper_available: true }] {
                 idle_rows += usize::from(idle(key, &asked, hdr).is_some());
             }
         }

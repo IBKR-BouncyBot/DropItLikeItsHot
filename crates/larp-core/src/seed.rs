@@ -247,11 +247,11 @@ mod tests {
     fn a_missing_settings_file_comes_from_the_installs_default() {
         let t = temp("ini");
         let (install, user) = (t.0.join("install"), t.0.join("user"));
-        put(&install.join(r"7952987A\settings.ini"), "rt_clarity = crisp");
+        put(&install.join(r"7952987A\settings.ini"), "frame_rate = 60");
         put(&user.join(r"7952987A\saves\1\slot"), "my progress");
         let said = seed_data(&install, &user);
         assert_eq!(said.len(), 1, "{said:?}");
-        assert_eq!(read(&user.join(r"7952987A\settings.ini")), "rt_clarity = crisp");
+        assert_eq!(read(&user.join(r"7952987A\settings.ini")), "frame_rate = 60");
         assert_eq!(read(&user.join(r"7952987A\saves\1\slot")), "my progress");
     }
 

@@ -30,7 +30,7 @@ const FILE: &str = "tex-links.tsv";
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_TEX_LINKS").is_ok_and(|v| v == "1");
+        let on = dilih_core::switch::on("LARP_TEX_LINKS");
         if on {
             tracing::info!("texture links (LARP_TEX_LINKS=1): streamed textures' hand-outs listed in {FILE}");
         }

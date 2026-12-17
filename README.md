@@ -206,9 +206,10 @@ The full list, with every switch, is in [CHANGELOG.md](CHANGELOG.md).
 - **The NVIDIA shader heap is set before Play.** On NVIDIA cards Play checks it first and, where it needs
   administrator rights, asks once. Until it is set an orange "NVIDIA shader heap not set" line shows above Play;
   Advanced > **Set NVIDIA shader heap (admin)** sets it any time (`configure.cmd` did too, until 1.4).
-- **The launcher and F10 show only the settings you can change.** **Developer mode** (a box on the Advanced page,
-  the same as `DEV=1` in Further switches) shows and unlocks everything, for testing only: it asks first, and a red
-  DEVELOPER MODE shows above Play while it is on.
+- **The launcher and F10 show every setting, with every value.** Nothing is locked or hidden; a choice with a
+  known issue has a mark and asks once. **Developer mode** (a box on the Advanced page, the same as `DEV=1` in
+  Further switches) is only for test switches known to break the game: it asks first, and a red DEVELOPER MODE
+  shows above Play while it is on.
 - **Launcher defaults now match the game:** the game's hidden menus off, VISE mods off, the vignette on, and Render
   scale (upscaler off) at the game's own default. Settings you chose before stay as chosen.
 - **Exit Game in the pause menu is on by default:** Pause > Game > Exit closes the game to the desktop. F10 >
@@ -228,7 +229,7 @@ The launcher (1.4) has its tabs down the left: **Play** (the settings that matte
 for each thing Play needs: the game, the shaders, the NVIDIA shader heap, the System checks; at the top the update
 banner, or the version with a small **Check for updates** link), **System**
 (checks of this PC with an OK / Warning / Problem tag and one-click fixes that say what they change and ask first:
-the driver, the game's files, the replacement shaders, the NVIDIA shader heap, Windows Developer Mode, the CPU build, GPU
+the driver, the game's files, replacement shader files left by an older version, the NVIDIA shader heap, Windows Developer Mode, the CPU build, GPU
 scheduling, which graphics larp runs on, RAM, the page file, free space, overlays, controller remappers, card memory and
 texture detail; administrator rights only where Windows needs them), **Settings** (Graphics,
 Upscaling & Frame generation, Controls, Game & Folders, Advanced), **Add-ons** (MFG Unlocker and VISE, downloaded
@@ -282,10 +283,10 @@ can do limits them:
 | GTX, AMD, Intel | FSR | FSR |
 
 - **FSR** makes 2x and **MVFG** up to 4x on any card.
-- **RTX 40, 3x and 4x without the mod:** `dlss_mfg_unlock = on` (F10 > Frame generation, shown on RTX 40 cards; off
-  by default) offers 3x and 4x with Skodar or the Streamline backend. RTX 40 has no hardware frame pacing past 2x.
-- **Cards under 10 GB** are held to 2x (3x and 4x filled 8 GB cards until the driver reset them);
-  `LARP_FG_SMALL_CARD_ANY=1` in Further switches lifts it.
+- **RTX 40, 3x and 4x without the mod:** `dlss_mfg_unlock = on` (F10 > Frame generation; it changes something on
+  RTX 40 cards alone; off by default) offers 3x and 4x with Skodar or the Streamline backend. RTX 40 has no hardware frame pacing past 2x.
+- **Cards under 10 GB:** 3x and 4x can be chosen, but they can fill the card's memory until the driver resets
+  the card; 2x is the safe choice there (the log warns once).
 - On a base of about 30 fps the generated pictures come unevenly; Frame pacing at Smooth evens them out.
 - Generated frames make motion smoother; they do not make the game respond faster.
 
@@ -318,20 +319,18 @@ Series S), except soft shadows, which larp runs at Low:
 
 Since 1.4 the structures run the console's own value too (1.3 to 1.3.3 ran them at Low); soft shadows stay at larp's Low.
 
-**Since 1.3.1** the ray-traced sun and lamp shadows are held at Low (their default, both consoles' own) again, as in
-1.3 RC4: settings files of older builds often held Medium for them. In a player's run `settings.ini` takes only
-`default` or `low` for these two (another value is refused with a line in the log and runs the default) and F10 does
-not show their rows. Developer mode allows every value. What follows holds for the other settings, and for these two
-in Developer mode.
+The ray-traced sun and lamp shadows take every level again (they were held at Low from 1.3.1): Low is their
+default, both consoles' own; higher levels are heavier and have the known issues in the table. A settings file of
+an older build that holds Medium for them now runs Medium: set them to `default` or `low` for the picture as before.
 
-Any value can be picked in the launcher, F10 or `settings.ini`. F10 marks a value that is neither larp's default
+Any value can be picked in F10 or `settings.ini`, and in the launcher wherever it has the row. F10 marks a value that is neither larp's default
 nor a console's: `non-console`, or its known issue. Picking such a value asks first, in F10 (A applies, B keeps the
 old value) and in the launcher (OK or Cancel). The launcher's other Ray tracing presets (Ultra, High, Medium, Low)
 keep sun and lamp shadows at Low and set the structures; Ultra, High and Medium set values the consoles don't use,
 so they ask first. A mix set in F10 shows as Custom, and Play leaves it alone.
 
-**For testing only:** Settings > Advanced > **Developer mode** (the same as `DEV=1` in Further switches) shows
-every row and unlocks the few test switches known to break the game. It asks first; while it is on a red DEVELOPER
+**For testing only:** Settings > Advanced > **Developer mode** (the same as `DEV=1` in Further switches) lets the
+few test switches known to break the game take effect; no setting needs it. It asks first; while it is on a red DEVELOPER
 MODE shows above Play, and the log and F10's header say so. Not for normal play.
 
 ## Controls
@@ -419,7 +418,7 @@ report and the launcher's log say which one ran.
 
 **Stutter or crashes on 8 to 12 GB cards (memory).**
 - Texture detail **1 level down** (Settings > Graphics, or F10), and a lower upscaler quality.
-- Frame generation 2x at most (cards under 10 GB are held to 2x).
+- Frame generation 2x at most (3x and 4x can fill a card under 10 GB until the driver resets it).
 - **Video memory limit** (Settings > Advanced) leaves room for OBS, a browser or a second program.
 - If "Memory running low - save and restart soon" shows at the top of the screen, do that.
 
@@ -487,8 +486,9 @@ cargo build --release -p larp           # larp.exe
 ```
 
 The replacement shaders are not in the repository and are not distributed by it (they are translations of the
-game's own shader programs; see [docs/asset-policy.md](docs/asset-policy.md)). A build without them still runs, with
-the translator's own output in their place. The details, and the tester package (`scripts\package-testers.ps1`),
+game's own shader programs; see [docs/asset-policy.md](docs/asset-policy.md)). Packages do not hold them either, and a run reads
+them only from a folder it names (`LARP_SHADER_REPLACE`, for research): a build without them runs the translator's
+own output, with its rules by hash ([docs/dev/NATIVE-RULES.md](docs/dev/NATIVE-RULES.md)). The details, and the tester package (`scripts\package-testers.ps1`),
 are in [docs/SWITCHES.md](docs/SWITCHES.md#building).
 
 Text in the repository (code comments, this README, the changelog, `docs/SWITCHES.md`, the guides) says what a

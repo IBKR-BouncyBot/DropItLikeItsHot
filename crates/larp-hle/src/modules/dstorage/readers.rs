@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_DSTORAGE_READERS").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_DSTORAGE_READERS");
         if on {
             tracing::info!("dstorage: a read handle per worker on drives that do not seek (LARP_DSTORAGE_READERS)");
         }

@@ -171,10 +171,10 @@ pub(crate) fn start() {
     if STARTED.load(Ordering::Relaxed) || STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
-    let Some(asked) = asked(&|name| std::env::var(name).ok()) else {
+    let Some(asked) = asked(&|name| dilih_core::env::var(name).ok()) else {
         return;
     };
-    if std::env::var_os("LARP_STACKS").is_some_and(|v| !v.is_empty()) {
+    if dilih_core::env::var_os("LARP_STACKS").is_some_and(|v| !v.is_empty()) {
         tracing::warn!(
             "LARP_CPU_SAMPLE: not started beside LARP_STACKS (two samplers could stop each other)"
         );
@@ -237,7 +237,7 @@ fn run(asked: Asked) {
 /// Where the file goes (the module's doc).
 fn out() -> PathBuf {
     let var = |name: &str| {
-        std::env::var_os(name)
+        dilih_core::env::var_os(name)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };

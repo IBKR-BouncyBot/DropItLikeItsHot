@@ -867,6 +867,33 @@ impl Read {
         }
     }
 
+    /// `LARP_BARRIER_MERGE=1` (off by default; the merging step of LarpCeption
+    /// v2's `dedup_global`, CREDITS.md): entries of the call with the same
+    /// syncs become one that names the accesses of both (any access if either
+    /// does), when D3D12 takes the pair ([`Global::global_takes`]); an entry
+    /// with NO_ACCESS is left as it is. The first one's place is kept.
+    fn merge_globals(&mut self) {
+        let mut write = 0;
+        for read in 0..self.kept.len() {
+            let g = self.kept[read];
+            let both = |a: u32, b: u32| if a == ACCESS_COMMON || b == ACCESS_COMMON { ACCESS_COMMON } else { a | b };
+            let merged = !g.access.contains(&ACCESS_NO_ACCESS)
+                && self.kept[..write].iter_mut().any(|prev| {
+                    let one = Global { sync: g.sync, access: [0, 1].map(|i| both(prev.access[i], g.access[i])) };
+                    let takes = prev.sync == g.sync && !prev.access.contains(&ACCESS_NO_ACCESS) && one.global_takes();
+                    if takes {
+                        *prev = one;
+                    }
+                    takes
+                });
+            if !merged {
+                self.kept[write] = g;
+                write += 1;
+            }
+        }
+        self.kept.truncate(write);
+    }
+
     /// The kept entries that order execute-indirect after them also order
     /// the clamp's read of the record, a compute shader's (`crate::indirect`)
     /// that stands between them and the fetch: SyncAfter EXECUTE_INDIRECT gets
@@ -932,11 +959,8 @@ impl Read {
             // barrier, which orders the twin's writes and reads as the
             // entry orders the depth texture's.
             self.take(Global { sync: r.sync, access: r.access });
-            let [from, to] = r.layout;
-            if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
-                self.twins.push((true, at, twin, r.sub));
-            } else if from == LAYOUT_UNORDERED_ACCESS && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
-                self.twins.push((false, at, twin, r.sub));
+            if let Some(into_twin) = twin_copy(r.layout, twin_gate() && r.flags & 1 != 0) {
+                self.twins.push((into_twin, at, twin, r.sub));
             }
         }
         self.textures.push(Texture {
@@ -1183,16 +1207,12 @@ impl Wait {
 /// A switch read once: `1`, `on`, `true` or `yes` is on, anything else off.
 fn switch_on(name: &str, at: &std::sync::OnceLock<bool>) -> bool {
     *at.get_or_init(|| {
-        let on = std::env::var(name).is_ok_and(|v| parse_on(&v));
+        let on = dilih_core::switch::on(name);
         if on {
             tracing::info!("barriers: {name} on");
         }
         on
     })
-}
-
-fn parse_on(v: &str) -> bool {
-    matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
 }
 
 /// `LARP_SCOPED_COPY_BARRIER=1` (off by default; DelusionFix 1.5.2, by way
@@ -1213,6 +1233,41 @@ fn dedup_on() -> bool {
 fn subsume_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     switch_on("LARP_BARRIER_SUBSUME", &ON)
+}
+
+/// `LARP_TWIN_GATE=1` (off by default; LarpCeption v2's twin gate,
+/// CREDITS.md): a depth texture's twin is copied only once the twin was
+/// given an unordered access view (`crate::resource::Twin::asked`,
+/// `crate::host::HostList::twin_in`, `twin_out`), and not around a barrier
+/// that discards the texture ([`twin_copy`]).
+///
+/// Picture risk: a twin first given a view while its depth texture is in
+/// the unordered access layout already was not given the texture's
+/// contents at that barrier (as v2).
+pub(crate) fn twin_gate() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    switch_on("LARP_TWIN_GATE", &ON)
+}
+
+/// The copy a texture barrier between `layout`s asks of a depth texture's
+/// twin: `Some(true)` into the twin (into unordered access), `Some(false)`
+/// out of it, none within unordered access, from or to an undefined layout,
+/// or `discarded` (the barrier's DISCARD flag, honoured under [`twin_gate`]).
+fn twin_copy([from, to]: [u32; 2], discarded: bool) -> Option<bool> {
+    let kept = |other: u32| !discarded && !matches!(other, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED);
+    if to == LAYOUT_UNORDERED_ACCESS && kept(from) {
+        Some(true)
+    } else if from == LAYOUT_UNORDERED_ACCESS && kept(to) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// `LARP_BARRIER_MERGE=1` (off by default): [`Read::merge_globals`].
+fn merge_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    switch_on("LARP_BARRIER_MERGE", &ON)
 }
 
 /// Records the wait `wait` of the layer's own into `list`: its global
@@ -1301,6 +1356,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             read.widen();
         }
         read.host_access();
+        if merge_on() && read.kept.len() > 1 {
+            read.merge_globals();
+        }
         let (same, subsumed) = (dedup_on(), subsume_on());
         if same || subsumed {
             read.dedup_globals(same, subsumed);
@@ -2024,6 +2082,48 @@ mod tests {
     }
 
     #[test]
+    fn twin_copies_follow_the_layouts_and_the_discard() {
+        let (uav, depth) = (LAYOUT_UNORDERED_ACCESS, LAYOUT_DEPTH_STENCIL_WRITE);
+        assert_eq!(twin_copy([depth, uav], false), Some(true));
+        assert_eq!(twin_copy([uav, depth], false), Some(false));
+        assert_eq!(twin_copy([uav, uav], false), None);
+        assert_eq!(twin_copy([LAYOUT_UNDEFINED, uav], false), None);
+        assert_eq!(twin_copy([uav, LAYOUT_UNDEFINED], false), None);
+        assert_eq!(twin_copy([depth, LAYOUT_GENERIC_READ], false), None);
+        // a discarding barrier keeps nothing to copy
+        assert_eq!(twin_copy([depth, uav], true), None);
+        assert_eq!(twin_copy([uav, depth], true), None);
+    }
+
+    #[test]
+    fn merge_joins_same_sync_globals_d3d12_takes() {
+        let sync = [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING];
+        let a = Global { sync, access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE] };
+        let b = Global { sync, access: [ACCESS_UNORDERED_ACCESS, ACCESS_CONSTANT_BUFFER] };
+        let other = Global { sync: [SYNC_COPY, SYNC_COPY], access: [ACCESS_COPY_DEST, ACCESS_COPY_SOURCE] };
+        let mut read = Read { kept: vec![a, other, b, a], ..Read::default() };
+        read.merge_globals();
+        let ab = Global { sync, access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE | ACCESS_CONSTANT_BUFFER] };
+        assert_eq!(read.kept, [ab, other]);
+        // any access on a side of either: any on that side of the one, if D3D12 takes it
+        let any = Global { sync, access: [ACCESS_COMMON, ACCESS_COMMON] };
+        let mut read = Read { kept: vec![a, any], ..Read::default() };
+        read.merge_globals();
+        assert_eq!(read.kept, [any]);
+        // a pair no single layout allows (depth write with render target) stays two
+        let depth = Global { sync, access: [ACCESS_DEPTH_STENCIL_WRITE, ACCESS_SHADER_RESOURCE] };
+        let target = Global { sync, access: [0x8, ACCESS_SHADER_RESOURCE] };
+        let mut read = Read { kept: vec![depth, target], ..Read::default() };
+        read.merge_globals();
+        assert_eq!(read.kept, [depth, target]);
+        // NO_ACCESS is never merged
+        let none = Global { sync, access: [ACCESS_NO_ACCESS, ACCESS_SHADER_RESOURCE] };
+        let mut read = Read { kept: vec![a, none, none], ..Read::default() };
+        read.merge_globals();
+        assert_eq!(read.kept, [a, none, none]);
+    }
+
+    #[test]
     fn subsume_drops_narrower_global_barriers_safely() {
         let copy = Global { sync: [SYNC_COPY, SYNC_COPY], access: [ACCESS_COPY_DEST, ACCESS_COPY_SOURCE] };
         let compute_to_srv = Global {
@@ -2058,16 +2158,6 @@ mod tests {
         let mut read = Read { kept: vec![compute_to_compute, compute_to_srv], ..Read::default() };
         read.dedup_globals(false, false);
         assert_eq!(read.kept, [compute_to_compute, compute_to_srv]);
-    }
-
-    #[test]
-    fn switch_values() {
-        for off in ["", "0", "off", "FALSE", " no ", "invalid"] {
-            assert!(!parse_on(off), "{off:?}");
-        }
-        for on in ["1", "on", "TRUE", " yes "] {
-            assert!(parse_on(on), "{on:?}");
-        }
     }
 
     #[test]

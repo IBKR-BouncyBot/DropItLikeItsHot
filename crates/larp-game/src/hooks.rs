@@ -1405,10 +1405,10 @@ pub struct Hooks {
     /// length: the way of a slow turn. larpcity/larp PR #3362 (moistman7), found by SASKOMANDO
     /// (SAS CNF LARP LAUNCHER 1.4.2, GPL-3.0, its `sas` branch, 3c3ed03).
     pub turn_limit: Option<Load>,
-    /// PR #248's (sov87) ray-tracing tuning: the Ultra row's QNaN guard, GI High+ and the
-    /// denoisers' clarity (`larp_hle::rt_clarity`), each off unless asked but the Ultra guard (on
-    /// unless `LARP_RT_Q3_NAN_GUARD=0`).
-    pub rt_clarity: Option<RtClarity>,
+    /// PR #248's (sov87) ray-tracing tuning: the Ultra row's QNaN guard and GI High+
+    /// (`larp_hle::rt_tuning`), each off unless asked but the Ultra guard (on unless
+    /// `LARP_RT_Q3_NAN_GUARD=0`).
+    pub rt_tuning: Option<RtTuning>,
     /// The title's population density getters, which the crowd and traffic density options scale
     /// (`apps/larp` `hooks.rs` `population`; vodka's, skuza-oss 225e47f).
     pub population: Option<Population>,
@@ -2295,14 +2295,14 @@ const HOOKS: &[Hooks] = &[Hooks {
     lod_scale: Some(LodScale { scale: 0x0A15_E200, metres: 0x06B5_20B0 }),
     // ja +326h becomes nops.
     turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
-    // Ultra RT 2.0 (sov87; succeeds PR #248): `larp_hle::rt_clarity` checks each value
+    // Ultra RT 2.0 (sov87; succeeds PR #248): `larp_hle::rt_tuning` checks each value
     // against this build's stock data before writing.
-    rt_clarity: Some(RtClarity {
+    rt_tuning: Some(RtTuning {
         // push rbp, r15, r14, r13 (then r12, rsi, rdi, rbx). Whole instructions only: the eight
         // bytes of the 1.3 RC ended on the REX prefix of `push r12` (`41 54`), which then ran as
         // `push rsp`, so the frame reset that called it got a stack address back in r12 and
         // called address 0 (owner playtest, 2026-12-09: a crash at the first frame reset after
-        // the hook's first run, with rt_clarity or gi_high_plus on).
+        // the hook's first run, with the RT denoiser clarity setting of then or gi_high_plus on).
         sr_init_reset: Function {
             rva: 0x1EE_A9E0,
             entry: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
@@ -2323,7 +2323,6 @@ const HOOKS: &[Hooks] = &[Hooks {
         tier_table: 0x6B4_D760,
         q2_ssr_steps: 0x6B4_D9A0,
         q2_atlas_dim: 0x6B4_DA50,
-        q2_rough: 0x6B4_D9D0,
         q3_probe_spacing: 0x6B4_DA60,
         q3_probe_mult: 0x6B4_DA64,
         q3_probe_scale: 0x6B4_DA6C,
@@ -2338,7 +2337,6 @@ const HOOKS: &[Hooks] = &[Hooks {
         sr_tile_view_a: 0x876_E660,
         sr_tile_buf_b: 0x876_E680,
         sr_tile_view_b: 0x876_E6A0,
-        sr_min_alpha2: 0x6B4_DF00,
         sr_temp_cap: [0x6B4_DF18, 0x6B4_DF1C],
         sr_denoiser_enable: 0x6B4_DF28,
         sr_min_blend_alpha: 0x6B4_DF40,
@@ -2350,7 +2348,6 @@ const HOOKS: &[Hooks] = &[Hooks {
         rtgi_hyst: [0x6B4_DD94, 0x6B4_DD9C, 0x6B4_DE28],
         rtgi_iters: 0x6B4_DE20,
         rtgi_batch: 0x6B4_DE24,
-        ls_blend: [0x6B5_31DC, 0x6B5_321C, 0x6B5_3224],
     }),
     // vodka (skuza-oss) 225e47f's addresses for this build, each entry compared before its detour.
     population: Some(Population {
@@ -2405,16 +2402,17 @@ pub struct Population {
 }
 
 /// Ultra RT 2.0: the Ultra row's complete QNaN + full-res direct SR + `SR_Destroy` guards,
-/// decoupled Q3 ScreenProbes density, clean GI High+, and the RT denoisers' clarity
-/// (`larp_hle::rt_clarity`; sov87). Offsets in the image; the RT quality table is four rows of
+/// decoupled Q3 ScreenProbes density and clean GI High+ (`larp_hle::rt_tuning`; sov87). The
+/// reflection and GI values are read for the log's `rt tiers:` lines only, but the radiance
+/// cache's update rate (`LARP_GI_BATCH` writes it). Offsets in the image; the RT quality table is four rows of
 /// 0x100 bytes from title+0x6B4D760 (Low, Medium, High, Ultra).
 #[derive(Debug, Clone, Copy)]
-pub struct RtClarity {
+pub struct RtTuning {
     /// The stochastic reflections' target and config init, run at the start and each frame reset:
     /// it copies the row of the GI quality chosen into the live globals.
     pub sr_init_reset: Function,
     /// Per-frame stochastic reflections update on the render thread: re-enforces `sr_upscale_mode`
-    /// and live SR clarity globals so timecycle ticks cannot silently revert them.
+    /// so timecycle ticks cannot silently revert it.
     pub sr_frame_update: Function,
     /// Stochastic reflections resource teardown: pre-hook clears aliased Q3 tile buffer/view
     /// pointers (`sr_tile_buf_a == sr_tile_buf_b`) before freeing to avoid a double-free.
@@ -2428,9 +2426,6 @@ pub struct RtClarity {
     pub q2_ssr_steps: usize,
     /// High's row: radiance cache world probe atlas size (`16`; Ultra's `32`).
     pub q2_atlas_dim: usize,
-    /// High's row: the roughness cutoff's first two values (`[0.5, 0.75]`, `+0x70`), read only: one
-    /// of the values checked before any clarity value is written (as cuddlyblanket/larp-frontier).
-    pub q2_rough: usize,
     /// Ultra's row: RTGI ScreenProbes spacing (`8` px stock; High's `32`), probes/cell multiplier
     /// (`1` stock; High's `4`), and probe scale (`4.0` stock; High's `2.0`).
     pub q3_probe_spacing: usize,
@@ -2458,8 +2453,6 @@ pub struct RtClarity {
     pub sr_tile_view_a: usize,
     pub sr_tile_buf_b: usize,
     pub sr_tile_view_b: usize,
-    /// Stochastic reflections' min temporal alpha pair (a qword: `[0.025, 0.05]`).
-    pub sr_min_alpha2: usize,
     /// Stochastic reflections' temporal sample caps (written by the reset: `2` Low to High, `16` Ultra).
     pub sr_temp_cap: [usize; 2],
     /// Stochastic reflections' denoiser on (a byte written by the reset; `0` skips the spatial
@@ -2481,9 +2474,6 @@ pub struct RtClarity {
     /// GI probe update iterations (`1`) and batch (`8`).
     pub rtgi_iters: usize,
     pub rtgi_batch: usize,
-    /// RT local shadows' blend and two bases (`[1.0, 0.25, 0.75]`; `rt_clarity = max` writes
-    /// `[0.88, 0.35, 0.82]`, cuddlyblanket/larp-frontier's `LS_BLEND`, `LS_BASE1`, `LS_BASE2`).
-    pub ls_blend: [usize; 3],
 }
 
 /// The title's first-person view, which no control of its reaches
@@ -2680,12 +2670,12 @@ mod tests {
         assert_eq!(s.init.rva, 0x1E7_F580);
     }
 
-    /// `rt_clarity`'s detours displace whole instructions (its eight bytes on `sr_init_reset` in
+    /// `rt_tuning`'s detours displace whole instructions (its eight bytes on `sr_init_reset` in
     /// the 1.3 RC ended on a prefix and lost the title's r12 at every frame reset).
     #[test]
-    fn rt_clarity_prologue_is_whole_instructions() {
+    fn rt_tuning_prologue_is_whole_instructions() {
         for h in HOOKS {
-            let Some(t) = h.rt_clarity.as_ref() else { continue };
+            let Some(t) = h.rt_tuning.as_ref() else { continue };
             for (name, f) in [
                 ("sr_init_reset", &t.sr_init_reset),
                 ("sr_frame_update", &t.sr_frame_update),
@@ -2761,17 +2751,17 @@ mod tests {
     /// in High's row and the Ultra fields in Ultra's, every value in the image's data, apart from
     /// one another.
     #[test]
-    fn rt_clarity_table_is_consistent() {
+    fn rt_tuning_table_is_consistent() {
         let r = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
-            .and_then(|h| h.rt_clarity)
-            .expect("1.0.2.1 rt_clarity entry");
+            .and_then(|h| h.rt_tuning)
+            .expect("1.0.2.1 rt_tuning entry");
         for f in [&r.sr_init_reset, &r.sr_frame_update, &r.sr_destroy] {
             assert!((5..=19).contains(&f.entry.len()));
             assert!(f.rip_relative.is_empty());
         }
-        // What `larp_hle::rt_clarity` reads and writes with one atomic access each frame (the
-        // clarity values the timecycle writes, the GI tier) lies on 4 bytes, the tile pointers on 8.
-        for at in [r.sr_min_alpha2, r.sr_min_blend_alpha, r.sr_temporal_ramp, r.sr_trace_dist4, r.sr_active_gi_tier] {
+        // What `larp_hle::rt_tuning` reads and writes with one atomic access each frame (the GI
+        // tier, the radiance cache's update rate) lies on 4 bytes, the tile pointers on 8.
+        for at in [r.sr_active_gi_tier, r.rtgi_iters, r.rtgi_batch] {
             assert_eq!(at % 4, 0, "{at:#x} not on 4 bytes");
         }
         for at in [r.sr_tile_buf_a, r.sr_tile_view_a, r.sr_tile_buf_b, r.sr_tile_view_b] {
@@ -2785,8 +2775,7 @@ mod tests {
         assert_eq!(r.q3_probe_spacing - (TABLE + 3 * 0x100), 0x00, "a row's probe spacing at +0x00");
         assert_eq!(r.q3_probe_mult - (TABLE + 3 * 0x100), 0x04, "a row's probe multiplier at +0x04");
         assert_eq!(r.q3_probe_scale - (TABLE + 3 * 0x100), 0x0C, "a row's probe scale at +0x0C");
-        assert_eq!(r.q2_rough - (TABLE + 2 * 0x100), 0x70, "a row's roughness cutoff at +0x70");
-        for at in [r.q2_ssr_steps, r.q2_atlas_dim, r.q2_rough] {
+        for at in [r.q2_ssr_steps, r.q2_atlas_dim] {
             assert_eq!(row(at), 2, "High's row: {at:#x}");
         }
         for at in [r.q3_probe_spacing, r.q3_probe_mult, r.q3_probe_scale] {
@@ -2800,7 +2789,6 @@ mod tests {
         let mut all: Vec<(usize, usize)> = vec![
             (r.q2_ssr_steps, 4),
             (r.q2_atlas_dim, 4),
-            (r.q2_rough, 8),
             (r.q3_probe_spacing, 4),
             (r.q3_probe_mult, 4),
             (r.q3_probe_scale, 4),
@@ -2811,7 +2799,6 @@ mod tests {
             (r.sr_tile_view_a, 24),
             (r.sr_tile_buf_b, 24),
             (r.sr_tile_view_b, 24),
-            (r.sr_min_alpha2, 8),
             (r.sr_denoiser_enable, 1),
             (r.sr_min_blend_alpha, 4),
             (r.sr_temporal_ramp, 4),
@@ -2822,7 +2809,6 @@ mod tests {
             (r.rtgi_iters, 4),
             (r.rtgi_batch, 4),
         ];
-        all.extend(r.ls_blend.map(|a| (a, 4)));
         all.extend(r.q3_rough_table.map(|a| (a, 16)));
         all.extend(r.q3_nan_table.map(|a| (a, 16)));
         all.extend(r.sr_live_rough.map(|a| (a, 16)));

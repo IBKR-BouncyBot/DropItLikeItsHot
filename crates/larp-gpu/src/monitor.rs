@@ -75,7 +75,7 @@ fn chosen() -> Option<&'static Monitor> {
     static CHOSEN: OnceLock<Option<Monitor>> = OnceLock::new();
     CHOSEN
         .get_or_init(|| {
-            let asked = std::env::var("LARP_MONITOR").unwrap_or_else(|_| ASKED.load(Relaxed).to_string());
+            let asked = dilih_core::env::var("LARP_MONITOR").unwrap_or_else(|_| ASKED.load(Relaxed).to_string());
             let monitors = all();
             let devices: Vec<&str> = monitors.iter().map(|m| m.device.as_str()).collect();
             match pick(&asked, &devices) {

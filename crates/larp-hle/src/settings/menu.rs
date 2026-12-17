@@ -81,6 +81,8 @@ pub(super) struct Menu {
 /// A row of a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Item {
+    /// The Ray tracing page's preset row ([`RT_PRESETS`]): the five settings the launcher's Ray tracing row sets, at once.
+    RtPreset,
     /// An option, by index into the state's.
     Opt(usize),
     OpenLog,
@@ -94,33 +96,11 @@ enum Item {
     Controls,
     /// Every option shown on this page back to default ([`reset`]).
     ResetPage,
-    /// Every option of every page back to default, hidden rows too ([`reset`]).
+    /// Every option of every page back to default ([`reset`]).
     ResetAll,
 }
 
-/// The line after a page's last row where a player's run hides some of its rows ([`hidden`]).
-const HIDDEN_HINT: &str = "Some settings are hidden: DEV=1 in the launcher's Further switches shows all.";
-
-/// Whether a player's run hides option `o`'s row from F10 as one the menu cannot change: it offers one
-/// value or none but default on this card ([`offered`]; owner, 1.3.1: "don't even offer the option if
-/// there is only one option for a setting": default and Low, Low the default, are one), a
-/// variable of the environment fixes it for the run (the launcher's Further switches, a launch
-/// variable), or it is experimental ([`larp_game::settings::Setting::experimental`]: the untested
-/// group, the rows labelled "(untested)"). A developer's run (`LARP_DEV=1`) shows every row. Only the
-/// row is hidden: the option's value applies as before (settings.ini, the defaults, the guards).
-/// A row greyed out by another ([`idle`]) stays: it can change once that one does.
-fn hidden(s: &State, o: usize) -> bool {
-    let opt = &s.opts[o];
-    !larp_core::sense::dev() && (offered(opt.def) < 2 || opt.env.is_some() || opt.def.experimental())
-}
-
-/// The values of `def` the menu offers on this card (`super::coherent::offered`), default aside.
-fn offered(def: &larp_game::settings::Setting) -> usize {
-    let card = card();
-    def.choices.iter().filter(|c| super::coherent::offered(def.key, c.value, card)).count()
-}
-
-/// The host card's features the menu's lists depend on.
+/// The host card's features, for the mark beside a value the card cannot run ([`NOT_ON_CARD`]).
 fn card() -> super::coherent::Card {
     super::coherent::Card {
         nvidia: larp_gpu::vendor::nvidia_features(),
@@ -131,25 +111,24 @@ fn card() -> super::coherent::Card {
     }
 }
 
-/// The rows of page `page` as F10 shows them: [`every_item`] less the options a player's run hides
-/// ([`hidden`]); a settings page with an option to show ends with its two reset rows.
+/// The mark beside a value the card cannot run (`super::coherent::offered`: DLSS off an RTX card,
+/// Reflex off an NVIDIA card). A label only: the value can be chosen and is written; what runs in
+/// its place is the layer's fallback, said in the log and the row's status.
+const NOT_ON_CARD: &str = "not on this card";
+
+/// The rows of page `page` as F10 shows them: [`every_item`], every row in every run (no row is
+/// hidden: the rework, owner 12-15, "remove all settings blockers"; before it a player's run hid the
+/// rows of one choice, those a variable fixes and the experimental ones); a settings page ends with
+/// its two reset rows.
 fn items(s: &State, page: usize) -> Vec<Item> {
     let mut list = every_item(s, page);
-    list.retain(|&i| !matches!(i, Item::Opt(o) if hidden(s, o)));
     if list.iter().any(|i| matches!(i, Item::Opt(_))) {
         list.extend([Item::ResetPage, Item::ResetAll]);
     }
     list
 }
 
-/// Whether a player's run hides any row of page `page` (its footnote says so).
-fn hides(s: &State, page: usize) -> bool {
-    let options = |list: Vec<Item>| list.iter().filter(|i| matches!(i, Item::Opt(_))).count();
-    options(items(s, page)) != options(every_item(s, page))
-}
-
-/// The pages F10 offers, in order: those with a row to show (a player's run can hide every row of
-/// one); About always.
+/// The pages F10 offers, in order: those with a row to show (every one).
 fn pages(s: &State) -> Vec<usize> {
     (0..PAGES).filter(|&p| !items(s, p).is_empty()).collect()
 }
@@ -177,6 +156,10 @@ fn every_item(s: &State, page: usize) -> Vec<Item> {
         Some(&topic) => {
             let mut list: Vec<Item> =
                 (0..s.opts.len()).filter(|&i| s.opts[i].def.topic() == topic && !s.opts[i].def.at_launch()).map(Item::Opt).collect();
+            // The preset row first on the Ray tracing page.
+            if topic == larp_game::settings::Topic::RayTracing {
+                list.insert(0, Item::RtPreset);
+            }
             // Clear weather under Weather lasts.
             if let Some(at) = list.iter().position(|&i| matches!(i, Item::Opt(o) if s.opts[o].def.target == Target::World(World::WeatherHold))) {
                 list.insert(at + 1, Item::ClearWeather);
@@ -202,28 +185,153 @@ fn owned_addons_about(asked: &[(String, bool)]) -> String {
     )
 }
 
-/// larp-dilih's version, as the launcher gives it (`LARP_VERSION`), else this build's own (the
-/// workspace's crate version, started without the launcher).
+/// dilih-stable's version: the release's label built into a packaged larp.exe
+/// ([`PACKAGE_LABEL`]: "1.5 RC1"), else as the launcher gives it (`LARP_VERSION`), else this
+/// build's own (the workspace's crate version, a developer's build started without the launcher).
 fn version() -> String {
-    std::env::var("LARP_VERSION").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+    version_of(PACKAGE_LABEL, dilih_core::env::var("LARP_VERSION").ok())
 }
 
-/// The header's version: [`version`], and in a developer's run (`LARP_DEV=1`, every settings guard
-/// off) that it is one.
+/// The release's label, built in at package time: `scripts\package-testers.ps1` sets
+/// `STABLE_PACKAGE_VERSION` from the launcher's `AssemblyInformationalVersion` while it builds
+/// larp.exe. `None` in a build that was not packaged.
+const PACKAGE_LABEL: Option<&str> = option_env!("STABLE_PACKAGE_VERSION");
+
+/// [`version`] from its parts: the packaged label, the launcher's `LARP_VERSION`.
+fn version_of(packaged: Option<&str>, launcher: Option<String>) -> String {
+    packaged
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or_else(|| launcher.filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+}
+
+/// The header's version: [`version`], and in a developer's run (`LARP_DEV=1`: the test switches
+/// known to break the game take effect) that it is one. The settings are the same in either run.
 fn header_version(version: &str, dev: bool) -> String {
-    if dev { format!("{version} (dev mode: settings unlocked)") } else { version.to_owned() }
+    if dev { format!("{version} (dev mode: test switches on)") } else { version.to_owned() }
 }
 
 /// Where the open-the-log-folder row points: the launcher's log folder
 /// (`LARP_LOG_DIR`), else the settings file's.
 fn log_folder(s: &State) -> std::path::PathBuf {
-    std::env::var_os("LARP_LOG_DIR")
+    dilih_core::env::var_os("LARP_LOG_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| s.path.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_default()
 }
 
 /// Where `pick` stands in an option's picks: the default first.
+/// The settings the Ray tracing preset row sets (#404, fever308), as the launcher's Ray tracing row does
+/// (`launcher/Launcher.cs`, the `raytracing` row's `Inis`).
+const RT_MEMBERS: [&str; 5] = ["rt_directional_shadows", "rt_local_shadows", "bvh_quality", "rt_dynamic_shadows", "rt_lod_light_shadows"];
+
+/// The launcher's Ray tracing presets, its values for [`RT_MEMBERS`] (`default`: the game's own for the
+/// console chosen). Sun and lamp shadows stay Low in every one; a test holds this table to the launcher's.
+const RT_PRESETS: [(&str, [&str; 5]); 5] = [
+    ("Auto", ["default", "default", "default", "default", "default"]),
+    ("Ultra", ["low", "low", "ultra", "on", "on"]),
+    ("High", ["low", "low", "high", "on", "on"]),
+    ("Medium", ["low", "low", "medium", "default", "default"]),
+    ("Low", ["low", "low", "low", "default", "off"]),
+];
+
+/// The preset the five settings are at now (`None`: a mix of the player's, Custom).
+fn rt_preset_now(s: &State) -> Option<usize> {
+    let now: Vec<&str> = RT_MEMBERS
+        .iter()
+        .map(|k| s.opts.iter().find(|o| o.def.key == *k).map_or("?", |o| o.wanted.map_or("default", |i| o.def.choices[i].text)))
+        .collect();
+    RT_PRESETS.iter().position(|(_, values)| values.iter().zip(&now).all(|(v, n)| v == n))
+}
+
+/// Preset `p`'s change of each of the five: `(option, pick)`, or why it cannot be applied (a setting
+/// missing, or fixed by a variable of the environment). All or none.
+fn rt_preset_changes(s: &State, p: usize) -> Result<Vec<(usize, Pick)>, String> {
+    RT_MEMBERS
+        .iter()
+        .zip(RT_PRESETS[p].1)
+        .map(|(key, value)| {
+            let o = s.opts.iter().position(|o| o.def.key == *key).ok_or_else(|| format!("{key} is not a setting of this build."))?;
+            let opt = &s.opts[o];
+            if opt.env.is_some() {
+                return Err(format!(
+                    "{} is fixed by {} in the environment: the preset is not applied.",
+                    opt.def.label,
+                    opt.def.env.unwrap_or("a variable")
+                ));
+            }
+            let to = if value == "default" { None } else { Some(opt.def.choices.iter().position(|c| c.text == value).ok_or_else(|| format!("{key} has no value {value}."))?) };
+            Ok((o, to))
+        })
+        .collect()
+}
+
+/// The preset row's description of preset `p`: its five values.
+fn rt_preset_about(p: usize) -> String {
+    let [sun, lamps, structures, moving, distant] = RT_PRESETS[p].1;
+    format!(
+        "The launcher's Ray tracing presets, here. {}: sun shadows {sun}, lamp shadows {lamps}, structures {structures}, moving-object shadows {moving}, distant-light shadows {distant}. Global illumination, reflections and soft shadows are left as they are.",
+        RT_PRESETS[p].0
+    )
+}
+
+/// A press on the preset row. Left and Right look through the presets (nothing changes yet), A applies the one
+/// shown (all five at once, the file written once; a value no console runs asks first, as a row does), B or Y's
+/// Default (Auto) as a row's.
+fn rt_preset(s: &mut State, act: u32, asked: Option<usize>) {
+    let n = RT_PRESETS.len();
+    let Some(e) = s.menu.edit else {
+        let now = rt_preset_now(s).unwrap_or(0);
+        s.menu.edit = Some(if act & DEFAULT != 0 {
+            0
+        } else if act & LEFT != 0 {
+            (now + n - 1) % n
+        } else if act & RIGHT != 0 {
+            (now + 1) % n
+        } else {
+            now
+        });
+        return;
+    };
+    if act & BACK != 0 {
+        s.menu.edit = None;
+        return;
+    }
+    if act & (LEFT | RIGHT | DEFAULT) != 0 {
+        s.menu.edit = Some(if act & DEFAULT != 0 { 0 } else if act & LEFT != 0 { (e + n - 1) % n } else { (e + 1) % n });
+        return;
+    }
+    let changes = match rt_preset_changes(s, e) {
+        Ok(changes) => changes,
+        Err(why) => {
+            s.menu.note = Some((why, true));
+            return;
+        }
+    };
+    if asked != Some(e)
+        && let Some(text) = changes.iter().find_map(|&(o, to)| warning(s, o, to))
+    {
+        s.menu.asking = Some(e);
+        s.menu.note = Some((format!("{} preset: {text}", RT_PRESETS[e].0), true));
+        return;
+    }
+    for &(o, to) in &changes {
+        if let Some(m) = s.opts[o].mark(to) {
+            s.menu.warned.push((o, m.short()));
+        }
+        change_as(s, o, to, Saved::Preset);
+    }
+    let saved = match save(&s.path, &s.file.text()) {
+        Ok(()) => format!("written to {}", s.path.display()),
+        Err(e) => format!("not written to {} ({e})", s.path.display()),
+    };
+    println!("settings       menu: ray tracing preset {}; {saved}", RT_PRESETS[e].0.to_ascii_lowercase());
+    s.menu.edit = None;
+    s.menu.note = Some((format!("Ray tracing preset {} applied.", RT_PRESETS[e].0), false));
+}
+
 fn index(pick: Pick) -> usize {
     pick.map_or(0, |i| i + 1)
 }
@@ -352,8 +460,15 @@ fn asked(s: &State, key: &str) -> Option<f64> {
 }
 
 /// Why option `o` can do nothing as the other options stand ([`super::coherent::idle`]): its row is
-/// greyed out and its value is left alone.
+/// dimmed and says why. A label only: the row's value can still be chosen, and is kept for when it
+/// applies.
 fn idle(s: &State, o: usize) -> Option<super::coherent::Idle> {
+    if s.opts[o].refused {
+        return Some(super::coherent::Idle {
+            short: "not in this build",
+            why: "The game holds a value here that is not one of this row's: left unchanged for this run. The value chosen is kept.",
+        });
+    }
     super::coherent::idle(s.opts[o].def.key, &|k| asked(s, k), s.hdr)
 }
 
@@ -381,6 +496,14 @@ fn act_on(s: &mut State, act: u32) {
     // A warning waits for this press: A applies, anything else lets it go; so does a reset's question.
     let asked = s.menu.asking.take();
     let confirm = s.menu.confirm.take();
+    if item == Item::RtPreset {
+        if act & (LEFT | RIGHT | CONFIRM | DEFAULT) != 0 || (s.menu.edit.is_some() && act & BACK != 0) {
+            rt_preset(s, act, asked);
+            return;
+        }
+        // Anything else lets the preview go and does what it does.
+        s.menu.edit = None;
+    }
     if let (Some(e), Item::Opt(o)) = (s.menu.edit, item) {
         let n = s.opts[o].def.choices.len() + 1;
         if act & LEFT != 0 {
@@ -423,9 +546,10 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & (LEFT | RIGHT | CONFIRM | DEFAULT) != 0 {
         match item {
             Item::Opt(o) => match fixed(s, o) {
-                // A greyed-out row: nothing changes, and no frame reset is asked for.
-                _ if let Some(i) = idle(s, o) => {
-                    s.menu.note = Some((format!("{} Kept as {} for when it applies.", i.why, s.opts[o].text(s.opts[o].wanted)), false));
+                // Not in this build (the HDR tone mapper without its files, `coherent::TONE_MAPPER_LATER`):
+                // nothing is chosen or written; the file's choice is kept for the version that has it.
+                _ if s.opts[o].def.key == "hdr_tonemap" && !s.hdr.tone_mapper_available => {
+                    s.menu.note = Some((larp_gpu::tonemap::NOT_AVAILABLE.to_owned(), false));
                 }
                 Some(var) => s.menu.note = Some((format!("Fixed by {var} in the environment: not changed here."), true)),
                 None if act & DEFAULT != 0 => change(s, o, None, true),
@@ -448,7 +572,7 @@ fn act_on(s: &mut State, act: u32) {
             }
             Item::ClearWeather if act & CONFIRM != 0 => clear_weather(s),
             Item::ResetPage | Item::ResetAll if act & CONFIRM != 0 => reset(s, item, page, confirm, Instant::now()),
-            Item::OpenLog | Item::OwnedAddons | Item::Version | Item::ClearWeather | Item::Controls | Item::ResetPage | Item::ResetAll => {}
+            Item::RtPreset | Item::OpenLog | Item::OwnedAddons | Item::Version | Item::ClearWeather | Item::Controls | Item::ResetPage | Item::ResetAll => {}
         }
     } else if act & BACK != 0 {
         close(s);
@@ -457,23 +581,14 @@ fn act_on(s: &mut State, act: u32) {
     // The cursor's row stays in view, and on the last row the footnote too.
     let page = s.menu.page;
     let at = s.menu.cursor[page];
-    s.menu.top[page] = view_top(s.menu.top[page], at, items(s, page).len(), hides(s, page));
+    s.menu.top[page] = in_view(s.menu.top[page], at);
 }
 
 /// The next place from `e` by `by` (1 right, the list's length less one left) in option `o`'s list
-/// (0: default) that the menu offers: not what the card cannot run (`super::coherent::offered`).
+/// (0: default): every value of the list, in every run and on every card (one the card cannot run
+/// has its mark, [`NOT_ON_CARD`]).
 fn step(s: &State, o: usize, e: usize, by: usize) -> usize {
-    let def = s.opts[o].def;
-    let n = def.choices.len() + 1;
-    let card = card();
-    let mut at = e;
-    for _ in 0..n {
-        at = (at + by) % n;
-        if at == 0 || super::coherent::offered(def.key, def.choices[at - 1].value, card) {
-            return at;
-        }
-    }
-    e
+    (e + by) % (s.opts[o].def.choices.len() + 1)
 }
 
 /// Clear weather: Weather back to the game's (written to the file) unless the environment fixes
@@ -561,13 +676,6 @@ fn in_view(top: usize, at: usize) -> usize {
     }
 }
 
-/// The first row shown so that row `at` of `len` is in view, from `top`; with a footnote after the
-/// last row (`footnote`), the last row brings it into view too.
-fn view_top(top: usize, at: usize, len: usize, footnote: bool) -> usize {
-    let below = if footnote && at + 1 >= len { at + 1 } else { at };
-    in_view(in_view(top, below), at)
-}
-
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once (unless not `write`, the settings script's), and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick, write: bool) {
@@ -583,6 +691,8 @@ enum Saved {
     Script,
     /// Once, after a reset's last change ([`reset`]).
     Later,
+    /// Once, after the ray tracing preset's last change ([`rt_preset`]).
+    Preset,
 }
 
 /// [`change`], written to the file as `saved` says.
@@ -598,6 +708,7 @@ fn change_as(s: &mut State, o: usize, to: Pick, saved: Saved) {
     let saved = match saved {
         Saved::Script => "not written (LARP_SETTINGS_SCRIPT)".to_owned(),
         Saved::Later => "written with the reset".to_owned(),
+        Saved::Preset => "written with the preset".to_owned(),
         Saved::Now => match save(&s.path, &s.file.text()) {
             Ok(()) => format!("written to {}", s.path.display()),
             Err(e) => format!("not written to {} ({e})", s.path.display()),
@@ -677,6 +788,13 @@ fn show(s: &State) {
         .iter()
         .enumerate()
         .map(|(i, &item)| match item {
+            Item::RtPreset => MenuRow {
+                label: "Ray tracing preset".into(),
+                tags: Vec::new(),
+                value: s.menu.edit.filter(|_| i == at).or_else(|| rt_preset_now(s)).map_or("Custom", |p| RT_PRESETS[p].0).into(),
+                arrows: true,
+                idle: None,
+            },
             Item::Opt(o) => {
                 let opt = &s.opts[o];
                 let mut tags = Vec::new();
@@ -690,13 +808,17 @@ fn show(s: &State) {
                     tags.push(Tag::Env);
                 }
                 // A value no console runs by default has its mark beside it (`Opt::shown`).
-                let value = match (&opt.env, s.menu.edit.filter(|_| i == at)) {
-                    (Some((text, _)), _) => text.clone(),
-                    (None, Some(e)) => opt.shown(pick(e)),
-                    (None, None) => opt.shown(opt.wanted),
+                let shown = s.menu.edit.filter(|_| i == at).map_or(opt.wanted, pick);
+                let value = match &opt.env {
+                    Some((text, _)) => text.clone(),
+                    // A value the card cannot run says so beside it; it is chosen and written all the same.
+                    None if shown.is_some_and(|c| !super::coherent::offered(opt.def.key, opt.def.choices[c].value, card())) => {
+                        format!("{} ({NOT_ON_CARD})", opt.shown(shown))
+                    }
+                    None => opt.shown(shown),
                 };
                 let idle = idle(s, o).map(|i| i.short.to_owned());
-                MenuRow { label: opt.def.label.to_owned(), tags, arrows: opt.env.is_none() && idle.is_none(), value, idle }
+                MenuRow { label: opt.def.label.to_owned(), tags, arrows: opt.env.is_none(), value, idle }
             }
             Item::OpenLog => MenuRow {
                 label: "Open the log folder".into(),
@@ -735,6 +857,15 @@ fn show(s: &State) {
         })
         .collect();
     let (about_title, about, mut status, mut warn) = match list.get(at) {
+        Some(Item::RtPreset) => (
+            "Ray tracing preset".to_owned(),
+            match s.menu.edit.or_else(|| rt_preset_now(s)) {
+                Some(p) => rt_preset_about(p),
+                None => "The launcher's Ray tracing presets, here. Custom: the five settings are a mix of your own; Left or Right shows a preset's.".to_owned(),
+            },
+            if s.menu.edit.is_some() { "A applies the five at once; B keeps them as they are." } else { "Sun and lamp shadows stay Low in every preset." }.to_owned(),
+            false,
+        ),
         Some(&Item::Opt(o)) => {
             let opt = &s.opts[o];
             let (status, warn) = match (&opt.env, opt.def.env) {
@@ -788,7 +919,7 @@ fn show(s: &State) {
             format!(
                 "Puts {} back to default: larp's own defaults, the console's where larp has none. A second press within 3 \
                  seconds does it; settings fixed by a LARP_ variable are left alone{}.",
-                if item == Item::ResetPage { "every setting shown on this page" } else { "every setting of every page, hidden ones too" },
+                if item == Item::ResetPage { "every setting of this page" } else { "every setting of every page" },
                 if item == Item::ResetPage { "" } else { ", and so are the Controls page's keys" }
             ),
             {
@@ -816,11 +947,11 @@ fn show(s: &State) {
         page: offered.iter().position(|&p| p == page).unwrap_or(0),
         title: page_name(page).to_owned(),
         hint: match topic {
-            None => format!("larp-dilih {}", version()),
+            None => format!("dilih-stable {}", version()),
             Some(t) => t.hint().to_owned(),
         },
         rows,
-        footnote: if hides(s, page) { HIDDEN_HINT.to_owned() } else { String::new() },
+        footnote: String::new(),
         selected: at,
         top: s.menu.top[page].min(at),
         editing: s.menu.edit.is_some(),
@@ -835,7 +966,6 @@ fn show(s: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use larp_game::settings::Topic;
 
     /// After F10 closes the menu, a key Windows reports held for good and a drifting stick (not
     /// the menu's actions) do not keep the title's input; the B that closed it does, until let
@@ -899,10 +1029,107 @@ mod tests {
         assert_eq!(page_name(PAGES - 1), "About");
     }
 
-    /// The menu's state over the table's options as this run offers them (`super::super::unlocked`, as
-    /// `load` makes them), at their defaults but for `wanted`.
+    /// The menu's state over the table's options (as `load` makes them), at their defaults but for `wanted`.
+    #[test]
+    fn a_refused_field_shows_why_and_keeps_its_value() {
+        let mut s = state_with(&[("ambient_lighting_quality", "high")]);
+        let o = s.opts.iter().position(|o| o.def.key == "ambient_lighting_quality").unwrap();
+        assert!(idle(&s, o).is_none());
+        assert!(!s.opts[o].accepts(9.0));
+        let why = idle(&s, o).expect("a reason beside the row");
+        assert_eq!(why.short, "not in this build");
+        assert_eq!(s.opts[o].wanted, Some(2), "the chosen value stays in the file");
+    }
+
+    /// F10's presets are the launcher's Ray tracing row's, value for value.
+    #[test]
+    fn the_rt_presets_are_the_launchers() {
+        let cs = include_str!("../../../../launcher/Launcher.cs");
+        let row = &cs[cs.find("\"raytracing\", \"Ray tracing\"").expect("the launcher's Ray tracing row")..];
+        let quoted = |text: &str| text.split('"').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>();
+        let inis = &row[row.find("Inis = new string[] {").unwrap()..];
+        assert_eq!(quoted(&inis[..inis.find('}').unwrap()]), RT_MEMBERS);
+        let presets = &row[row.find("Presets = new string[][] {").unwrap()..];
+        let presets = &presets[..presets.find("null }").unwrap()];
+        let launcher: Vec<Vec<String>> = presets
+            .split("new string[] {")
+            .skip(1)
+            .map(|p| quoted(&p[..p.find('}').unwrap()]))
+            .collect();
+        assert_eq!(launcher, RT_PRESETS.iter().map(|(_, v)| v.to_vec()).collect::<Vec<_>>());
+        let names = &row[row.find("new string[] { \"Auto\"").unwrap()..];
+        assert_eq!(&quoted(&names[..names.find('}').unwrap()])[..5], RT_PRESETS.map(|(n, _)| n));
+    }
+
+    #[test]
+    fn the_rt_preset_shows_auto_or_custom() {
+        let s = state_with(&[]);
+        assert_eq!(rt_preset_now(&s), Some(0));
+        let s = state_with(&[("rt_directional_shadows", "low"), ("rt_local_shadows", "low"), ("bvh_quality", "high"), ("rt_dynamic_shadows", "on"), ("rt_lod_light_shadows", "on")]);
+        assert_eq!(rt_preset_now(&s), Some(2));
+        let s = state_with(&[("bvh_quality", "high")]);
+        assert_eq!(rt_preset_now(&s), None, "a mix: Custom");
+        let page = TOPICS.iter().position(|&t| t == larp_game::settings::Topic::RayTracing).unwrap();
+        assert_eq!(items(&s, page)[0], Item::RtPreset);
+        assert!(!items(&s, TOPICS.iter().position(|&t| t == larp_game::settings::Topic::Detail).unwrap()).contains(&Item::RtPreset));
+    }
+
+    #[test]
+    fn the_rt_preset_previews_then_applies_its_five_settings_alone() {
+        larp_core::sense::dev_for_this_thread(Some(false));
+        let mut s = state_writing(&[("global_illumination_quality", "high"), ("shadow_soft_shadows", "medium")], "rt-preset");
+        let page = TOPICS.iter().position(|&t| t == larp_game::settings::Topic::RayTracing).unwrap();
+        s.menu.page = page;
+        s.menu.cursor[page] = 0;
+        // Right twice: Ultra, then High, shown only.
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, RIGHT);
+        assert_eq!(s.menu.edit, Some(2));
+        assert!(s.opts.iter().all(|o| o.queued.is_none()));
+        // B lets it go; nothing changed or written.
+        act_on(&mut s, BACK);
+        assert_eq!(s.menu.edit, None);
+        assert!(!s.path.exists());
+        assert_eq!(rt_preset_now(&s), Some(0));
+        // High: structures High is Series X's own, distant lights On is not a console's: asks first.
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.menu.asking, Some(2));
+        assert!(!s.path.exists());
+        act_on(&mut s, CONFIRM);
+        assert_eq!(rt_preset_now(&s), Some(2));
+        let text = gone(&s);
+        for line in ["bvh_quality = high", "rt_directional_shadows = low", "rt_local_shadows = low", "rt_dynamic_shadows = on", "rt_lod_light_shadows = on"] {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        assert_eq!(asked(&s, "global_illumination_quality"), Some(2.0), "GI left as it was");
+        assert_eq!(asked(&s, "shadow_soft_shadows"), Some(1.0), "soft shadows left as they were");
+        // Back to Auto with Y (Default) then A: every one default again.
+        act_on(&mut s, DEFAULT);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(rt_preset_now(&s), Some(0));
+        let _ = gone(&s);
+        larp_core::sense::dev_for_this_thread(None);
+    }
+
+    #[test]
+    fn a_member_fixed_by_the_environment_stops_the_whole_preset() {
+        let mut s = state_with(&[]);
+        let bvh = s.opts.iter().position(|o| o.def.key == "bvh_quality").unwrap();
+        s.opts[bvh].env = Some(("high".into(), 2.0));
+        assert!(rt_preset_changes(&s, 1).is_err());
+        let page = TOPICS.iter().position(|&t| t == larp_game::settings::Topic::RayTracing).unwrap();
+        s.menu.page = page;
+        s.menu.cursor[page] = 0;
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, CONFIRM);
+        assert!(s.menu.note.as_ref().is_some_and(|(n, warn)| *warn && n.contains("fixed by")));
+        assert!(s.opts.iter().all(|o| o.wanted.is_none() && o.queued.is_none()));
+    }
+
     fn state_with(wanted: &[(&str, &str)]) -> State {
-        state_of(wanted, super::super::unlocked)
+        state_of(wanted, |def| def)
     }
 
     /// The number of the next [`state_of`]'s file.
@@ -915,7 +1142,7 @@ mod tests {
             .map(of)
             .map(|def| {
                 let pick = wanted.iter().find(|(k, _)| *k == def.key).map(|(_, text)| def.choices.iter().position(|c| c.text == *text).unwrap());
-                super::super::Opt { def, wanted: pick, running: pick, queued: None, title: None, env: None }
+                super::super::Opt { def, wanted: pick, running: pick, queued: None, title: None, env: None, refused: false }
             })
             .collect();
         State {
@@ -932,7 +1159,7 @@ mod tests {
             manager: None,
             live: true,
             applied: true,
-            hdr: super::super::coherent::Hdr { on: true, tone_mapping: true },
+            hdr: super::super::coherent::Hdr { on: true, tone_mapping: true, tone_mapper_available: true },
         }
     }
 
@@ -946,25 +1173,25 @@ mod tests {
     }
 
     #[test]
-    fn a_greyed_out_row_takes_no_change_and_keeps_its_value() {
-        let mut s = state_with(&[("upscaler", "off"), ("upscaler_mode", "ultra quality")]);
-        let mode = on_row(&mut s, "upscaler_mode");
-        let ultra = s.opts[mode].wanted;
-        assert_eq!(idle(&s, mode).map(|i| i.short), Some("needs an upscaler"));
-        for press in [LEFT, RIGHT, CONFIRM, DEFAULT] {
-            act_on(&mut s, press);
-            assert_eq!(s.menu.edit, None, "no value is chosen on a greyed-out row");
-            assert_eq!(s.opts[mode].wanted, ultra, "kept");
-            assert_eq!(s.opts[mode].queued, None, "nothing for the title");
-            let note = &s.menu.note.as_ref().expect("says why").0;
-            assert!(note.starts_with("Needs an upscaler") && note.contains("ultra quality"), "{note}");
-        }
-        assert!(!s.path.exists(), "the file was not written");
-        // With an upscaler the row works again, the value chosen as it was.
-        let up = s.opts.iter().position(|o| o.def.key == "upscaler").unwrap();
-        s.opts[up].wanted = Some(1);
-        assert_eq!(idle(&s, mode), None);
-        assert_eq!(s.opts[mode].text(s.opts[mode].wanted), "ultra quality");
+    fn a_dimmed_row_can_still_be_chosen_and_its_value_is_written() {
+        // Motion blur limit with motion blur off does nothing now: the row says so, and takes a value all
+        // the same (before the rework it took none).
+        let mut s = state_writing(&[("motion_blur", "off"), ("motion_blur_limit", "8")], "idle-row");
+        let limit = on_row(&mut s, "motion_blur_limit");
+        assert_eq!(idle(&s, limit).map(|i| i.short), Some("needs motion blur"));
+        let twelve = s.opts[limit].def.choices.iter().position(|c| c.text == "12");
+        act_on(&mut s, RIGHT);
+        assert_eq!(s.menu.edit, twelve.map(|i| i + 1), "a value is being chosen");
+        act_on(&mut s, CONFIRM);
+        assert_eq!((s.menu.edit, s.opts[limit].wanted, s.opts[limit].queued), (None, twelve, Some(twelve)));
+        assert_eq!(idle(&s, limit).map(|i| i.short), Some("needs motion blur"), "still said");
+        // Y puts it back to default; left from default is the last value.
+        act_on(&mut s, DEFAULT);
+        assert_eq!(s.opts[limit].wanted, None);
+        act_on(&mut s, LEFT);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.opts[limit].text(s.opts[limit].wanted), "32");
+        assert!(gone(&s).contains("motion_blur_limit = 32"), "written");
     }
 
     #[test]
@@ -1002,7 +1229,7 @@ mod tests {
     fn a_tone_mapper_turned_on_in_a_run_without_its_shaders_waits_for_the_next_start() {
         use super::super::coherent::Hdr;
         let mut s = state_writing(&[("hdr_tonemap", "off"), ("hdr_contrast", "1.1")], "tonemap-restart");
-        s.hdr = Hdr { on: true, tone_mapping: false };
+        s.hdr = Hdr { on: true, tone_mapping: false, tone_mapper_available: true };
         let t = on_row(&mut s, "hdr_tonemap");
         assert_eq!(s.opts[t].when(s.live, s.hdr), When::Restart("its shaders are read once, at start"));
         assert_eq!(row_idle(&s, "hdr_tonemap"), None, "it can be chosen");
@@ -1016,22 +1243,44 @@ mod tests {
         for key in ["hdr_peak_nits", "hdr_contrast", "hdr_vignette"] {
             assert_eq!(row_idle(&s, key), Some("restart to apply"), "{key}");
         }
+        // A row that waits can be set for then.
         let c = on_row(&mut s, "hdr_contrast");
         act_on(&mut s, RIGHT);
-        assert_eq!(s.menu.edit, None, "no value is chosen on a row that waits");
-        let note = &s.menu.note.as_ref().expect("says why").0;
-        assert!(note.starts_with("Restart to apply") && note.contains("1.1"), "{note}");
-        assert_eq!(s.opts[c].text(s.opts[c].wanted), "1.1", "kept");
+        assert!(s.menu.edit.is_some(), "a value can be chosen on a row that waits");
+        act_on(&mut s, BACK);
+        assert_eq!(s.opts[c].text(s.opts[c].wanted), "1.1", "cancelled: kept");
         // Back to off: a tone mapper first again.
         change(&mut s, t, Some(0), false);
         assert_eq!(row_idle(&s, "hdr_contrast"), Some("needs a tone mapper"));
+    }
+
+    /// A build without the tone mapping's files (a package): the tone mapper's row and its rows say it
+    /// comes back in a later version, with HDR on or off, and no value is chosen or written.
+    #[test]
+    fn without_its_files_the_tone_mapper_is_not_available() {
+        use super::super::coherent::Hdr;
+        for on in [true, false] {
+            let mut s = state_writing(&[("hdr_tonemap", "aces"), ("hdr_contrast", "1.1")], &format!("tonemap-later-{on}"));
+            s.hdr = Hdr { on, tone_mapping: false, tone_mapper_available: false };
+            for key in ["hdr_tonemap", "hdr_peak_nits", "hdr_contrast", "hdr_vignette"] {
+                assert_eq!(row_idle(&s, key), Some("coming back in a later version"), "{key} {on}");
+            }
+            let t = on_row(&mut s, "hdr_tonemap");
+            let was = s.opts[t].wanted;
+            act_on(&mut s, RIGHT);
+            assert_eq!(s.menu.edit, None, "no value is chosen: {on}");
+            let note = &s.menu.note.as_ref().expect("says why").0;
+            assert!(note.starts_with("Not available in this version") && note.contains("later version"), "{note}");
+            assert_eq!(s.opts[t].wanted, was, "the file's choice is kept for the version that has it");
+            assert!(!gone(&s).contains("hdr_tonemap"), "nothing written");
+        }
     }
 
     #[test]
     fn with_the_tone_mappings_shaders_read_a_tone_mapper_changes_at_once() {
         use super::super::coherent::Hdr;
         let mut s = state_with(&[("hdr_tonemap", "renodrt")]);
-        s.hdr = Hdr { on: true, tone_mapping: true };
+        s.hdr = Hdr { on: true, tone_mapping: true, tone_mapper_available: true };
         let t = on_row(&mut s, "hdr_tonemap");
         assert_eq!(s.opts[t].when(s.live, s.hdr), When::Now);
         assert_eq!(row_idle(&s, "hdr_saturation"), None);
@@ -1049,7 +1298,7 @@ mod tests {
         use super::super::coherent::Hdr;
         for (from, to) in [("off", "aces"), ("aces", "renodrt")] {
             let mut s = state_writing(&[("hdr_tonemap", from)], &format!("tonemap-hdr-off-{from}"));
-            s.hdr = Hdr { on: false, tone_mapping: false };
+            s.hdr = Hdr { on: false, tone_mapping: false, tone_mapper_available: true };
             for key in ["hdr_peak_nits", "hdr_black_floor", "hdr_vignette"] {
                 assert_eq!(row_idle(&s, key), Some("needs HDR on"), "{key} {from}");
             }
@@ -1103,51 +1352,77 @@ mod tests {
                 steps(dev, "bvh_quality", "low"),
                 ["medium (non-console)", "high (Series X)", "ultra (non-console)", "ultra+ (non-console)", "title", "low (Series S)"]
             );
+            // Sun and lamp shadows: every level in every run (Low alone in a player's from 1.3.1 until the rework).
+            assert_eq!(steps(dev, "rt_local_shadows", "low"), ["medium (known issue)", "high (known issue)", "ultra (known issue)", "title", "low"]);
+            assert_eq!(steps(dev, "rt_directional_shadows", "low"), ["medium (known issue)", "high (known issue)", "ultra (known issue)", "title", "low"]);
         }
-        // A developer's run (Developer mode) has the whole list of the two a player's run holds at Low.
-        assert_eq!(steps(true, "rt_local_shadows", "low"), ["medium (known issue)", "high (known issue)", "ultra (known issue)", "title", "low"]);
-        assert_eq!(steps(true, "rt_directional_shadows", "low"), ["medium (known issue)", "high (known issue)", "ultra (known issue)", "title", "low"]);
     }
 
     #[test]
-    fn a_players_f10_holds_sun_and_lamp_shadows_at_low() {
-        // 1.3.1, as in 1.3 RC4: default and low alone, so the row is one a player's F10 does not show; a
-        // developer's shows it with the whole list.
+    fn f10_steps_through_every_value_of_every_row_and_sets_it() {
+        // Every row of every settings page, each of its values: stepped to, set (a marked one after its
+        // question), written to the file, and read back as that value. Nothing is skipped or snapped back.
         for dev in [false, true] {
             larp_core::sense::dev_for_this_thread(Some(dev));
-            let s = state_with(&[]);
-            for key in ["rt_directional_shadows", "rt_local_shadows"] {
-                let o = s.opts.iter().position(|o| o.def.key == key).unwrap();
-                let texts: Vec<&str> = s.opts[o].def.choices.iter().map(|c| c.text).collect();
-                assert_eq!(texts == ["low"], !dev, "{key}: {texts:?}");
-                assert_eq!(hidden(&s, o), !dev, "{key}");
+            let mut s = state_writing(&[], &format!("every-value-{dev}"));
+            let keys: Vec<&str> = s.opts.iter().filter(|o| !o.def.at_launch()).map(|o| o.def.key).collect();
+            assert_eq!(shown_keys(&s).len(), keys.len(), "every row is shown");
+            for key in keys {
+                let o = on_row(&mut s, key);
+                let def = s.opts[o].def;
+                // RIGHT from default goes through the whole list in order, then default again; LEFT the other way.
+                let n = def.choices.len() + 1;
+                let right: Vec<usize> = (0..n).scan(0, |at, _| { *at = step(&s, o, *at, 1); Some(*at) }).collect();
+                assert_eq!(right, (1..n).chain([0]).collect::<Vec<_>>(), "{key}");
+                let left: Vec<usize> = (0..n).scan(0, |at, _| { *at = step(&s, o, *at, n - 1); Some(*at) }).collect();
+                assert_eq!(left, (0..n).rev().collect::<Vec<_>>(), "{key}");
+                // A field of the title's is set through the menu itself (the change waits for the title's
+                // update; one of the layer's own would reach the layer's state, which other tests share).
+                if !def.target.in_block() {
+                    continue;
+                }
+                for (i, c) in def.choices.iter().enumerate() {
+                    act_on(&mut s, RIGHT);
+                    assert_eq!(s.menu.edit, Some(i + 1), "{key}: {} is next", c.text);
+                    act_on(&mut s, CONFIRM);
+                    if s.menu.asking.is_some() {
+                        act_on(&mut s, CONFIRM);
+                    }
+                    assert_eq!((s.menu.edit, s.opts[o].wanted), (None, Some(i)), "{key} = {}", c.text);
+                    let text = s.file.text();
+                    let again = file::File::parse(&text);
+                    let read = again.entries().filter(|e| e.key == key).last().map(|e| e.value.to_owned());
+                    assert_eq!(read.as_deref(), Some(c.text), "{key}");
+                    assert_eq!(super::super::parse(def, c.text), Some(Some(i)), "{key} = {}", c.text);
+                }
             }
-            let soft = s.opts.iter().position(|o| o.def.key == "shadow_soft_shadows").unwrap();
-            assert!(!hidden(&s, soft), "soft shadows: the whole list in either run");
-            // The structures: the whole list in either run since 1.4 (owner 12-12: "use high bvh default").
-            let bvh = s.opts.iter().position(|o| o.def.key == "bvh_quality").unwrap();
-            assert_eq!(s.opts[bvh].def.choices.len(), 5);
-            assert!(!hidden(&s, bvh), "the structures: the whole list in either run");
+            let _ = gone(&s);
             larp_core::sense::dev_for_this_thread(None);
         }
     }
 
     #[test]
-    fn a_row_of_one_choice_is_hidden_from_a_player_and_shown_in_developer_mode() {
-        // Owner, 1.3.1: "don't even offer the option if there is only one option for a setting". Default and one
-        // value (Low the default) is one choice; so is a list the card cuts to one (Reflex off a card without it).
+    fn a_value_the_card_cannot_run_is_still_offered() {
+        // Whatever the card: DLSS, Ray Reconstruction, the DLSS generators, Reflex and the RTX 40 row are
+        // stepped through like any value (`super::super::coherent::offered` only marks them).
         let s = state_with(&[]);
-        let row = |key: &str| s.opts.iter().position(|o| o.def.key == key).unwrap();
-        let reflex = row("reflex");
-        let one_here = offered(s.opts[reflex].def) < 2;
-        assert_eq!(one_here, !larp_gpu::vendor::nvidia_features(), "Reflex: off alone off NVIDIA");
-        for dev in [false, true] {
-            larp_core::sense::dev_for_this_thread(Some(dev));
-            for (o, opt) in s.opts.iter().enumerate().filter(|(_, o)| !o.def.at_launch() && o.env.is_none() && !o.def.experimental()) {
-                assert_eq!(hidden(&s, o), !dev && offered(opt.def) < 2, "{} (dev {dev})", opt.def.key);
+        for (key, texts) in [
+            ("upscaler", &["off", "dlss", "fsr", "dlss-rr", "dittosr"][..]),
+            ("frame_generator", &["dlss", "fsr", "mvfg", "ditto", "skodar"][..]),
+            ("reflex", &["off", "on", "boost"][..]),
+            ("dlss_mfg_unlock", &["off", "on"][..]),
+        ] {
+            let o = s.opts.iter().position(|o| o.def.key == key).unwrap();
+            let n = texts.len() + 1;
+            let mut at = 0;
+            let mut seen = Vec::new();
+            for _ in 0..texts.len() {
+                at = step(&s, o, at, 1);
+                seen.push(s.opts[o].def.choices[at - 1].text);
             }
-            assert_eq!(hidden(&s, reflex), !dev && one_here, "reflex (dev {dev})");
-            larp_core::sense::dev_for_this_thread(None);
+            assert_eq!(seen, texts, "{key}");
+            assert_eq!(step(&s, o, at, 1), 0, "{key}: then default");
+            assert_eq!(step(&s, o, 0, n - 1), texts.len(), "{key}: left from default is the last");
         }
     }
 
@@ -1167,8 +1442,8 @@ mod tests {
 
     #[test]
     fn a_marked_value_asks_first_and_a_applies_it() {
-        // A developer's run: a player's holds the lamp shadows at Low (1.3.1).
-        larp_core::sense::dev_for_this_thread(Some(true));
+        // A player's run: the lamp shadows take every level (held at Low from 1.3.1 until the rework).
+        larp_core::sense::dev_for_this_thread(Some(false));
         let mut s = state_writing(&[("rt_local_shadows", "low")], "asks");
         let o = on_row(&mut s, "rt_local_shadows");
         act_on(&mut s, RIGHT);
@@ -1194,8 +1469,7 @@ mod tests {
 
     #[test]
     fn cancel_keeps_the_old_value_and_an_unmarked_value_asks_nothing() {
-        // A developer's run: a player's holds the lamp shadows at Low (1.3.1).
-        larp_core::sense::dev_for_this_thread(Some(true));
+        larp_core::sense::dev_for_this_thread(Some(false));
         let mut s = state_writing(&[("rt_local_shadows", "low")], "cancel");
         let o = on_row(&mut s, "rt_local_shadows");
         act_on(&mut s, RIGHT);
@@ -1280,75 +1554,57 @@ mod tests {
     }
 
     #[test]
-    fn a_players_f10_hides_the_rows_it_cannot_change() {
-        larp_core::sense::dev_for_this_thread(Some(false));
-        let s = state_with_the_upscaler_fixed();
-        let shown = shown_keys(&s);
-        // Fixed by the environment, experimental: hidden.
-        for key in ["upscaler", "water_quality", "gi_high_plus"] {
-            assert!(!shown.contains(&key), "{key} is hidden");
+    fn f10_shows_every_row_of_the_file_in_every_run() {
+        for dev in [false, true] {
+            larp_core::sense::dev_for_this_thread(Some(dev));
+            let s = state_with_the_upscaler_fixed();
+            let mut got = shown_keys(&s);
+            let mut want: Vec<&str> = s.opts.iter().filter(|o| !o.def.at_launch()).map(|o| o.def.key).collect();
+            want.sort_unstable();
+            got.sort_unstable();
+            assert_eq!(got, want, "dev {dev}");
+            // The rows a player's run hid before the rework: one a variable fixes, the untested group, the
+            // row labelled "(untested)", sun and lamp shadows.
+            for key in ["upscaler", "water_quality", "gi_high_plus", "rt_directional_shadows", "rt_local_shadows", "reflex", "dlss_mfg_unlock"] {
+                assert!(got.contains(&key), "{key} is shown (dev {dev})");
+            }
+            assert_eq!(pages(&s), (0..PAGES).collect::<Vec<_>>());
+            // Dimmed by another row: shown, with why.
+            for key in ["upscaler_mode", "frame_generator", "weather_hold", "hdr_vignette", "first_person_fov"] {
+                assert!(idle(&s, s.opts.iter().position(|o| o.def.key == key).unwrap()).is_some(), "{key} says why it does nothing");
+            }
+            larp_core::sense::dev_for_this_thread(None);
         }
-        assert!(shown.contains(&"rt_clarity"), "RT denoiser clarity is a player's row since 1.4");
-        // The settings with console defaults: a player's rows, every value offered; but the
-        // sun and lamp shadows, held at Low (default and low alone, 1.3.1 as in 1.3 RC4): hidden (the structures
-        // were too until 1.4).
-        let held = ["rt_directional_shadows", "rt_local_shadows"];
-        for d in larp_game::settings::CONSOLE_DEFAULTS {
-            assert_eq!(shown.contains(&d.key), !held.contains(&d.key), "{} is shown unless held", d.key);
-        }
-        // Greyed out by another row: shown, with why.
-        for key in ["upscaler_mode", "frame_generator", "weather_hold", "hdr_vignette", "first_person_fov"] {
-            assert!(shown.contains(&key), "{key} is shown");
-            assert!(idle(&s, s.opts.iter().position(|o| o.def.key == key).unwrap()).is_some(), "{key} is greyed out");
-        }
-        // Exactly the rows the rule leaves: one value offered on this card or none (but default) is no choice.
-        for (o, opt) in s.opts.iter().enumerate().filter(|(_, o)| !o.def.at_launch()) {
-            let locked = offered(opt.def) < 2 || opt.env.is_some() || opt.def.experimental();
-            assert_eq!(shown.contains(&opt.def.key), !locked, "{}", opt.def.key);
-            assert_eq!(hidden(&s, o), locked, "{}", opt.def.key);
-        }
-        // The pages with hidden rows say so; About hides nothing.
-        let rt = TOPICS.iter().position(|&t| t == Topic::RayTracing).unwrap();
-        assert!(hides(&s, rt), "the untested rows of the page");
-        assert!(pages(&s).contains(&rt), "the Ray tracing page has a player's rows");
-        assert!(!hides(&s, PAGES - 1));
-        // A developer's run shows every row of the file, the same state.
-        larp_core::sense::dev_for_this_thread(Some(true));
-        let mut got = shown_keys(&s);
-        larp_core::sense::dev_for_this_thread(None);
-        let mut want: Vec<&str> = s.opts.iter().filter(|o| !o.def.at_launch()).map(|o| o.def.key).collect();
-        want.sort_unstable();
-        got.sort_unstable();
-        assert_eq!(got, want);
-        larp_core::sense::dev_for_this_thread(Some(true));
-        assert!((0..PAGES).all(|p| !hides(&s, p)));
-        assert_eq!(pages(&s), (0..PAGES).collect::<Vec<_>>());
-        larp_core::sense::dev_for_this_thread(None);
     }
 
     #[test]
-    fn moving_through_a_page_skips_its_hidden_rows() {
-        larp_core::sense::dev_for_this_thread(Some(false));
+    fn a_row_a_variable_fixes_is_shown_and_says_so() {
+        // The variable is the launch's own choice (the launcher's Further switches): the row shows with its
+        // value and is not changed from F10, which says which variable.
+        let mut s = state_with_the_upscaler_fixed();
+        let up = on_row(&mut s, "upscaler");
+        assert_eq!(fixed(&s, up), Some("LARP_UPSCALER"));
+        act_on(&mut s, RIGHT);
+        assert_eq!(s.menu.edit, None);
+        assert_eq!(s.menu.note.as_ref().map(|n| n.0.as_str()), Some("Fixed by LARP_UPSCALER in the environment: not changed here."));
+    }
+
+    #[test]
+    fn moving_through_a_page_reaches_every_row() {
         let mut s = state_with_the_upscaler_fixed();
         // The Controls page moves through its own rows (`super::super::controls`).
         for page in pages(&s).into_iter().filter(|&p| p != CONTROLS) {
             s.menu.page = page;
-            let list = items(&s, page);
-            let n = list.len();
+            let n = items(&s, page).len();
             assert!(n > 0, "{} offered with no row", page_name(page));
-            // Down round the page: every row once, each a shown one, back to the first.
+            // Down round the page: every row once, back to the first.
             let mut seen = Vec::new();
             for _ in 0..n {
                 act_on(&mut s, DOWN);
                 let at = s.menu.cursor[page];
                 assert!(at < n, "{}: cursor {at} of {n}", page_name(page));
-                assert!(!matches!(list[at], Item::Opt(o) if hidden(&s, o)));
-                // The cursor's row in view; on the last row the footnote's slot too.
                 let top = s.menu.top[page];
                 assert!(top <= at && at < top + VISIBLE_ROWS, "{}: row {at} from {top}", page_name(page));
-                if at + 1 == n && hides(&s, page) {
-                    assert!(n < top + VISIBLE_ROWS, "{}: the footnote is in view", page_name(page));
-                }
                 seen.push(at);
             }
             assert_eq!(s.menu.cursor[page], 0);
@@ -1359,55 +1615,22 @@ mod tests {
             assert_eq!(s.menu.cursor[page], n - 1);
             act_on(&mut s, DOWN);
         }
-        larp_core::sense::dev_for_this_thread(None);
     }
 
+    /// The packaged label wins over the launcher's numbers; without either, the crate's version.
     #[test]
-    fn a_page_with_every_row_hidden_is_skipped() {
-        larp_core::sense::dev_for_this_thread(Some(false));
-        // Every row of the Upscaling page fixed by the environment.
-        let mut s = state_with(&[]);
-        let up = TOPICS.iter().position(|&t| t == Topic::Upscaling).unwrap();
-        for o in s.opts.iter_mut().filter(|o| o.def.topic() == Topic::Upscaling) {
-            o.env = Some(("1".into(), 1.0));
-        }
-        assert!(items(&s, up).is_empty());
-        let offered = pages(&s);
-        assert!(!offered.contains(&up) && offered.contains(&(up - 1)) && offered.contains(&(PAGES - 1)));
-        // The pages round, either way: the offered ones in order, never the empty one.
-        s.menu.page = offered[0];
-        for k in 1..=offered.len() {
-            act_on(&mut s, NEXT_PAGE);
-            assert_eq!(s.menu.page, offered[k % offered.len()]);
-        }
-        for k in (0..offered.len()).rev() {
-            act_on(&mut s, PREV_PAGE);
-            assert_eq!(s.menu.page, offered[k]);
-        }
-        // Left on the empty page, the next press moves off it.
-        s.menu.page = up;
-        act_on(&mut s, DOWN);
-        assert_eq!(s.menu.page, turn(&s, up, true));
-        assert_ne!(s.menu.page, up);
-        // A developer's run offers it.
-        larp_core::sense::dev_for_this_thread(Some(true));
-        assert!(pages(&s).contains(&up));
-        larp_core::sense::dev_for_this_thread(None);
-    }
-
-    #[test]
-    fn the_last_row_brings_the_footnote_into_view() {
-        assert_eq!(view_top(0, 2, 3, true), 0);
-        assert_eq!(view_top(0, VISIBLE_ROWS - 1, VISIBLE_ROWS, true), 1);
-        assert_eq!(view_top(0, VISIBLE_ROWS - 1, VISIBLE_ROWS, false), 0);
-        assert_eq!(view_top(0, 9, 10, true), 10 + 1 - VISIBLE_ROWS);
-        assert_eq!(view_top(5, 0, 10, true), 0);
+    fn version_prefers_the_packaged_label() {
+        assert_eq!(version_of(Some("1.5 RC1"), Some("1.5.0".into())), "1.5 RC1");
+        assert_eq!(version_of(Some(" "), Some("1.5.0".into())), "1.5.0");
+        assert_eq!(version_of(None, Some("1.5.0".into())), "1.5.0");
+        assert_eq!(version_of(None, Some("  ".into())), env!("CARGO_PKG_VERSION"));
+        assert_eq!(version_of(None, None), env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
     fn the_header_says_dev_mode_only_in_a_developers_run() {
         assert_eq!(header_version("1.3.0", false), "1.3.0");
-        assert_eq!(header_version("1.3.0", true), "1.3.0 (dev mode: settings unlocked)");
+        assert_eq!(header_version("1.3.0", true), "1.3.0 (dev mode: test switches on)");
     }
 
     #[test]

@@ -542,14 +542,14 @@ static REGION_KEEP: AtomicBool = AtomicBool::new(false);
 
 /// Reads this module's switches; call once before running title code.
 pub fn read_switches() {
-    let keep = std::env::var_os("LARP_REGION_KEEP").is_some_and(|v| v == "1");
+    let keep = dilih_core::switch::on("LARP_REGION_KEEP");
     REGION_KEEP.store(keep, Relaxed);
     if keep {
         tracing::info!(
             "LARP_REGION_KEEP=1: remembered writable regions do not expire (no VirtualQuery every {REGION_USES} answers)"
         );
     }
-    let expire = std::env::var_os("LARP_CONSOLE_INSN_EXPIRE").is_some_and(|v| v == "1");
+    let expire = dilih_core::switch::on("LARP_CONSOLE_INSN_EXPIRE");
     ANSWER_EXPIRE.store(expire, Relaxed);
     if expire {
         tracing::info!(
@@ -911,7 +911,7 @@ static PATCHED: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 fn patches_waits() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_PATCH_WAITS").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_PATCH_WAITS"))
 }
 
 /// Whether the zeroing loop ([`Op::ZeroLoop`]) is replaced the first time it
@@ -920,7 +920,7 @@ fn patches_waits() -> bool {
 #[cfg(windows)]
 fn patches_clzero() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_PATCH_CLZERO").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_PATCH_CLZERO"))
 }
 
 /// What replaces the 3 bytes of a wait instruction.

@@ -98,7 +98,7 @@ impl Switch {
     /// The value its environment gives it, as this table reads values (for
     /// the change lines).
     fn env_value(&self) -> i64 {
-        std::env::var(self.name)
+        dilih_core::env::var(self.name)
             .ok()
             .and_then(|v| (self.parse)(&v))
             .unwrap_or(self.default)
@@ -141,6 +141,13 @@ pub static TEX_EARLY: Switch = Switch::new("LARP_TEX_EARLY", 0, tex_early);
 pub static MIP_RETIRE_ONCE: Switch = Switch::off("LARP_MIP_RETIRE_ONCE");
 pub static FG_COPIES_FREE_ONLY: Switch = Switch::off("LARP_FG_COPIES_FREE_ONLY");
 pub static PIPELINE_WAIT_BOOST: Switch = Switch::off("LARP_PIPELINE_WAIT_BOOST");
+pub static NATIVE_DRAWS_LIVE: Switch = Switch::on("LARP_NATIVE_DRAWS_LIVE");
+pub static TABLE_WORDS_LIVE: Switch = Switch::on("LARP_TABLE_WORDS_LIVE");
+pub static MESH_FOLD_LIVE: Switch = Switch::on("LARP_MESH_FOLD_LIVE");
+pub static TILED_CB_LOCAL_LIVE: Switch = Switch::on("LARP_TILED_CB_LOCAL_LIVE");
+pub static OPT_SKIP_UNTOUCHED_LISTS: Switch = Switch::on("LARP_OPT_SKIP_UNTOUCHED_LISTS");
+pub static LMB_PASSES_LIVE: Switch = Switch::on("LARP_LMB_PASSES_LIVE");
+pub static OWN_DENOISER_LIVE: Switch = Switch::on("LARP_OWN_DENOISER_LIVE");
 
 /// Every live switch.
 pub static ALL: &[&Switch] = &[
@@ -163,6 +170,13 @@ pub static ALL: &[&Switch] = &[
     &MIP_RETIRE_ONCE,
     &FG_COPIES_FREE_ONLY,
     &PIPELINE_WAIT_BOOST,
+    &NATIVE_DRAWS_LIVE,
+    &TABLE_WORDS_LIVE,
+    &MESH_FOLD_LIVE,
+    &TILED_CB_LOCAL_LIVE,
+    &OPT_SKIP_UNTOUCHED_LISTS,
+    &LMB_PASSES_LIVE,
+    &OWN_DENOISER_LIVE,
 ];
 
 /// The file was read with a change not yet in force.
@@ -240,7 +254,36 @@ impl ClockReset {
 /// start for a switch to flip later (a detour) is set up then.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os(FILE_VAR).is_some_and(|v| !v.is_empty()))
+    *ON.get_or_init(|| dilih_core::env::var_os(FILE_VAR).is_some_and(|v| !v.is_empty()))
+}
+
+/// The switches that pick between a pipeline and its twin ([`twins`]).
+static TWINNED: &[&Switch] = &[&NATIVE_DRAWS_LIVE, &TABLE_WORDS_LIVE, &MESH_FOLD_LIVE, &TILED_CB_LOCAL_LIVE, &LMB_PASSES_LIVE];
+
+/// Whether the twins `switch` picks (`LARP_NATIVE_DRAWS_LIVE`, `LARP_TABLE_WORDS_LIVE`,
+/// `LARP_MESH_FOLD_LIVE`, `LARP_TILED_CB_LOCAL_LIVE`, `LARP_LMB_PASSES_LIVE`) are made in this process, the game or a precompile: only when
+/// something can run them ([`twins_for`]). Without them a program is translated once and its
+/// pipeline made once, in the form in force, and every bind takes that one. The live file is
+/// read once for this, at the first ask.
+pub fn twins(switch: &Switch) -> bool {
+    static TEXT: OnceLock<Option<String>> = OnceLock::new();
+    let text = TEXT.get_or_init(|| {
+        let path = dilih_core::env::var_os(FILE_VAR).filter(|v| !v.is_empty())?;
+        std::fs::read_to_string(path).ok()
+    });
+    twins_for(switch, dilih_core::env::var(switch.name).ok().as_deref(), text.as_deref())
+}
+
+/// [`twins`]' rule: the switch is set in the environment to a value it takes (`0`: binds run
+/// the twins; `1`: they are there for a live file to flip to), or the live file's text at
+/// start (`file`; `None`: no file) names it. A live file that names it only later flips
+/// nothing: a bench sets the switch in the environment too, for the run and its precompile.
+pub fn twins_for(switch: &Switch, env: Option<&str>, file: Option<&str>) -> bool {
+    let named = |line: &str| {
+        let name = line.trim().trim_start_matches('\u{feff}').split_once('=').map(|(name, _)| name.trim());
+        name.is_some_and(|n| n == switch.name || n.strip_prefix("DILIH_").is_some_and(|id| switch.name.strip_prefix("LARP_") == Some(id)))
+    };
+    env.is_some_and(|v| !v.trim().is_empty() && (switch.parse)(v).is_some()) || file.is_some_and(|text| text.lines().any(named))
 }
 
 /// Starts the reader of `LARP_LIVE_FILE`, if set (once; later calls do
@@ -248,7 +291,7 @@ pub fn enabled() -> bool {
 pub fn start() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        let Some(path) = std::env::var_os(FILE_VAR).filter(|v| !v.is_empty()) else {
+        let Some(path) = dilih_core::env::var_os(FILE_VAR).filter(|v| !v.is_empty()) else {
             return;
         };
         let path = std::path::PathBuf::from(path);
@@ -325,6 +368,12 @@ fn apply_now() {
     for line in apply(ALL, &at) {
         tracing::info!("{line}");
     }
+    for s in TWINNED.iter().filter(|s| s.get() == Some(0) && !twins(s)) {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::warn!("live switches: {0}=0 flips nothing, no twins were made; set {0} in the environment at start (and at the precompile)", s.name);
+        }
+    }
     FLIPS.store(FLIPS_READ.load(Ordering::Relaxed), Ordering::Release);
 }
 
@@ -342,7 +391,9 @@ pub fn load(text: &str, table: &[&Switch]) -> Vec<String> {
             problems.push(format!("{line:?} is not NAME=value; skipped"));
             continue;
         };
-        let name = name.trim();
+        // The file may say `DILIH_<ID>` for `LARP_<ID>`, as the environment may.
+        let larp_name = name.trim().strip_prefix("DILIH_").map(|id| format!("LARP_{id}"));
+        let name = larp_name.as_deref().unwrap_or(name.trim());
         let Some(i) = table.iter().position(|s| s.name == name) else {
             problems.push(format!("{name} is not a live switch (set it at start); skipped"));
             continue;
@@ -462,6 +513,10 @@ mod tests {
         let lines = apply(&T, "T");
         assert_eq!(lines.len(), 2);
         assert_eq!((A.get(), MODE.get()), (None, None));
+        // The file may say `DILIH_<ID>` for `LARP_<ID>`.
+        assert!(load("DILIH_LIVE_TEST_A=1", &T).is_empty());
+        assert_eq!(A.pending.load(Ordering::Relaxed), 1);
+        load("", &T);
     }
 
     #[test]
@@ -483,6 +538,22 @@ mod tests {
         unsafe { std::env::remove_var("LARP_LIVE_TEST_ENV") };
     }
 
+    /// Twins are made only where something can run them: the switch set in the environment,
+    /// or named by the live file at start.
+    #[test]
+    fn twins_are_made_only_when_their_switch_is_set_or_the_file_names_it() {
+        let s = &MESH_FOLD_LIVE;
+        assert!(!twins_for(s, None, None), "a player's run: no file, nothing set");
+        assert!(!twins_for(s, None, Some("# base\nLARP_LOCK_TRIMS=1\n# LARP_MESH_FOLD_LIVE=0\n")), "a file that does not name it");
+        assert!(twins_for(s, None, Some("# arm B\nLARP_MESH_FOLD_LIVE = 0\n")), "a file naming it");
+        assert!(twins_for(s, None, Some("\u{feff}DILIH_MESH_FOLD_LIVE=1")), "by its other name");
+        assert!(!twins_for(&TABLE_WORDS_LIVE, None, Some("LARP_MESH_FOLD_LIVE=0")), "another twin's switch");
+        assert!(twins_for(s, Some("0"), None), "set to 0: binds run the twins");
+        assert!(twins_for(s, Some("1"), None), "set to 1: twins ready for a flip");
+        assert!(!twins_for(s, Some(""), None), "empty reads as unset");
+        assert!(!twins_for(s, Some("maybe"), None), "not a value it takes");
+    }
+
     #[test]
     fn change_lines() {
         assert_eq!(
@@ -500,6 +571,18 @@ mod tests {
         assert_eq!(apply(&T, "X").len(), 1);
         load("LARP_LIVE_TEST_C=on", &T);
         assert!(apply(&T, "X").is_empty());
+    }
+
+    /// The live file and the environment take the same on/off words.
+    #[test]
+    fn the_file_takes_the_words_the_environment_takes() {
+        for value in ["1", "on", "true", "yes", " ON ", "1 ", "0", "off", "false", "no", "", " 0\r", "No "] {
+            let env = dilih_core::switch::value_on("LARP_MERGE_RETRY", Some(std::ffi::OsStr::new(value)));
+            assert_eq!(word(value), Some(i64::from(env)), "{value:?}");
+        }
+        // A word that is neither: the file does not take it (the switch then reads its
+        // environment); in the environment it is on, with a warning.
+        assert_eq!(word("maybe"), None);
     }
 
     #[test]
@@ -559,5 +642,10 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), ALL.len());
+        // And the registry marks exactly these as live.
+        let live: Vec<&str> =
+            dilih_core::switch::REGISTRY.iter().filter(|s| s.scope == dilih_core::switch::Scope::Live).map(|s| s.name).collect();
+        assert_eq!(names, live);
     }
+
 }

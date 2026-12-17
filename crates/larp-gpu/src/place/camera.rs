@@ -61,7 +61,7 @@ const UNCALIBRATED_S: f64 = 300.0;
 /// `LARP_CAMERA_PLACES`: on unless `0`.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_CAMERA_PLACES").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_CAMERA_PLACES"))
 }
 
 /// A position thread runs and the switch is on: the camera is noted.

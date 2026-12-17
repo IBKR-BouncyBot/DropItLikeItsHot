@@ -44,7 +44,7 @@ const NAMES: [&str; 13] = [
 
 /// Whether the line is written.
 pub(crate) fn on() -> bool {
-    std::env::var_os("LARP_MEMORY_LINE").is_some_and(|v| v == "1")
+    dilih_core::switch::on("LARP_MEMORY_LINE")
 }
 
 /// Writes the line; `last` holds the figures of the line before (zeros at

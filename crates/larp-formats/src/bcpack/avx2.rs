@@ -108,7 +108,7 @@ pub(super) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         std::is_x86_feature_detected!("avx2")
-            && !std::env::var_os("LARP_BCPACK_SCALAR").is_some_and(|v| v == "1")
+            && !dilih_core::switch::on("LARP_BCPACK_SCALAR")
     })
 }
 

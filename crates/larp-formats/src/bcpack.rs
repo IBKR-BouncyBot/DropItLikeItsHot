@@ -298,7 +298,7 @@ impl Tables {
 /// fix (skip the word after the widths, 31 indices), for an A/B. Off by
 /// default: that reading differs from the console's decoder.
 pub fn old_bc7_reading() -> bool {
-    std::env::var_os("LARP_BCPACK_OLD_BC7").is_some_and(|v| v == "1")
+    dilih_core::switch::on("LARP_BCPACK_OLD_BC7")
 }
 
 /// Which lanes [`decode`] runs, for the log: `AVX2` where the CPU has it,

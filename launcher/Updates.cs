@@ -33,6 +33,17 @@ namespace Larp
         // This launcher's version, three parts ("1.4.0").
         public static readonly string Current = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
 
+        // The release's label as players read it ("1.5 RC1": Launcher.cs's AssemblyInformationalVersion), for display
+        // only: versions are compared by Current.
+        public static readonly string Label = LabelOf(Assembly.GetExecutingAssembly());
+
+        static string LabelOf(Assembly a)
+        {
+            object[] info = a.GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), false);
+            string label = info.Length > 0 ? ((AssemblyInformationalVersionAttribute)info[0]).InformationalVersion : null;
+            return string.IsNullOrWhiteSpace(label) ? Current : label.Trim();
+        }
+
         public class Release { public string Version, Tag, Page, Zip, ZipUrl, Sums, SumsUrl; public long ZipSize; }
 
         public const string CheckKey = "update_check";

@@ -83,7 +83,7 @@ fn translated_writers_keep_the_visibility_in_the_high_bits() {
 /// that names a copy that has them.
 #[test]
 fn replacement_variants_keep_the_visibility_in_the_high_bits() {
-    let Some(dir) = std::env::var_os("LARP_SHADERS_DIR").map(|d| Path::new(&d).join("replace-atlas")) else {
+    let Some(dir) = dilih_core::env::var_os("LARP_SHADERS_DIR").map(|d| Path::new(&d).join("replace-atlas")) else {
         return;
     };
     if !dir.is_dir() {

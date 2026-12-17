@@ -43,32 +43,28 @@ use super::{
 };
 use crate::host::HostList;
 
-fn switch(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "on"))
-}
-
 /// `LARP_COMPUTE_CHAIN=1` (C27).
 fn compute_chain() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| switch("LARP_COMPUTE_CHAIN"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_COMPUTE_CHAIN"))
 }
 
 /// `LARP_COMPUTE_CHAIN_TEX` (C32, C33; the chain itself comes with it): on unless `=0`.
 fn compute_chain_tex() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch_on("LARP_COMPUTE_CHAIN_TEX"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_COMPUTE_CHAIN_TEX"))
 }
 
 /// `LARP_BARRIER_COALESCE=1` (C34).
 fn barrier_coalesce() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| switch("LARP_BARRIER_COALESCE"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_BARRIER_COALESCE"))
 }
 
 /// `LARP_SYNC_AFTER_COMPUTE` (C41, C42): on unless `=0`.
 fn sync_after_compute() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch_on("LARP_SYNC_AFTER_COMPUTE"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SYNC_AFTER_COMPUTE"))
 }
 
 /// `LARP_SYNC_AFTER_GUARD` (on unless `=0`; LarpCeption v2's guard,
@@ -76,7 +72,7 @@ fn sync_after_compute() -> bool {
 /// wait for compute's unordered writes.
 fn sync_after_guard() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch_on("LARP_SYNC_AFTER_GUARD"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SYNC_AFTER_GUARD"))
 }
 
 /// `LARP_COPY_BATCH_BARRIERS`: the wait `g` after a copy of the layer's is

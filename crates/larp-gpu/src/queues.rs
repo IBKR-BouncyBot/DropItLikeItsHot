@@ -93,7 +93,7 @@ pub(crate) fn for_kind(kind: u32) -> usize {
 fn one() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("LARP_ONE_QUEUE").is_some_and(|v| v == "1");
+        let on = dilih_core::switch::on("LARP_ONE_QUEUE");
         if on {
             tracing::info!("host queues: one (LARP_ONE_QUEUE=1); the title's compute queues' submissions run on the graphics host queue");
         }

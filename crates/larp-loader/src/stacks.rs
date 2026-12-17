@@ -33,7 +33,7 @@ thread_local! {
 /// Reads `LARP_STACKS` and, if set, starts a thread that prints every
 /// thread's stack at each listed time (seconds from now).
 pub fn dump_stacks_on_schedule() {
-    let Ok(list) = std::env::var("LARP_STACKS") else {
+    let Ok(list) = dilih_core::env::var("LARP_STACKS") else {
         return;
     };
     let mut times: Vec<f64> = list

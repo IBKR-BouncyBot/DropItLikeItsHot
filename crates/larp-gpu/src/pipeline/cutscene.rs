@@ -43,11 +43,7 @@ const EMBEDDED_BUILT: &str = env!("LARP_CUTSCENE_BUILT");
 /// `LARP_CUTSCENE_PIPELINES`: on unless `0`.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| switch(std::env::var("LARP_CUTSCENE_PIPELINES").ok().as_deref()))
-}
-
-fn switch(value: Option<&str>) -> bool {
-    value.is_none_or(|v| v.trim() != "0")
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_CUTSCENE_PIPELINES"))
 }
 
 /// The keys of a list's text: the first word of each line that is a key
@@ -184,13 +180,6 @@ mod tests {
         assert!(parse(&A.to_ascii_uppercase()).contains(A));
         // 33 digits is no key.
         assert!(parse(&format!("{A}0")).is_empty());
-    }
-
-    #[test]
-    fn on_unless_zero() {
-        assert!(switch(None));
-        assert!(switch(Some("1")));
-        assert!(!switch(Some(" 0 ")));
     }
 
     #[test]

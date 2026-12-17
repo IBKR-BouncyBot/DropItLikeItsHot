@@ -143,7 +143,7 @@ static NUMBER: AtomicU64 = AtomicU64::new(0);
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_OVERLAY").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"));
+        let on = dilih_core::switch::on("LARP_OVERLAY");
         if !on {
             println!("overlay        off (LARP_OVERLAY=0): no settings menu, performance panel or pipelines' progress is drawn");
         }

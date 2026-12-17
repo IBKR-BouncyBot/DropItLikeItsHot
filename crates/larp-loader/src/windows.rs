@@ -205,7 +205,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
 /// earlier DILIH runtime (7a4f0018b).
 fn per_writer_staging() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_STAGE_PER_WRITER").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_STAGE_PER_WRITER"))
 }
 
 fn write_staged_per_writer(path: &Path, bytes: &[u8]) -> Result<()> {

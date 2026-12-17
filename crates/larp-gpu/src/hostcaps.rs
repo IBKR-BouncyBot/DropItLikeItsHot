@@ -34,7 +34,7 @@ fn pretend_of(value: Option<&str>) -> bool {
 pub(crate) fn pretend_pascal() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let given = std::env::var("LARP_PRETEND_GPU").ok();
+        let given = dilih_core::env::var("LARP_PRETEND_GPU").ok();
         let on = pretend_of(given.as_deref());
         if on {
             tracing::warn!(

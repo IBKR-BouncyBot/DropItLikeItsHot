@@ -84,7 +84,7 @@ pub(super) fn written(shadow: &Arc<Shadow>) -> bool {
     let (finished, cut) = (crate::host::finished(), crate::heapfeed::direct_cut());
     if !crate::heapfeed::direct_may_write(d.marks[0].load(Relaxed), d.marks[1].load(Relaxed), finished, cut) {
         drop(sends);
-        if larp_core::logging::summaries() {
+        if larp_core::logging::summaries() || crate::cardstamp::on() {
             COUNTS[2].fetch_add(1, Relaxed);
             COUNTS[3].fetch_add(len as u64, Relaxed);
         }
@@ -119,7 +119,7 @@ pub(super) fn written(shadow: &Arc<Shadow>) -> bool {
     // (Drains the write-combining buffers before the lock goes.)
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
     drop(writing);
-    if larp_core::logging::summaries() {
+    if larp_core::logging::summaries() || crate::cardstamp::on() {
         COUNTS[0].fetch_add(1, Relaxed);
         COUNTS[1].fetch_add(len as u64, Relaxed);
     }
@@ -217,6 +217,7 @@ pub(crate) fn line(frames: f64) {
     #[cfg(feature = "diagnostics")]
     check::line();
     let c: [u64; 4] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed));
+    crate::cardstamp::copied(crate::cardstamp::OBJECTS_IN_PLACE, c[0], c[1]);
     let all = c[0] + c[2];
     tracing::info!(
         "buffer objects written in place at their closes (LARP_OBJECT_DIRECT, on by default (=0 turns it off)) per frame: {:.1} ({:.2} MB); queued \

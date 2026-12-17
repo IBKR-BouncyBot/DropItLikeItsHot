@@ -86,7 +86,7 @@ fn once(what: &'static str, destination: String) {
 /// False with `LARP_TITLE_NETWORK=1`: the title may reach the network.
 fn offline() -> bool {
     static OFFLINE: LazyLock<bool> = LazyLock::new(|| {
-        let online = std::env::var("LARP_TITLE_NETWORK").is_ok_and(|v| v.trim() == "1");
+        let online = dilih_core::switch::on("LARP_TITLE_NETWORK");
         if online {
             tracing::warn!(
                 "LARP_TITLE_NETWORK=1: the title may reach the network and its crash reporter may upload (testing only)"
@@ -582,7 +582,7 @@ pub extern "system" fn bind(s: Socket, name: *const u8, len: i32) -> i32 {
 /// runtime (2d34e466b).
 fn blocked_lookup(result: *mut *mut c_void) -> i32 {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("LARP_NET_CLEAR_RESULT").is_some_and(|v| v == "1")) && !result.is_null() {
+    if *ON.get_or_init(|| dilih_core::switch::on("LARP_NET_CLEAR_RESULT")) && !result.is_null() {
         // SAFETY: the caller's out pointer for the lookup's result.
         unsafe { result.write(std::ptr::null_mut()) };
     }

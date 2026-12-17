@@ -65,16 +65,11 @@ pub(crate) fn title_masks(desc: *const u8) -> TitleMasks {
     TitleMasks { reactive: mask(REACTIVE), composition: mask(COMPOSITION) }
 }
 
-/// The switch's text: on unless `0`, `off` or `false`.
-fn parse(value: Option<&str>) -> bool {
-    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "off" | "false"))
-}
-
 /// `LARP_WATER_MASK` (read once).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = parse(std::env::var("LARP_WATER_MASK").ok().as_deref());
+        let on = dilih_core::switch::on("LARP_WATER_MASK");
         if !on {
             tracing::info!("DLSS: the title's reactive mask is not handed over (LARP_WATER_MASK=0)");
         }
@@ -186,16 +181,6 @@ pub(crate) fn note(upscaler: &str, masks: &TitleMasks) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn switch_reads() {
-        assert!(parse(None));
-        assert!(parse(Some("1")));
-        assert!(parse(Some("")));
-        assert!(!parse(Some("0")));
-        assert!(!parse(Some(" OFF ")));
-        assert!(!parse(Some("false")));
-    }
 
     #[test]
     fn reactive_first() {

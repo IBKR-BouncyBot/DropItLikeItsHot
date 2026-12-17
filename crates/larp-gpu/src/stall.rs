@@ -267,7 +267,7 @@ pub(crate) fn took(which: usize) {
 /// (`LARP_STALL_S`, 20 by default; 0: never).
 fn after_s() -> u64 {
     static S: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("LARP_STALL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(20))
+    *S.get_or_init(|| dilih_core::switch::num::<u64>("LARP_STALL_S").unwrap_or(20))
 }
 
 /// Whether a thread of ours is in one of the layer's own waits now: any slot
@@ -282,6 +282,7 @@ pub fn our_wait_open() -> bool {
 /// Every thread's stack and every noted wait now, under `why` (for a bound
 /// that ends the run, `LARP_CARD_WAIT`): the stall report's lines, then the
 /// stacks even if a stall printed them once before.
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
 pub(crate) fn stall_stacks_now(why: &str) {
     say(why);
     let Some(dump) = STACKS.get() else {
@@ -468,7 +469,7 @@ pub(crate) fn say(why: &str) {
     // Into a file of its own first (`stalls.log` in `LARP_DATA_DIR`):
     // if what stopped the title is the log itself (a writer that no
     // longer reads the output), the lines below never come out.
-    if let Some(dir) = std::env::var_os("LARP_DATA_DIR") {
+    if let Some(dir) = dilih_core::env::var_os("LARP_DATA_DIR") {
         use std::io::Write;
         if let Ok(mut file) =
             std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("stalls.log"))

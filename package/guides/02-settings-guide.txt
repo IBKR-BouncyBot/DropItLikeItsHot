@@ -6,7 +6,13 @@ says where things are and what the main settings cost.
 
 Point at any setting in the launcher for its help: what it does, the recommended value and a few facts
 ("More" shows the rest). A dot marks a setting you changed; "Reset tab" puts a page back, a right click
-one setting. A setting that does nothing with the others as they are is greyed out, and its help says why.
+one setting. A setting that does nothing with the others as they are is dimmed, and its help says why; you
+can still set it for later.
+
+Every setting can be chosen, in the launcher, in the game's F10 menu and in settings.ini: nothing is locked,
+hidden or changed back. Where a choice is heavier, has a known problem or cannot run on your card, a note,
+a mark or one question says so, and then it is yours to make. The few settings the launcher has no row for
+(most of the game's own detail settings) are in the F10 menu; every row of F10 shows on every PC.
 
 
 The launcher's tabs
@@ -33,8 +39,8 @@ Console defaults
 ----------------
 Settings > Game & Folders > Console: Xbox Series X (the default) or Xbox Series S (lighter settings and
 a smaller texture budget). The ray-tracing and shadow settings follow the console you pick (sun and lamp
-shadows stay Low, as on both consoles; soft shadows run Low by default). Picking a value the consoles don't use asks first and
-names its known problem.
+shadows are Low by default, as on both consoles; soft shadows run Low by default). Picking a value the
+consoles don't use asks first and names its known problem; after that it runs as you chose it.
 Settings > Graphics > Console defaults... sets the console, texture detail and ray tracing in one go:
 Series S, Series X, dilih (the settings dilih-stable is tested and tuned with on our PCs), PlayStation 5
 or PS5 Pro (from a datamine of the console versions' settings). The one that matches your card is
@@ -68,16 +74,47 @@ Frame pacing (Off, Smooth or Cap)
   runs at that rate however fast your card is, and frame generation only adds pictures between them.
   If the game feels stuck at 30, check that Frame pacing is Off or Smooth, or the cap is 60.
 
-RT denoiser clarity (Graphics)
-  Off, the default: the game's own denoising. Crisp: sharper ray-traced reflections and bounce light, and
-  light no longer trails behind people and objects indoors.
-
 Ray tracing (Graphics)
-  Auto (the default) is the console's own: Low structures on Series S, High on Series X.
+  Auto (the default) is the console's own: Low structures on Series S, High on Series X. Medium, High and
+  Ultra make the ray-tracing structures more detailed, each heavier than the one before. Every preset
+  keeps sun and lamp shadows at Low. F10's Ray tracing page has the same presets in its first row.
+
+Ray-traced sun shadows, Ray-traced local shadows (the F10 menu, Ray tracing page; rt_directional_shadows
+and rt_local_shadows in settings.ini)
+  Low by default, as on both consoles. Medium, High and Ultra can be chosen; each is heavier than the one
+  before, and they have known problems: above Low hair casts no shadow in the sun, and lamp shadows can
+  show black blocks. They ask first. The launcher's Ray tracing row then says Custom and leaves them alone.
+
+Ray-tracing structure quality (F10, Ray tracing page)
+  Low to Ultra+, each heavier. Ultra+ is the game's highest level and not tested here.
+
+Soft shadows (F10, Ray tracing page)
+  Low by default; Medium, High (the consoles' own) and Ultra are heavier.
 
 Global illumination quality (the F10 menu; global_illumination_quality in settings.ini)
   The console's own is Medium, and that is the default. Higher costs card time; Ultra can draw a fine
   grid on cars and glass at 1440p and above, so it asks first.
+
+Reflection resolution (F10, Ray tracing page; reflection_resolution in settings.ini)
+  Auto, the default, is the game's own: reflections are traced at half the render size up to GI High and
+  at the full size at GI Ultra. Full traces them at the full size on GI Medium and High too. Marked
+  untested; taken at the next start.
+
+The game's own detail settings (F10, Detail page)
+  Water, trees, particles, texture distances and many more, each marked UNTESTED: the game reads them,
+  what they do here is not checked. Their higher values are heavier. "Default" (Y) puts one back.
+  A row's description says what is known of what the game does with it, such as which levels change a
+  pass. To compare one: the same save, place, time of day and upscaler; change that row alone, let the
+  picture settle, then put it back.
+  Among them are four of the game's own Graphics menu: Ambient lighting, Particle lighting, Volumetric
+  ray marching and Game sharpening.
+
+Screen gradient (Graphics)
+  On, as the game ships it. Off takes the dark screen edges out; for some players it draws blocks in the
+  sky around the sun.
+
+Field of view (F10, World page)
+  A multiple of the game's own. The widest values stretch the picture toward its edges.
 
 Texture detail
   Full by default. "1 level down" takes about three quarters off the nearest textures' memory: use it on
@@ -89,7 +126,8 @@ HDR
   reference; Off leaves the game's picture as it is).
 
 Resolution and Display mode (Graphics)
-  1440p borderless by default. 16:10, 21:9 and 32:9 sizes are listed; pick your monitor's own shape.
+  Borderless at your monitor's own size by default (Resolution: Auto), whatever its shape: 16:9, 16:10,
+  21:9 or 32:9. Other sizes are listed, and Custom takes any; a size you picked yourself is kept.
 
 
 Game & Folders

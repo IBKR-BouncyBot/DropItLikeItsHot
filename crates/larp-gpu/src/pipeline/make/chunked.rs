@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use super::{
-    AVAILABLE, FAR, HOLD, KEPT_FOR_DRAWS, LISTED_QUEUED, MAKING, NEAR, NOT_QUEUED, Pending, QUEUE, QUEUED, REQUESTED,
+    AVAILABLE, FAR, HOLD, KEPT_COMPUTE, KEPT_FOR_DRAWS, LISTED_QUEUED, MAKING, NEAR, NOT_QUEUED, Pending, QUEUE, QUEUED, REQUESTED,
     WAITING, entry_name, say_drained, workers,
 };
 use crate::pipeline::chunks;
@@ -74,6 +74,8 @@ pub(super) struct Use {
     /// Released out of range with `LARP_PIPELINES_REASK` on
     /// (`chunks::reask`): waited for at its next ask as [`Use::pressed`].
     reask: AtomicBool,
+    /// Released by the pipeline cache ([`cache_pass`]): its next making is counted ([`timed_make`]).
+    cached: AtomicBool,
     name: OnceLock<String>,
 }
 
@@ -91,7 +93,7 @@ impl Default for AtomicU64Max {
 /// learned again after an idle gap, and the first ask after a release.
 #[inline]
 pub(super) fn used(p: &Pending, frame: u64) {
-    if !chunks::COUNTING.load(Ordering::Relaxed) {
+    if !chunks::COUNTING.load(Ordering::Relaxed) && !CACHE.load(Ordering::Relaxed) {
         return;
     }
     let u = &p.chunk;
@@ -166,14 +168,17 @@ pub(super) fn back_waited(p: &Pending, back: Back, waited: std::time::Duration) 
 
 /// A draw or dispatch asked for `p` the first time in the run (`make::ready`).
 pub(super) fn first_ask(p: &Arc<Pending>) {
-    if !chunks::COUNTING.load(Ordering::Relaxed) {
+    let counting = chunks::COUNTING.load(Ordering::Relaxed);
+    if !counting && !CACHE.load(Ordering::Relaxed) {
         return;
     }
     ASKED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(p.clone());
-    chunks::note(&p.key, p.made.get().is_some());
+    if counting {
+        chunks::note(&p.key, p.made.get().is_some());
+    }
 }
 
 /// Makes `p` (a worker, or a title thread that waits: `here`), and says a
@@ -181,6 +186,13 @@ pub(super) fn first_ask(p: &Arc<Pending>) {
 pub(super) fn timed_make(p: &Pending, here: bool) {
     let began = Instant::now();
     p.make();
+    // (`LARP_PIPELINE_CACHE`) Made again after the cache released it.
+    if p.chunk.cached.load(Ordering::Relaxed)
+        && matches!(p.made.get(), Some(Some(_)))
+        && p.chunk.cached.swap(false, Ordering::Relaxed)
+    {
+        crate::pipeline::cache::COUNTERS.remade(began.elapsed().as_micros() as u64);
+    }
     let ms = began.elapsed().as_secs_f64() * 1e3;
     if ms >= 100.0 && chunks::COUNTING.load(Ordering::Relaxed) {
         let asked = p.asked.load(Ordering::Relaxed) != u64::MAX;
@@ -550,7 +562,9 @@ fn take_back(p: &Pending, frame: u64) -> bool {
     };
     let Some(taken) = taken else { return false };
     p.chunk.released.fetch_add(1, Ordering::Relaxed);
-    KEPT_FOR_DRAWS.fetch_sub(1, Ordering::Relaxed);
+    // (A compute one only by the pipeline cache with `LARP_PIPELINE_CACHE_ALL_KINDS`.)
+    let kept = if p.computes() { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
+    kept.fetch_sub(1, Ordering::Relaxed);
     GRAVE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -611,6 +625,79 @@ pub(crate) fn release_oldest(keep: &mut dyn FnMut(&str) -> bool, cutoff: u64, ma
         }
     }
     released
+}
+
+/// The pipeline cache is on (`crate::pipeline::cache`, `LARP_PIPELINE_CACHE`):
+/// the use counters run without the chunks too ([`used`], [`first_ask`]).
+static CACHE: AtomicBool = AtomicBool::new(false);
+
+/// The pipeline cache starts: the asks are counted from here.
+pub(crate) fn cache_counts() {
+    CACHE.store(true, Ordering::Relaxed);
+}
+
+/// One held pipeline a draw or dispatch asked for, for the pipeline cache.
+pub(crate) struct CacheHeld<'a> {
+    pub(crate) key: &'a str,
+    /// The frame it was last used in.
+    pub(crate) last_used: u64,
+    /// Used within [`GRAVE_FRAMES`]: a list not finished on the card may be bound to it.
+    pub(crate) in_flight: bool,
+    /// A compute pipeline, a bake or a quad mask variant, which `all_kinds` alone lets go.
+    pub(crate) kind_kept: bool,
+}
+
+/// The pipeline cache's look: `pick` gets every asked pipeline held made now
+/// and the count of those held that nothing asked for (made at the menu or
+/// ahead), and says which of the first to release (indices); those are taken
+/// back as [`release_oldest`] does (marked so that the next ask waits for its
+/// blob instead of skipping its draw; dropped [`GRAVE_FRAMES`] later through
+/// `crate::host::retire`). Returns how many were held, and the keys released.
+pub(crate) fn cache_pass(
+    all_kinds: bool,
+    pick: &mut dyn FnMut(&[CacheHeld], usize) -> Vec<usize>,
+) -> (usize, Vec<String>) {
+    let frame = crate::frame::current();
+    bury(frame);
+    let asked: Vec<Arc<Pending>> = ASKED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let held: Vec<&Arc<Pending>> = asked.iter().filter(|p| matches!(p.made.get(), Some(Some(_)))).collect();
+    let entries: Vec<CacheHeld> = held
+        .iter()
+        .map(|p| {
+            let last_used = p.chunk.last_used.0.load(Ordering::Relaxed);
+            CacheHeld {
+                key: &p.key,
+                last_used,
+                in_flight: cache_in_flight(last_used, frame),
+                kind_kept: !all_kinds && (p.lasting() || p.base.is_some()),
+            }
+        })
+        .collect();
+    let all = (KEPT_FOR_DRAWS.load(Ordering::Relaxed) + KEPT_COMPUTE.load(Ordering::Relaxed)) as usize;
+    let mut released = Vec::new();
+    for i in pick(&entries, all.saturating_sub(held.len())) {
+        let Some(p) = held.get(i) else { continue };
+        // Whatever the policy said: never one a list in flight may hold.
+        if cache_in_flight(p.chunk.last_used.0.load(Ordering::Relaxed), frame) {
+            continue;
+        }
+        // Marked before it is taken (as `release_oldest`): an ask between the two finds it made or waits.
+        let was = p.chunk.pressed.swap(true, Ordering::Relaxed);
+        if take_back(p, frame) {
+            p.chunk.cached.store(true, Ordering::Relaxed);
+            released.push(p.key.clone());
+        } else {
+            p.chunk.pressed.store(was, Ordering::Relaxed);
+        }
+    }
+    (all.max(held.len()), released)
+}
+
+/// Whether a pipeline last used in frame `last_used` may still be bound in a
+/// list not finished on the card at frame `now`: used within [`GRAVE_FRAMES`]
+/// (never used: `u64::MAX`, taken as in flight).
+fn cache_in_flight(last_used: u64, now: u64) -> bool {
+    last_used.saturating_add(GRAVE_FRAMES) > now
 }
 
 /// Graphics pipelines a draw asked for whose host pipeline is held made now
@@ -734,6 +821,35 @@ mod tests {
         assert_eq!(pick_oldest(&cands, 600, 0), Vec::<usize>::new());
         assert_eq!(pick_oldest(&cands, 50, 10), Vec::<usize>::new(), "nothing idle long enough");
         assert_eq!(pick_oldest(&cands, 1000, 10), vec![1, 3, 0, 5]);
+    }
+
+    #[test]
+    fn the_cache_never_takes_one_used_in_the_last_frames() {
+        assert!(cache_in_flight(1000, 1000), "used in this frame");
+        assert!(cache_in_flight(701, 1000));
+        assert!(!cache_in_flight(700, 1000), "300 frames ago: past any list that held it");
+        assert!(cache_in_flight(u64::MAX, 1000), "never used");
+        assert!(cache_in_flight(0, 10), "the run's first frames");
+    }
+
+    /// With `LARP_PIPELINE_CACHE` off nothing is counted for it and nothing
+    /// released: an ask without the chunks leaves no trace, and a look with a
+    /// policy that would take everything finds nothing asked.
+    #[test]
+    fn with_the_cache_off_asks_are_not_counted_and_nothing_is_released() {
+        assert!(!crate::pipeline::cache::on());
+        assert!(!CACHE.load(Ordering::Relaxed));
+        if chunks::COUNTING.load(Ordering::Relaxed) {
+            return;
+        }
+        let p = pending();
+        used(&p, 7);
+        first_ask(&p);
+        assert_eq!(p.chunk.last_used.0.load(Ordering::Relaxed), u64::MAX);
+        assert_eq!(p.chunk.frames_used.load(Ordering::Relaxed), 0);
+        assert!(!ASKED.lock().unwrap().iter().any(|a| Arc::ptr_eq(a, &p)));
+        let (_, released) = cache_pass(true, &mut |held, _| (0..held.len()).collect());
+        assert!(released.is_empty());
     }
 
     #[test]

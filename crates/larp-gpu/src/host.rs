@@ -508,6 +508,17 @@ pub(crate) fn copy_line(frames: f64) {
     if c.iter().all(|&v| v == 0) && waits == [0, 0] && d == [0; 5] {
         return;
     }
+    {
+        // `LARP_CARD_STAMP`'s copy line: the same counts.
+        use crate::cardstamp as stamp;
+        let paths = [stamp::HEAP_QUEUED, stamp::OBJECTS_QUEUED, stamp::TAKEN_QUEUED, stamp::PIECES_QUEUED];
+        for (k, at) in [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces].into_iter().zip(paths) {
+            stamp::copied(at, c[2 * k as usize], c[2 * k as usize + 1]);
+        }
+        stamp::counted(stamp::COPY_QUEUE_LISTS, c[COPY_LIST_COUNT]);
+        stamp::counted(stamp::COPY_QUEUE_SIGNALS, c[COPY_SIGNAL_COUNT]);
+        stamp::copied(stamp::GRAPHICS_QUEUE_COPIES, d[0], d[1]);
+    }
     let n = |v: u64| v as f64 / frames;
     let mb = |v: u64| v as f64 / 1e6 / frames;
     let class = |k: CopyClass| (n(c[2 * k as usize]), mb(c[2 * k as usize + 1]));
@@ -649,7 +660,7 @@ fn idle_ms_for(avail_phys: Option<u64>, saver: bool) -> u64 {
 fn memory_saver() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = match std::env::var("LARP_MEMORY_SAVER").as_deref().map(|v| v.trim().to_ascii_lowercase()) {
+        let on = match dilih_core::env::var("LARP_MEMORY_SAVER").as_deref().map(|v| v.trim().to_ascii_lowercase()) {
             Ok(v) if v == "on" || v == "1" => true,
             Ok(v) if v == "auto" => {
                 let mut kib = 0u64;
@@ -739,7 +750,7 @@ pub(crate) fn d3d12_gbv_on() -> bool {
 /// logged as they are made and as they go ([`note_buffer`], [`note_texture`]).
 fn notes_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_NOTE_BUFFERS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_NOTE_BUFFERS"))
 }
 
 /// `LARP_NOTE_BUFFERS=1`: a log line for each host buffer of 1 MiB or
@@ -1190,7 +1201,7 @@ pub(crate) fn objects_line() {
     static EVERY: OnceLock<u64> = OnceLock::new();
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let every = *EVERY.get_or_init(|| {
-        std::env::var("LARP_OBJECTS_LINE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(60)
+        dilih_core::switch::num::<u64>("LARP_OBJECTS_LINE").unwrap_or(60)
     });
     let now = now_ms() / 1000;
     if every == 0 || now < LAST.load(Ordering::Relaxed) + every {
@@ -1407,7 +1418,7 @@ static CARD_CLOCK_RUNS: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// before 1.4 (else only once it is wanted, [`card_clock_wanted`]).
 fn card_clock_always() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_CARD_CLOCK").is_ok_and(|v| v.trim().eq_ignore_ascii_case("always")))
+    *ON.get_or_init(|| dilih_core::env::var("LARP_CARD_CLOCK").is_ok_and(|v| v.trim().eq_ignore_ascii_case("always")))
 }
 
 /// Whether the card's clock is to run: its only readers are the performance
@@ -1859,10 +1870,18 @@ fn vkd3d_reports_faults() -> Option<String> {
         .then_some(config)
 }
 
+static HOST: OnceLock<Option<Host>> = OnceLock::new();
+
+/// The host GPU if it is made already, never made here: for what only says something of it.
+/// Making it tells the translator the card's vendor and waves (`vendor::at_device`), which
+/// must not happen between two translations (`larp translate` makes no device of its own).
+pub(crate) fn host_if_made() -> Option<&'static Host> {
+    HOST.get()?.as_ref()
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 pub(crate) fn host() -> Option<&'static Host> {
-    static HOST: OnceLock<Option<Host>> = OnceLock::new();
     HOST.get_or_init(|| match create() {
         Ok(host) => Some(host),
         Err(e) => {
@@ -2234,7 +2253,7 @@ fn host_device() -> windows::core::Result<ID3D12Device> {
     let name_of = |d: &DXGI_ADAPTER_DESC1| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_owned();
     // SAFETY: plain factory creation.
     let factory = unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) }.ok();
-    let asked = std::env::var("LARP_D3D12_ADAPTER").unwrap_or_default();
+    let asked = dilih_core::env::var("LARP_D3D12_ADAPTER").unwrap_or_default();
     let asked = asked.trim();
     if !asked.is_empty()
         && let Some(factory) = &factory
@@ -2883,6 +2902,22 @@ fn record_plane_pass(
     }
 }
 
+/// Whether a barrier's copies of a depth texture's colour twin and its depth
+/// plane's twin are made: both without `gate` (`LARP_TWIN_GATE`), with it
+/// each only once `asked` for (`crate::resource::Twin::asked`).
+fn twin_copies(gate: bool, asked: (bool, bool)) -> (bool, bool) {
+    (!gate || asked.0, !gate || asked.1)
+}
+
+#[cfg(test)]
+#[test]
+fn the_twin_gate_copies_only_twins_asked_for() {
+    for asked in [(false, false), (true, false), (false, true), (true, true)] {
+        assert_eq!(twin_copies(false, asked), (true, true));
+        assert_eq!(twin_copies(true, asked), asked);
+    }
+}
+
 /// Records into `list` the copy of the subresources `sub` (a barrier's
 /// range) of depth texture `depth` into its colour twin (`colour`) or of
 /// the twin's into the depth texture, each side where a copy may read or
@@ -3009,7 +3044,7 @@ fn record_twin_copy(
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let env = std::env::var("LARP_D3D12_DRED").ok();
+        let env = dilih_core::env::var("LARP_D3D12_DRED").ok();
         let (on, start) = dred_start(env.as_deref(), DRED_FOLDER.get().map(std::path::PathBuf::as_path));
         if let Some(n) = start {
             tracing::warn!(
@@ -3088,8 +3123,7 @@ fn dred_captured(folder: Option<&std::path::Path>) {
 /// [`dred_on`] from `LARP_D3D12_DRED` (`env`) and the mark of a removal without it.
 fn dred_wanted(env: Option<&str>, marked: bool) -> bool {
     match env {
-        Some("0") => false,
-        Some(_) => true,
+        Some(v) => dilih_core::switch::value_on("LARP_D3D12_DRED", Some(v.as_ref())),
         None => marked,
     }
 }
@@ -3098,7 +3132,7 @@ fn dred_wanted(env: Option<&str>, marked: bool) -> bool {
 /// unless `LARP_D3D12_DRED=0` keeps it off. What the report says of it.
 fn dred_next_start() -> &'static str {
     dred_removed_without(
-        std::env::var("LARP_D3D12_DRED").ok().as_deref(),
+        dilih_core::env::var("LARP_D3D12_DRED").ok().as_deref(),
         DRED_FOLDER.get().map(std::path::PathBuf::as_path),
     )
 }
@@ -3137,6 +3171,8 @@ mod dred_tests {
     fn device_removed_data_follows_the_switch_then_the_mark() {
         assert!(dred_wanted(Some("1"), false));
         assert!(!dred_wanted(Some("0"), true));
+        assert!(!dred_wanted(Some("0 "), true), "cmd's `set LARP_D3D12_DRED=0 && ...`");
+        assert!(!dred_wanted(Some("off"), true));
         assert!(dred_wanted(None, true));
         assert!(!dred_wanted(None, false));
     }
@@ -3252,7 +3288,7 @@ static CLAMP_NOTES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atom
 #[cfg(feature = "diagnostics")]
 fn timing() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_GPU_TIMING").is_some())
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_GPU_TIMING"))
 }
 
 /// [`timing`] for the other modules.
@@ -3312,7 +3348,7 @@ fn aftermath_wanted() -> bool {
 pub(crate) fn names_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        dred_on() || aftermath_wanted() || std::env::var_os("LARP_NAME_OBJECTS").is_some()
+        dred_on() || aftermath_wanted() || dilih_core::switch::on("LARP_NAME_OBJECTS")
     })
 }
 
@@ -4060,6 +4096,9 @@ struct Deferred {
     /// Host copies whose card buffer is the layer's that the list's commands
     /// read or write, each once, by pointer ([`HostList::hold_copy`]).
     copies_held: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
+    /// Superseded ahead-pass refreshes still pin the old copy and count
+    /// as reads for cross-queue ordering (copy, start, exclusive end).
+    retired_windows: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
     /// Held sets of the heap pass (`LARP_HEAP_HELD_SNAP`, [`heapspans`]).
     heap_held: Vec<std::sync::Arc<heapspans::HeapHeldSet>>,
     /// What else the list's commands need alive until it has run: a DLSS
@@ -4153,6 +4192,7 @@ impl Deferred {
             kept,
             kept_ids,
             copies_held,
+            retired_windows,
             heap_held,
             held,
             refreshed,
@@ -4184,6 +4224,7 @@ impl Deferred {
         kept.reuse();
         kept_ids.reuse();
         copies_held.reuse();
+        retired_windows.reuse();
         heap_held.reuse();
         held.reuse();
         refreshed.reuse();
@@ -4228,7 +4269,7 @@ pub(crate) fn keep_bytes() -> usize {
     static KEEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
     match KEEP.load(Ordering::Relaxed) {
         usize::MAX => {
-            let kb = std::env::var("LARP_LIST_KEEP_KB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(KEEP_KB);
+            let kb = dilih_core::switch::num::<usize>("LARP_LIST_KEEP_KB").unwrap_or(KEEP_KB);
             let bytes = kb_to_bytes(kb);
             KEEP.store(bytes, Ordering::Relaxed);
             bytes
@@ -4398,7 +4439,7 @@ impl Drop for Deferred {
 /// when it runs, not when the list is submitted).
 pub(crate) fn late() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_GPU_TIMING").is_none())
+    *ON.get_or_init(|| !dilih_core::switch::on("LARP_GPU_TIMING"))
 }
 
 /// Told when something joins [`LINE`], for the thread that lands flights
@@ -4818,6 +4859,9 @@ impl Touch {
                 for &key in deferred.copies_held.keys() {
                     t.held.insert(key);
                 }
+                for (old, start, end) in &deferred.retired_windows {
+                    add(&mut t.reads, Arc::as_ptr(old) as usize, *start, *end);
+                }
                 heapspans::touch_sets(&mut t, &deferred);
             }
             for (shadow, address, len) in list.card_declared.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -5136,18 +5180,18 @@ static READ_FIRST: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomi
 /// block.
 #[cfg(feature = "diagnostics")]
 fn read_first(step: &Step, written: &[(usize, usize)], by_copy: &[(usize, usize, usize)]) {
-    let (kind, from, len) = match step {
-        &Step::Fill(_, src, len, _) => {
+    let (kind, from, len) = match *step {
+        Step::Fill(_, src, len, _) => {
             let only = crate::shadow::find(src as u64, len as u64).is_some_and(|c| {
                 let owner = std::sync::Arc::as_ptr(&c) as usize;
                 by_copy.iter().filter(|&&(_, a, b)| a < src + len && src < b).all(|&(o, _, _)| o == owner)
             });
             (if only { 0 } else { 1 }, src, len)
         }
-        &Step::Copy(_, src, len, _) => (2, src, len),
-        &Step::HostRead(src, len, _) => (3, src, len),
-        &Step::Refresh(_, at, len, _) => (4, at, len),
-        &Step::Exact(_, at, len, _) => (4, at, len),
+        Step::Copy(_, src, len, _) => (2, src, len),
+        Step::HostRead(src, len, _) => (3, src, len),
+        Step::Refresh(_, at, len, _) => (4, at, len),
+        Step::Exact(_, at, len, _) => (4, at, len),
         _ => (5, 0, 0),
     };
     READ_FIRST[kind].fetch_add(1, Ordering::Relaxed);
@@ -10355,7 +10399,7 @@ impl Host {
                         // and nothing said which lists were on the card.
                         #[cfg(feature = "diagnostics")]
                         if WaitForSingleObject(self.event, 5000) == windows::Win32::Foundation::WAIT_TIMEOUT {
-                            let held = if timing() { &runs[i..=i] } else { &runs[..] };
+                            let held = if timing() { &runs[i..=i] } else { runs };
                             tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
                             for (n, run) in held.iter().enumerate() {
                                 let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -10844,7 +10888,7 @@ impl HostList {
                 // ...}`, which the sums by placement read): a dispatch's
                 // note runs to thousands of characters, and cut at 300
                 // those sums saw only the shortest notes.
-                let full = &notes[i].0;
+                let full = notes[i].0.to_string();
                 let mut text: String = full.chars().take(300).collect();
                 if text.len() < full.len()
                     && let Some(at) = full.rfind(" {mem ")
@@ -11253,6 +11297,13 @@ impl HostList {
         twin: &std::sync::Arc<crate::resource::Twin>,
         sub: [u32; 6],
     ) {
+        // (`LARP_TWIN_GATE`: no shader writes or reads a twin never given a view)
+        if !twin_copies(crate::barriers::twin_gate(), twin.asked()).0 {
+            if twin.plane.is_some() {
+                crate::resource::PLANES[1].fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        }
         if self.twin_copy(depth, twin, sub, true) {
             #[cfg(feature = "diagnostics")]
             crate::barriers::stats::add(crate::barriers::stats::TWINS_IN, 1);
@@ -11275,12 +11326,26 @@ impl HostList {
     ) {
         const UNORDERED_ACCESS: u32 = 0x8;
         const PIXEL_SHADER_RESOURCE: u32 = 0x80;
-        if !self.twin_copy(depth, twin, sub, false) {
+        let gate = crate::barriers::twin_gate();
+        let (run_colour, run_plane) = twin_copies(gate, twin.asked());
+        let copied = run_colour && self.twin_copy(depth, twin, sub, false);
+        // (without the gate a copy not made leaves the plane's pass out too, as before)
+        if !copied && !(gate && run_plane) {
             return;
         }
         #[cfg(feature = "diagnostics")]
-        crate::barriers::stats::add(crate::barriers::stats::TWINS_OUT, 1);
-        let Some(plane) = &twin.plane else { return };
+        if copied {
+            crate::barriers::stats::add(crate::barriers::stats::TWINS_OUT, 1);
+        }
+        let Some(plane) = twin.plane.as_ref().filter(|_| run_plane) else { return };
+        if !copied {
+            // (what `twin_copy` does for the pass: the twin held, the depth texture written)
+            self.holds_twin(twin);
+            let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+            named.entry(std::sync::Arc::as_ptr(depth) as usize).or_insert_with(|| Named::of(depth)).write = true;
+            drop(named);
+            crate::cardzones::own(self, "layer: depth textures and their twins");
+        }
         crate::query::outside(self, || {
             let [write, back] = crate::barriers::depth_written(depth);
             crate::barriers::record_textures(&self.list, &[write]);
@@ -11479,18 +11544,21 @@ impl HostList {
         self.has_barrier.store(true, Ordering::Relaxed);
     }
 
-    /// `LARP_OPT_SKIP_UNTOUCHED_LISTS=1` (larpcity/larp #1230, Logan): whether the title list
-    /// may be left out of its submission: nothing recorded on it does any work
-    /// ([`HostList::untouched`]), and no buffer or global barrier and no occlusion query was
-    /// recorded either. Asked before its steps run.
+    /// `LARP_OPT_SKIP_UNTOUCHED_LISTS` (larpcity/larp #1230, Logan; on by default, live):
+    /// whether the title list may be left out of its submission: nothing recorded on it does
+    /// any work ([`HostList::untouched`]), and no buffer or global barrier and no occlusion
+    /// query was recorded either. Asked before its steps run, for each list of each
+    /// submission (the switch as it is then).
     fn skippable(&self, own: bool) -> bool {
-        crate::perf_flags::skip_untouched_lists()
-            && self.title
-            && !own
-            && !crate::pix::capturing()
-            && !self.has_barrier.load(Ordering::Relaxed)
-            && !self.queries.has_work()
-            && self.untouched()
+        left_out(
+            crate::perf_flags::skip_untouched_lists(),
+            self.title,
+            own,
+            crate::pix::capturing(),
+            self.has_barrier.load(Ordering::Relaxed),
+            self.queries.has_work(),
+            || self.untouched(),
+        )
     }
 
     /// Notes a pipeline the list binds.
@@ -13681,6 +13749,7 @@ mod buffers;
 mod window_mode;
 pub use window_mode::{alt_enter, cursor_free};
 /// `LARP_CARD_WAIT=report|1` (cnf-extras): timed, sliced card waits with a removed-device check and a bound.
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
 mod cardwait;
 /// `LARP_COPY_SCATTER`: the fed heap's copies as dispatches.
 pub(crate) mod scatter;
@@ -13723,6 +13792,34 @@ mod neutral;
 pub(crate) use neutral::make_neutral_texture;
 #[cfg(test)]
 pub(crate) use neutral::NEUTRAL_SHADER_READ;
+
+/// [`HostList::skippable`]'s decision from its parts: the switch `on`, a `title` list that is
+/// not the layer's `own`, no capture running, no buffer or global `barrier`, no occlusion
+/// `query` work, and nothing recorded that does any work (`untouched`, asked last).
+fn left_out(on: bool, title: bool, own: bool, capturing: bool, barrier: bool, query: bool, untouched: impl FnOnce() -> bool) -> bool {
+    on && title && !own && !capturing && !barrier && !query && untouched()
+}
+
+/// Flipping `LARP_OPT_SKIP_UNTOUCHED_LISTS` (live) changes what becomes of an untouched title
+/// list at the next submission, and never of a list with work, a barrier, a query, the
+/// layer's own list or any list during a capture.
+#[cfg(test)]
+#[test]
+fn the_live_switch_decides_an_untouched_title_list_and_no_other() {
+    use larp_core::live::{OPT_SKIP_UNTOUCHED_LISTS, force};
+    let on = crate::perf_flags::skip_untouched_lists;
+    for (value, skips) in [(1, true), (0, false), (1, true)] {
+        force(&OPT_SKIP_UNTOUCHED_LISTS, Some(value));
+        assert_eq!(left_out(on(), true, false, false, false, false, || true), skips, "an untouched title list at {value}");
+        assert!(!left_out(on(), true, false, false, false, false, || false), "a list with work at {value}");
+        assert!(!left_out(on(), false, false, false, false, false, || true), "not a title list at {value}");
+        assert!(!left_out(on(), true, true, false, false, false, || true), "the layer's own list at {value}");
+        assert!(!left_out(on(), true, false, true, false, false, || true), "during a capture at {value}");
+        assert!(!left_out(on(), true, false, false, true, false, || true), "a list with a barrier at {value}");
+        assert!(!left_out(on(), true, false, false, false, true, || true), "a list with query work at {value}");
+    }
+    force(&OPT_SKIP_UNTOUCHED_LISTS, None);
+}
 
 #[cfg(test)]
 mod keep_tests;

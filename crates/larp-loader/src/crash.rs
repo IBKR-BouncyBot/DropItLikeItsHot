@@ -109,7 +109,7 @@ pub fn report_crashes() {
     // given; the title's own filter, once it sets one, takes the place of
     // ours and calls `report_unhandled` first.
     // Read here, not in the handlers: reading the environment allocates.
-    GUARD.store(std::env::var_os("LARP_CRASH_GUARD").is_some_and(|v| v == "1"), std::sync::atomic::Ordering::Relaxed);
+    GUARD.store(dilih_core::switch::on("LARP_CRASH_GUARD"), std::sync::atomic::Ordering::Relaxed);
     crate::console_insn::read_switches();
     unsafe {
         AddVectoredExceptionHandler(0, Some(handler));
@@ -396,7 +396,7 @@ fn writes_zero(record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTIO
 fn stacks_at_kill() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    *ON.get_or_init(|| std::env::var_os("LARP_STACKS_AT_KILL").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_STACKS_AT_KILL"))
         && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 

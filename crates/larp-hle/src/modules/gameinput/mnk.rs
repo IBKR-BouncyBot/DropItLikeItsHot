@@ -219,6 +219,8 @@ struct Bindings {
     /// (`LARP_MENU_STICK_MOUSE`), whose key it is when no `StickMouse` key is bound.
     alt_bound: bool,
     aim: AimSettings,
+    /// The lines that did not read (`line N: text`), left out.
+    skipped: Vec<String>,
     /// `VehicleKeys` (1, or 0 for the bindings as they are everywhere): in
     /// the driver's seat the move keys are the throttle and brake and the
     /// mouse's trigger keys the shoulders; flying, the look keys pitch and
@@ -261,7 +263,7 @@ fn key(name: &str) -> Option<u8> {
         "UP" => 38,
         "RIGHT" => 39,
         "DOWN" => 40,
-        "CAPS" => 0x14,
+        "CAPS" | "CAPSLOCK" => 0x14,
         "PGUP" => 0x21,
         "PGDN" => 0x22,
         "END" => 0x23,
@@ -314,8 +316,89 @@ fn every_key_name_the_launcher_writes_is_its_virtual_key() {
     }
 }
 
+#[test]
+fn caps_lock_reads_by_both_of_its_names() {
+    assert_eq!(key("CapsLock"), Some(0x14));
+    assert_eq!(key("caps"), Some(0x14));
+}
+
 /// The stick's look speed at `Sensitivity = 1.000`.
 const DEFAULT_STICK_SPEED: f32 = 0.045;
+
+/// One line of the file (`n` its number) into `b`; `Err`: it does not read (`line N: text`).
+fn bind_line(b: &mut Bindings, look_scale: &mut f32, n: usize, line: &str) -> Result<(), String> {
+    let err = || format!("line {n}: {line}");
+    let (out, input) = line.split_once('=').ok_or_else(err)?;
+    let out = out.trim();
+    // Native input's lines (by action name, axes, aliases): read by native_input, not here.
+    let upper = out.to_ascii_uppercase();
+    if upper.starts_with("INPUT_") || upper.starts_with("AXIS ") || upper.starts_with("ALIAS ") || upper == "TURNCAP" || upper == "MOUSEPOINTING" || upper == "AIMEDSENSITIVITY" {
+        b.alt_bound |= input.split(',').filter_map(key).any(is_alt);
+        if let Some(bit) = tab_shoulder(&upper) {
+            let keys = input.split('@').next().unwrap_or("");
+            b.shoulders.extend(keys.split(',').filter_map(key).map(|k| (k, bit)));
+        }
+        return Ok(());
+    }
+    if out.eq_ignore_ascii_case("Sensitivity") {
+        // A multiplier of the default look speed, 1.000 the default. A value under 0.2 is
+        // one of the files written before (the stick's speed itself, 0.045 its default).
+        let v = input.trim().parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(err)?;
+        *look_scale = if v < 0.2 { v / DEFAULT_STICK_SPEED } else { v };
+        b.sensitivity = DEFAULT_STICK_SPEED * *look_scale;
+        return Ok(());
+    }
+    if out.eq_ignore_ascii_case("AimSensitivity") {
+        b.aim.sensitivity = Some(
+            input.trim().parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(err)?,
+        );
+        return Ok(());
+    }
+    if out.eq_ignore_ascii_case("NativeAim") {
+        b.aim.native = flag(input).ok_or_else(err)?;
+        return Ok(());
+    }
+    if out.eq_ignore_ascii_case("MenuMouse") {
+        b.aim.menus = flag(input).ok_or_else(err)?;
+        return Ok(());
+    }
+    if out.eq_ignore_ascii_case("SprintMode") {
+        b.sprint_mode = SprintMode::parse(input).ok_or_else(err)?;
+        return Ok(());
+    }
+    if out.eq_ignore_ascii_case("StickMouseBoth") {
+        b.stick_both = flag(input).ok_or_else(err)?;
+        return Ok(());
+    }
+    if out.eq_ignore_ascii_case("VehicleKeys") {
+        b.vehicle_keys = flag(input).ok_or_else(err)?;
+        return Ok(());
+    }
+    if out.eq_ignore_ascii_case("InvertY") {
+        b.aim.invert_y = flag(input).ok_or_else(err)?;
+        return Ok(());
+    }
+    let keys = input.split(',').map(|k| key(k).ok_or_else(err)).collect::<Result<Vec<_>, _>>()?;
+    if !out.eq_ignore_ascii_case("StickMouse") {
+        b.alt_bound |= keys.iter().copied().any(is_alt);
+    }
+    if out.eq_ignore_ascii_case("StickMouse") {
+        b.stick_mouse.extend(keys);
+        return Ok(());
+    }
+    if out.eq_ignore_ascii_case("Sprint") {
+        b.sprint.extend(keys);
+    } else if let Some((_, bit)) = BUTTONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(out)) {
+        if matches!(*bit, LEFT_SHOULDER | RIGHT_SHOULDER) {
+            b.shoulders.extend(keys.iter().map(|&k| (k, *bit)));
+        }
+        b.buttons.extend(keys.into_iter().map(|k| (k, *bit)));
+    } else {
+        let index = AXES.iter().position(|s| s.eq_ignore_ascii_case(out)).ok_or_else(err)?;
+        b.axes[index].extend(keys);
+    }
+    Ok(())
+}
 
 fn parse(file: &str) -> Result<Bindings, String> {
     let mut look_scale = 1.0f32;
@@ -331,6 +414,7 @@ fn parse(file: &str) -> Result<Bindings, String> {
         alt_bound: false,
         aim: AimSettings::default(),
         vehicle_keys: true,
+        skipped: Vec::new(),
     };
     // A byte-order mark (Notepad, PowerShell 5's `Set-Content -Encoding utf8`) is no binding
     // (from iceboerg00's 4.5.1).
@@ -340,76 +424,15 @@ fn parse(file: &str) -> Result<Bindings, String> {
         if line.is_empty() {
             continue;
         }
-        let err = || format!("line {}: {}", i + 1, line);
-        let (out, input) = line.split_once('=').ok_or_else(err)?;
-        let out = out.trim();
-        // Native input's lines (by action name, axes, aliases): read by native_input, not here.
-        let upper = out.to_ascii_uppercase();
-        if upper.starts_with("INPUT_") || upper.starts_with("AXIS ") || upper.starts_with("ALIAS ") || upper == "TURNCAP" || upper == "MOUSEPOINTING" || upper == "AIMEDSENSITIVITY" {
-            b.alt_bound |= input.split(',').filter_map(key).any(is_alt);
-            if let Some(bit) = tab_shoulder(&upper) {
-                let keys = input.split('@').next().unwrap_or("");
-                b.shoulders.extend(keys.split(',').filter_map(key).map(|k| (k, bit)));
-            }
-            continue;
+        // A line that does not read is left out and said in the log; the others still bind (#414: one
+        // such line turned the keyboard and the mouse off as a whole).
+        if let Err(e) = bind_line(&mut b, &mut look_scale, i + 1, line) {
+            b.skipped.push(e);
         }
-        if out.eq_ignore_ascii_case("Sensitivity") {
-            // A multiplier of the default look speed, 1.000 the default. A value under 0.2 is
-            // one of the files written before (the stick's speed itself, 0.045 its default).
-            let v = input.trim().parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(err)?;
-            look_scale = if v < 0.2 { v / DEFAULT_STICK_SPEED } else { v };
-            b.sensitivity = DEFAULT_STICK_SPEED * look_scale;
-            continue;
-        }
-        if out.eq_ignore_ascii_case("AimSensitivity") {
-            b.aim.sensitivity = Some(
-                input.trim().parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).ok_or_else(err)?,
-            );
-            continue;
-        }
-        if out.eq_ignore_ascii_case("NativeAim") {
-            b.aim.native = flag(input).ok_or_else(err)?;
-            continue;
-        }
-        if out.eq_ignore_ascii_case("MenuMouse") {
-            b.aim.menus = flag(input).ok_or_else(err)?;
-            continue;
-        }
-        if out.eq_ignore_ascii_case("SprintMode") {
-            b.sprint_mode = SprintMode::parse(input).ok_or_else(err)?;
-            continue;
-        }
-        if out.eq_ignore_ascii_case("StickMouseBoth") {
-            b.stick_both = flag(input).ok_or_else(err)?;
-            continue;
-        }
-        if out.eq_ignore_ascii_case("VehicleKeys") {
-            b.vehicle_keys = flag(input).ok_or_else(err)?;
-            continue;
-        }
-        if out.eq_ignore_ascii_case("InvertY") {
-            b.aim.invert_y = flag(input).ok_or_else(err)?;
-            continue;
-        }
-        let keys = input.split(',').map(|k| key(k).ok_or_else(err)).collect::<Result<Vec<_>, _>>()?;
-        if !out.eq_ignore_ascii_case("StickMouse") {
-            b.alt_bound |= keys.iter().copied().any(is_alt);
-        }
-        if out.eq_ignore_ascii_case("StickMouse") {
-            b.stick_mouse.extend(keys);
-            continue;
-        }
-        if out.eq_ignore_ascii_case("Sprint") {
-            b.sprint.extend(keys);
-        } else if let Some((_, bit)) = BUTTONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(out)) {
-            if matches!(*bit, LEFT_SHOULDER | RIGHT_SHOULDER) {
-                b.shoulders.extend(keys.iter().map(|&k| (k, *bit)));
-            }
-            b.buttons.extend(keys.into_iter().map(|k| (k, *bit)));
-        } else {
-            let index = AXES.iter().position(|s| s.eq_ignore_ascii_case(out)).ok_or_else(err)?;
-            b.axes[index].extend(keys);
-        }
+    }
+    // Nothing bound at all: not one of these files (an older version's controls.ini, say).
+    if !b.skipped.is_empty() && b.buttons.is_empty() && b.axes.iter().all(Vec::is_empty) {
+        return Err(b.skipped.swap_remove(0));
     }
     // The 1:1 look scales by it too, unless AimSensitivity names its own radians per count.
     if b.aim.sensitivity.is_none() && (look_scale - 1.0).abs() > f32::EPSILON {
@@ -423,9 +446,12 @@ fn config() -> Option<&'static Bindings> {
     static CONFIG: OnceLock<Option<Bindings>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            let file = std::env::var_os("LARP_MNK_BINDINGS")?;
+            let file = dilih_core::env::var_os("LARP_MNK_BINDINGS")?;
             match std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|s| parse(&s)) {
                 Ok(b) => {
+                    for line in &b.skipped {
+                        tracing::warn!("mouse and keyboard: bindings.ini, {line}: does not read, left out");
+                    }
                     tracing::info!(
                         file = %std::path::Path::new(&file).display(),
                         buttons = b.buttons.len(),
@@ -558,7 +584,7 @@ pub(super) fn movement_key(vk: u8) -> bool {
 fn menu_stick_mouse() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_MENU_STICK_MOUSE").is_ok_and(|v| flag(&v) == Some(true));
+        let on = dilih_core::switch::on("LARP_MENU_STICK_MOUSE");
         if on {
             tracing::info!("mouse: on the menus the StickMouse key (else Alt) makes the mouse the right stick (LARP_MENU_STICK_MOUSE)");
         }
@@ -654,7 +680,7 @@ struct Mouse {
 fn wheel_pointer_radius() -> Option<f32> {
     static RADIUS: OnceLock<Option<f32>> = OnceLock::new();
     *RADIUS.get_or_init(|| {
-        let value = std::env::var("LARP_WHEEL_POINTER").ok()?;
+        let value = dilih_core::env::var("LARP_WHEEL_POINTER").ok()?;
         let radius = wheel_pointer_setting(&value);
         tracing::info!(?radius, "mouse: the weapon wheel's pointer keeps its place between polls (LARP_WHEEL_POINTER)");
         radius
@@ -1265,6 +1291,16 @@ mod menu_stick_and_move_keys_tests {
     use super::{AltGuard, LEFT_SHOULDER, RIGHT_SHOULDER, UiMode, binds_movement, menu_stick_keys, menu_stick_wanted, parse, shoulders_held};
 
     const DEFAULT: &str = include_str!("bindings.txt");
+
+    #[test]
+    fn a_line_that_does_not_read_is_left_out_and_the_rest_binds() {
+        let b = parse("A = Space\nLS = Shft\nnonsense\nMenuMouse = maybe\nY = E, Caps").unwrap();
+        assert_eq!(b.buttons.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![0x20, b'E', 0x14]);
+        assert_eq!(b.skipped, ["line 2: LS = Shft", "line 3: nonsense", "line 4: MenuMouse = maybe"]);
+        assert!(parse(DEFAULT).unwrap().skipped.is_empty());
+        // An older version's controls.ini binds nothing: still refused, with its first such line.
+        assert_eq!(parse("preset = 6\n\n[mouse]\nsensitivity = 1\n").err().as_deref(), Some("line 1: preset = 6"));
+    }
 
     #[test]
     fn the_default_files_move_keys_are_wasd_and_nothing_else() {

@@ -1,14 +1,16 @@
-//! `LARP_APU_WORKERS=1` (off; A/B): the audio decoder's commands are run by
+//! `LARP_APU_WORKERS` (on; `=0` off): the audio decoder's commands are run by
 //! threads of ours, as the console's audio hardware runs them beside the
 //! title's processors, not by the title's audio thread where it queues them.
 //!
-//! Unset, a command is decoded where it is queued ([`super::XApuEnqueueCommand`]).
+//! Off, a command is decoded where it is queued ([`super::XApuEnqueueCommand`]).
 //! Dan measured that as a third of the title's audio thread (12.8 of its
 //! 38.5 ms a 49 ms frame, the thread at 78 % of a processor), its passes late
 //! and the sound crackling when many sounds played at once; with the workers
 //! (and `LARP_DSP_THREAD`) the thread was at 49 to 67 %.
 //!
-//! Set, each connection has [`WORKERS`] threads. A stream's commands run in
+//! On, each connection has up to [`MOST_WORKERS`] threads ([`worker_count`]:
+//! fewer on a processor with few cores, so that the audio threads, which run
+//! above the title's, never hold every core at once). A stream's commands run in
 //! their order, different streams' beside each other, and the results come
 //! out in the order of the commands. The title finds a result for every
 //! command it queued, as when they ran at once: a dequeue whose command no
@@ -32,19 +34,27 @@ use super::{
     S_OK, SIGNAL, Stream,
 };
 
-/// Threads that run the commands of one connection.
-const WORKERS: usize = 3;
+/// The most threads that run the commands of one connection.
+const MOST_WORKERS: usize = 3;
 
-/// Whether `LARP_APU_WORKERS=1` (asked once).
+/// Threads that run the commands of one connection on a processor of
+/// `logical` logical processors: [`MOST_WORKERS`] from six, two on four or
+/// five, one below. They run at the audio priority (`LARP_AUDIO_PRIORITY`),
+/// above the title's own threads; with the DSP's thread and the title's
+/// audio thread, three of them could hold all of four cores for the length
+/// of a decoding burst.
+fn worker_count(logical: usize) -> usize {
+    match logical {
+        0..=3 => 1,
+        4..=5 => 2,
+        _ => MOST_WORKERS,
+    }
+}
+
+/// Whether `LARP_APU_WORKERS` is on (asked once; the "audio switches" line says it).
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("LARP_APU_WORKERS").is_ok_and(|v| v.trim() == "1");
-        if on {
-            tracing::info!("LARP_APU_WORKERS=1: the audio decoder's commands run on threads of ours");
-        }
-        on
-    })
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_APU_WORKERS"))
 }
 
 /// What a command asks, read from the title's memory when it is queued.
@@ -118,7 +128,7 @@ pub(super) struct Pool {
 /// title's threads spent waiting (us, summed and longest).
 static DEQUEUES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
-/// [`DEQUEUES`] as text, reset; `None` unless `LARP_APU_WORKERS=1`.
+/// [`DEQUEUES`] as text, reset; `None` with `LARP_APU_WORKERS=0`.
 pub(crate) fn take_line() -> Option<String> {
     if !on() {
         return None;
@@ -164,10 +174,12 @@ impl Pool {
         let pool = unsafe { (*connection).pool.as_ref() }.expect("a connection with workers");
         let address = connection as usize;
         let mut threads = pool.threads.lock().unwrap_or_else(|e| e.into_inner());
-        for n in 0..WORKERS {
+        let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let count = worker_count(logical);
+        for n in 0..count {
             let spawned = std::thread::Builder::new()
                 .name(format!("larp Opus decoder {n}"))
-                .spawn(move || worker(address as *const Connection, n));
+                .spawn(move || worker(address as *const Connection, n, count, logical));
             match spawned {
                 Ok(thread) => threads.push(thread),
                 // (With none, every command is run by its dequeue.)
@@ -294,10 +306,10 @@ impl Pool {
 
 /// A thread of the connection's: runs the commands of the streams in
 /// [`State::ready`] until the connection closes.
-fn worker(connection: *const Connection, n: usize) {
+fn worker(connection: *const Connection, n: usize, threads: usize, logical: usize) {
     let priority = super::super::audio::audio_worker_start();
     if n == 0 {
-        tracing::info!(priority, threads = WORKERS, "audio decoder: worker threads started (LARP_APU_WORKERS)");
+        tracing::info!(priority, threads, logical, "audio decoder: worker threads started (LARP_APU_WORKERS)");
     }
     // SAFETY: the connection outlives its workers (`XApuDisconnect` stops them first).
     let connection = unsafe { &*connection };
@@ -454,6 +466,18 @@ fn execute(
 mod tests {
     use super::super::tests::{activate, connect_workers, id};
     use super::super::*;
+
+    /// On when unset, off at `0`; and fewer threads on a processor with few
+    /// cores, never none.
+    #[test]
+    fn on_by_default_with_fewer_threads_on_few_cores() {
+        let entry = dilih_core::switch::find("LARP_APU_WORKERS").expect("in the registry");
+        assert!(entry.on_for(None), "unset");
+        assert!(entry.on_for(Some("1".as_ref())));
+        assert!(!entry.on_for(Some("0".as_ref())), "0, the way out");
+        assert!(!entry.on_for(Some("off".as_ref())));
+        assert_eq!([1, 2, 3, 4, 5, 6, 8, 16, 32].map(super::worker_count), [1, 1, 1, 2, 2, 3, 3, 3, 3]);
+    }
 
     /// Commands queued in a batch for two streams, run by whichever thread
     /// gets to them, give their results in the order they were queued, and

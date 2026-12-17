@@ -63,17 +63,12 @@ pub(crate) fn trim() -> bool {
     })
 }
 
-/// A number from the environment, read once by the caller.
-fn env_count(name: &str, default: usize) -> usize {
-    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
-}
-
 /// Empty pages held made past the kept ones (`LARP_VIEWS_TABLE_SPARE`,
 /// default 4; 0: given back the moment they empty, as in 1.3).
 pub(crate) fn spare() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
-        let n = env_count("LARP_VIEWS_TABLE_SPARE", 4);
+        let n = dilih_core::switch::num::<usize>("LARP_VIEWS_TABLE_SPARE").unwrap_or(4);
         tracing::info!(n, "views' table: empty pages held made (LARP_VIEWS_TABLE_SPARE, default 4; 0: given back at once, as in 1.3)");
         n
     })
@@ -84,7 +79,7 @@ pub(crate) fn spare() -> usize {
 pub(crate) fn keep() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
-        let n = env_count("LARP_VIEWS_TABLE_KEEP", 1 << 14);
+        let n = dilih_core::switch::num::<usize>("LARP_VIEWS_TABLE_KEEP").unwrap_or(1 << 14);
         tracing::info!(n, "views' table: first entries whose pages stay (LARP_VIEWS_TABLE_KEEP, default 16384; 0: none, as in 1.3)");
         n
     })

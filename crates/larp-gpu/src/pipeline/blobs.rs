@@ -820,7 +820,7 @@ enum Job {
 fn writer_cap() -> Option<u64> {
     static CAP: OnceLock<Option<u64>> = OnceLock::new();
     *CAP.get_or_init(|| {
-        let mb = std::env::var("LARP_BLOB_QUEUE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        let mb = dilih_core::switch::num::<u64>("LARP_BLOB_QUEUE_MB");
         let cap = match mb {
             None | Some(0) => None,
             Some(1) => Some(128 << 20),

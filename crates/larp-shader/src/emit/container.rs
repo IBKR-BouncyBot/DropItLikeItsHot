@@ -64,8 +64,41 @@ impl SigElement {
     }
 }
 
+/// `LARP_SIGNATURE_VALID=1` (off unless set; read once; in `crate::SWITCHES`): the signatures
+/// as the DXIL validator wants them where they differed. The signature parts' rows of one
+/// register come in the order of their names ([`signature_as`]), and a pixel input no code
+/// reads takes the interpolation mode of the read input it shares a row with
+/// ([`unread_take_row_modes`]). Programs without such rows are translated byte for byte as
+/// without it.
+pub(crate) fn signature_valid() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SIGNATURE_VALID"))
+}
+
+/// Pixel inputs: an element no code reads takes the interpolation mode of a read element of
+/// its row (the validator wants one mode a row; a read sets its element's mode alone, as an
+/// input the program weighs itself turns constant). Nothing reads it, so no value changes.
+// shortcut: two read elements of one row with different modes stay as they are (none in the
+// title's programs); they would need a row of their own in both stages.
+pub(crate) fn unread_take_row_modes(inputs: &mut [SigElement]) {
+    for i in 0..inputs.len() {
+        if inputs[i].usage != 0 || inputs[i].row.is_none() {
+            continue;
+        }
+        if let Some(mode) = inputs.iter().find(|o| o.usage != 0 && o.row == inputs[i].row).map(|o| o.interp) {
+            inputs[i].interp = mode;
+        }
+    }
+}
+
 /// `ISG1`/`OSG1`: 32-byte rows, then the names.
 pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
+    signature_as(elements, input, signature_valid())
+}
+
+/// [`signature`]; `by_name`: the rows of one register in the order of their names' offsets, as
+/// the validator sorts them (stream, register, name), else by start column.
+fn signature_as(elements: &[SigElement], input: bool, by_name: bool) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend((elements.len() as u32).to_le_bytes());
     out.extend(8u32.to_le_bytes());
@@ -90,7 +123,10 @@ pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
         }
     }
     let mut order: Vec<usize> = (0..elements.len()).collect();
-    order.sort_by_key(|&i| (elements[i].row.unwrap_or(u32::MAX), elements[i].col));
+    order.sort_by_key(|&i| {
+        let e = &elements[i];
+        (e.row.unwrap_or(u32::MAX), if by_name { offsets[i] } else { 0 }, e.col)
+    });
     for i in order {
         let (e, offset) = (&elements[i], offsets[i]);
         let used = e.usage << e.col;
@@ -449,6 +485,45 @@ fn md5_block(state: &mut [u32; 4], block: &[u8; 64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn element(name: &str, index: u32, row: u32, col: u8, cols: u8, interp: u8, usage: u8) -> SigElement {
+        SigElement { name: name.into(), index, kind: 0, comp: 9, interp, row: Some(row), col, cols, usage, half: false }
+    }
+
+    /// The row order of a signature part, as (register, mask).
+    fn rows(part: &[u8]) -> Vec<(u32, u8)> {
+        let n = u32::from_le_bytes(part[..4].try_into().unwrap()) as usize;
+        (0..n).map(|i| (u32::from_le_bytes(part[8 + 32 * i + 20..][..4].try_into().unwrap()), part[8 + 32 * i + 24])).collect()
+    }
+
+    #[test]
+    fn rows_of_one_register_come_by_name_only_when_asked_and_only_where_that_differs() {
+        // NORMAL0 at (5, xyz) declared after TEXCOORD3 at (5, w): the console's own layout.
+        let mixed = [element("TEXCOORD", 2, 4, 0, 4, 2, 0), element("TEXCOORD", 3, 5, 3, 1, 2, 0), element("NORMAL", 0, 5, 0, 3, 2, 0)];
+        assert_eq!(rows(&signature_as(&mixed, true, false)), [(4, 0xf), (5, 0x7), (5, 0x8)]);
+        assert_eq!(rows(&signature_as(&mixed, true, true)), [(4, 0xf), (5, 0x8), (5, 0x7)]);
+        // Declared in column order: the same bytes either way.
+        let plain = [element("TEXCOORD", 0, 1, 0, 3, 2, 0), element("TEXCOORD", 4, 1, 3, 1, 2, 0), element("COLOR", 0, 0, 0, 4, 2, 0)];
+        for input in [false, true] {
+            assert_eq!(signature_as(&plain, input, true), signature_as(&plain, input, false));
+        }
+    }
+
+    #[test]
+    fn an_unread_input_takes_the_mode_of_the_read_input_of_its_row() {
+        let mut inputs = vec![
+            element("TEXCOORD", 3, 5, 3, 1, 2, 0),
+            element("NORMAL", 0, 5, 0, 3, 1, 0b100),
+            element("TEXCOORD", 5, 4, 0, 4, 2, 0),
+            element("TEXCOORD", 6, 6, 0, 2, 2, 0b11),
+            element("TEXCOORD", 7, 6, 2, 2, 1, 0b01),
+        ];
+        let before = inputs.clone();
+        unread_take_row_modes(&mut inputs);
+        assert_eq!(inputs[0].interp, 1);
+        // Read elements and rows without a read element keep theirs.
+        assert_eq!(inputs[1..], before[1..]);
+    }
 
     /// Original reference implementation (dynamic `sin()` + `Vec` allocations).
     fn hash_reference(data: &[u8]) -> [u8; 16] {

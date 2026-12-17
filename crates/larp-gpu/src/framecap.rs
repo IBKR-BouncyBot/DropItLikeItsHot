@@ -127,7 +127,7 @@ pub fn ask_pacing(pacing: Pacing) {
 fn cap_fps() -> f64 {
     static CAP: OnceLock<f64> = OnceLock::new();
     *CAP.get_or_init(|| {
-        let asked = std::env::var("LARP_FRAME_CAP")
+        let asked = dilih_core::env::var("LARP_FRAME_CAP")
             .ok()
             .or_else(|| ASKED_CAP.lock().unwrap_or_else(|e| e.into_inner()).clone())
             .unwrap_or_default();
@@ -164,7 +164,7 @@ pub const UNCAPPED_FPS: u32 = 300;
 pub fn pacing() -> Pacing {
     static PACING: OnceLock<Pacing> = OnceLock::new();
     *PACING.get_or_init(|| {
-        let pacing = match std::env::var("LARP_FRAME_PACING") {
+        let pacing = match dilih_core::env::var("LARP_FRAME_PACING") {
             Ok(v) => Pacing::of_env(&v),
             Err(_) => match ASKED_PACING.load(Relaxed) {
                 0 => Pacing::Cap,

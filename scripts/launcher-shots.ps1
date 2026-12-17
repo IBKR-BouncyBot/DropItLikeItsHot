@@ -15,10 +15,9 @@ if (-not (Test-Path $exe)) { throw "build the launcher first (scripts\build-laun
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('larp-launcher-shots-' + [Guid]::NewGuid().ToString('N'))
 $pkg = Join-Path $scratch 'dilih-stable'
 $game = Join-Path $scratch 'game'
-New-Item -ItemType Directory -Force (Join-Path $pkg 'bin\shader-replace'), $game, (Join-Path $pkg 'data') | Out-Null
+New-Item -ItemType Directory -Force (Join-Path $pkg 'bin'), $game, (Join-Path $pkg 'data') | Out-Null
 Copy-Item $exe $pkg
 New-Item -ItemType File (Join-Path $pkg 'bin\larp.exe') | Out-Null
-New-Item -ItemType File (Join-Path $pkg 'bin\shader-replace\0123456789abcdef.pixel.dxil') | Out-Null
 Copy-Item (Join-Path $repo 'crates\larp-hle\src\modules\gameinput\bindings.txt') (Join-Path $pkg 'bin\bindings.ini')
 New-Item -ItemType File (Join-Path $game 'game_scarlett_master.exe'), (Join-Path $game 'shaders.rpf') | Out-Null
 try {

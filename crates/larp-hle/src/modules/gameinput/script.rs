@@ -322,7 +322,7 @@ fn process_start() -> Instant {
 /// The host's input, with the script `LARP_INPUT_SCRIPT` names played on
 /// slot 0; the host's alone when it is unset, unreadable or has a bad line.
 pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
-    let Some(path) = std::env::var_os("LARP_INPUT_SCRIPT").filter(|p| !p.is_empty()) else {
+    let Some(path) = dilih_core::env::var_os("LARP_INPUT_SCRIPT").filter(|p| !p.is_empty()) else {
         return host;
     };
     let path = std::path::PathBuf::from(path);

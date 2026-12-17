@@ -20,78 +20,22 @@
 //! in [`super::FIXED`]), its fast-math passes, and its float, quad and guard passes.
 
 use super::super::{Attr, Bin, Const, FxHashMap, Inst, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred, successors};
-use super::{
-    BARRIERS, CFG, DIAMONDS, Effect, HEAP_HOIST, LINEAR, NARROW, SCAN, SELECT_TREES, WATERFALL, WAVE_UNIFORM, WIDE,
-    map_operands, resolve,
-};
+use super::{Effect, map_operands, resolve};
 
 mod lanes;
 mod scan;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 impl Module {
-    /// The passes of [`super::Module::optimise_in`]'s rounds: whether one changed anything.
-    pub(super) fn vodka_round(&mut self, passes: u32, wave32: bool) -> bool {
-        let mut changed = false;
-        if passes & SELECT_TREES != 0 {
-            changed |= self.simplify_select_trees();
-        }
-        if passes & CFG != 0 {
-            changed |= self.simplify_cfg();
-        }
-        if passes & WIDE != 0 {
-            changed |= self.coalesce_raw_loads();
-        }
-        if passes & HEAP_HOIST != 0 {
-            changed |= self.hoist_heap_handles();
-        }
-        if passes & WAVE_UNIFORM != 0 {
-            changed |= self.fold_uniform_wave_reads();
-        }
-        if passes & WATERFALL != 0 {
-            changed |= self.collapse_invariant_wave_waterfalls();
-        }
-        if passes & SCAN != 0 && wave32 {
-            changed |= self.rewrite_interval_scan_loops();
-        }
-        changed
-    }
-
-    /// [`super::DIAMONDS`] and [`super::LINEAR`], after the rounds.
-    pub(super) fn vodka_blocks(&mut self, passes: u32) {
-        if self.blocks.is_empty() {
-            return;
-        }
-        if passes & DIAMONDS != 0 {
-            self.fold_simple_diamonds();
-        }
-        if passes & LINEAR != 0 {
-            self.merge_linear_blocks();
-        }
-    }
-
-    /// [`super::NARROW`] and [`super::BARRIERS`], after dead code.
-    pub(super) fn vodka_last(&mut self, passes: u32) {
-        if self.blocks.is_empty() {
-            return;
-        }
-        if passes & NARROW != 0 {
-            self.narrow_raw_loads();
-        }
-        if passes & BARRIERS != 0 {
-            self.dedup_barriers();
-        }
-    }
-
     // ---- shared helpers ----
 
-    fn op_of(&self, v: V) -> Option<&Op> {
+    pub(super) fn op_of(&self, v: V) -> Option<&Op> {
         let V::Inst(i) = v else { return None };
         Some(&self.insts[i as usize].op)
     }
 
-    fn undef_value(&self, v: V) -> bool {
+    pub(super) fn undef_value(&self, v: V) -> bool {
         matches!(v, V::Const(c) if matches!(self.consts[c as usize].1, Const::Undef))
     }
 
@@ -165,7 +109,7 @@ impl Module {
 
     /// A `rawBufferLoad` through a read-only raw buffer view (`annotateHandle` kind 11, no
     /// UAV bit): the function, the arguments, and the annotated handle.
-    fn raw_srv_load(&self, i: u32) -> Option<(u32, &[V], V)> {
+    pub(super) fn raw_srv_load(&self, i: u32) -> Option<(u32, &[V], V)> {
         let Op::Call(f, args) = &self.insts[i as usize].op else {
             return None;
         };
@@ -326,8 +270,9 @@ impl Module {
             {
                 return self.split_byte_address(sum, next, terms, offset);
             }
+            // (or a sum the lowering made not to wrap, `LARP_SHIFTED_RAW`)
             if let Op::Bin(Bin::Add, a, b) = *op
-                && self.add_cannot_wrap(a, b)
+                && (self.add_cannot_wrap(a, b) || self.nowrap_add(at))
             {
                 self.split_byte_address(a, next, terms, offset);
                 return self.split_byte_address(b, next, terms, offset);
@@ -348,7 +293,7 @@ impl Module {
 
     /// A raw read's address as sorted terms, a constant, and whether it was under the
     /// host's 2 GiB clamp (`UMin(x, 0x7fff_ffc0)`, taken off: the read is clamped again).
-    fn raw_load_terms_offset(&self, v: V) -> Option<(Vec<V>, u32, bool)> {
+    pub(super) fn raw_load_terms_offset(&self, v: V) -> Option<(Vec<V>, u32, bool)> {
         if let Some(op) = self.op_of(v)
             && let Some((inner, 0x7fff_ffc0)) = self.umin_limit(op)
         {
@@ -397,7 +342,7 @@ impl Module {
     /// in one block, with no write between them and only their values used, are one read of
     /// up to 4 dwords, placed at the first of them. D3D12 checks each 32-bit component of a
     /// raw read against the view's bounds, so the dwords are those the reads gave.
-    fn coalesce_raw_loads(&mut self) -> bool {
+    pub(in crate::emit::bitcode) fn coalesce_raw_loads(&mut self) -> bool {
         let mut repl_extract: FxHashMap<(u32, u32), (V, u32)> = FxHashMap::default();
         let mut only_extract_uses = vec![true; self.insts.len()];
         for blk in &self.blocks {
@@ -639,7 +584,7 @@ impl Module {
     /// [`NARROW`]: a raw read whose values are taken only by component, of the components up
     /// to the last one taken: its mask ends there (the components before it stay, the first
     /// with them: D3D checks each against the bounds, so what is left reads the same).
-    fn narrow_raw_loads(&mut self) {
+    pub(in crate::emit::bitcode) fn narrow_raw_loads(&mut self) {
         let reached = self.reached();
         // Per instruction: the components 0-3 taken; 0xFF: a use other than one component
         // (the status, a join, an operand).
@@ -717,7 +662,7 @@ impl Module {
 
     /// [`BARRIERS`]: of two barriers in a row in one block with no memory access or call with
     /// an effect between them, the one whose flags the other's cover is left out.
-    fn dedup_barriers(&mut self) {
+    pub(in crate::emit::bitcode) fn dedup_barriers(&mut self) {
         let effects = self.effects();
         for b in 0..self.blocks.len() {
             if self.blocks[b].body.len() < 2 {
@@ -770,7 +715,7 @@ impl Module {
     /// [`CFG`]: a branch to one block both ways (its joins taking one value from it) is a
     /// jump; a block reached by one jump alone joins the block before it; jumps through empty
     /// blocks without joins go to where those lead (larpcity/larp#3758, by way of vodka).
-    fn simplify_cfg(&mut self) -> bool {
+    pub(in crate::emit::bitcode) fn simplify_cfg(&mut self) -> bool {
         let n = self.blocks.len();
         if n <= 1 {
             return false;
@@ -1125,7 +1070,7 @@ impl Module {
     /// between them (no division), one of them taking a value of an aggregate or the branch a
     /// test of a value below 0, and lead to one join: the arms run in the branching block and
     /// the join's values are selects there (OceanDrive 73a5cfdb78, by way of vodka).
-    fn fold_simple_diamonds(&mut self) {
+    pub(in crate::emit::bitcode) fn fold_simple_diamonds(&mut self) {
         for _ in 0..8 {
             if self.blocks.len() < 3 {
                 break;
@@ -1253,7 +1198,7 @@ impl Module {
 
     /// [`LINEAR`]: a block reached by one jump alone continues the block before it. Calls
     /// stay in order and every join after it takes the same value on the renamed edge.
-    fn merge_linear_blocks(&mut self) {
+    pub(in crate::emit::bitcode) fn merge_linear_blocks(&mut self) {
         if self.blocks.len() < 2 {
             return;
         }
@@ -1308,7 +1253,7 @@ impl Module {
     /// `select(c1, c2 | x, x)` is `(c1 & c2) | x`, and an operation both sides share comes
     /// out of the select (`select(c, k & a, k & b)` is `k & select(c, a, b)`, likewise `|`
     /// and a select of the same condition), where the inner value has no other use.
-    fn simplify_select_trees(&mut self) -> bool {
+    pub(in crate::emit::bitcode) fn simplify_select_trees(&mut self) -> bool {
         let mut any_changed = false;
         let i1_ty = self.int(1);
         for _ in 0..4 {

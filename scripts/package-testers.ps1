@@ -15,15 +15,17 @@
 # no path of this PC ends up in the programs; the script stops if one does. The package's own files (package\)
 # come from this script's checkout, so any commit can be packaged.
 #
-#   $env:LARP_SHADERS_DIR = 'C:/path/to/larp-shaders'
 #   powershell -ExecutionPolicy Bypass -File .\scripts\package-testers.ps1 -Branch dilih-stable [-Commit <rev>]
 #
 #   -Branch <name>  the branch to package (origin's when it has one, else the local one); named in BUILD.txt
 #   -Commit <rev>   a commit of that branch instead of its tip
-#   -Shaders include|exclude
-#                   include (the owner's decision, 2026-12-05): the compiled replacement shaders built from
-#                   LARP_SHADERS_DIR (larp's translations of the game's own shaders). exclude: an empty
-#                   bin\shader-replace (larp stops at its start without the folder); the translator's output runs.
+#   -InternalShaders
+#                   INTERNAL BUILDS ONLY, never for a release or a tester (owner, 2026-12-15: a package has no
+#                   replacement shader files; what they fixed is applied by the translator's rules by hash,
+#                   docs\dev\NATIVE-RULES.md). With it the compiled replacement shaders built from LARP_SHADERS_DIR
+#                   (edited translations of the game's own shaders) go into bin\shader-replace, the zip is named
+#                   -internal, and BUILD.txt says so. larp reads them only when told where:
+#                   LARP_SHADER_REPLACE=<package>\bin\shader-replace. Off by default: no folder, no file.
 #   -AtlasDir <folder>
 #                   the Atlas tables (atlas-effects.txt, atlas-cells.txt, atlas-textures.txt; default
 #                   %USERPROFILE%\larp-atlas), made from the game's own files: built into larp.exe compressed
@@ -42,13 +44,14 @@
 #   -KeepBuild      leave it
 #   -Out <folder>   where the package goes (default %USERPROFILE%\larp-packages)
 #
-# Never in the package: ray-tracing position fetch's preview runtime (D3D12-sm610, shader-replace-610; it is
+# Never in the package: replacement shaders (bin\shader-replace, any .dxil), ray-tracing position fetch's preview
+# runtime (D3D12-sm610, shader-replace-610; it is
 # off by default), game files, saves, caches, logs. The last step lists every file against an allowlist.
 # Run it only when no game runs (heavy.sh): a release build takes several GB of RAM.
 param(
     [string]$Branch = 'dilih-stable',
     [string]$Commit = '',
-    [ValidateSet('include', 'exclude')][string]$Shaders = 'include',
+    [switch]$InternalShaders,
     [string]$AtlasDir = (Join-Path $env:USERPROFILE 'larp-atlas'),
     [string]$Runtime = (Join-Path $env:USERPROFILE 'larp-play\bin'),
     [string]$VcRedist = '',
@@ -65,7 +68,10 @@ $Out = [IO.Path]::GetFullPath($Out)
 $BuildDir = [IO.Path]::GetFullPath($BuildDir)
 if ($Out.StartsWith($here, [StringComparison]::OrdinalIgnoreCase)) { throw "-Out must be outside the repository: $Out" }
 if ($BuildDir.StartsWith($env:USERPROFILE, [StringComparison]::OrdinalIgnoreCase)) { throw "-BuildDir must be outside $env:USERPROFILE" }
-if ($Shaders -eq 'include' -and -not $env:LARP_SHADERS_DIR) { throw '-Shaders include needs LARP_SHADERS_DIR (the shader sources the build compiles)' }
+if ($InternalShaders -and -not $env:LARP_SHADERS_DIR) { throw '-InternalShaders needs LARP_SHADERS_DIR (the shader sources the build compiles)' }
+# A package's build compiles no replacement shader (apps\larp\build.rs compiles what LARP_SHADERS_DIR names).
+$shadersDir = $env:LARP_SHADERS_DIR
+if (-not $InternalShaders) { Remove-Item Env:LARP_SHADERS_DIR -ErrorAction SilentlyContinue }
 foreach ($t in 'atlas-effects.txt', 'atlas-cells.txt', 'atlas-textures.txt') {
     if (-not (Test-Path -PathType Leaf (Join-Path $AtlasDir $t))) { throw "no $t in $AtlasDir (-AtlasDir): a package without the Atlas tables built in would lose the Atlas" }
 }
@@ -109,18 +115,31 @@ if (-not $VcRedist) {
     if (-not $VcRedist) { throw 'no Visual C++ redistributable in the installed Visual Studio: name one with -VcRedist' }
 }
 
-# larp.exe and the launcher, built in the checkout (larp's build also compiles the replacement shaders into
-# <checkout>\target\shader-replace, and makes the icon the launcher's build takes, target\icon\larp.ico).
+# larp.exe and the launcher, built in the checkout (larp's build makes the icon the launcher's build takes,
+# target\icon\larp.ico; with -InternalShaders it also compiles the replacement shaders into
+# <checkout>\target\shader-replace).
 # Source paths in the program's messages: the checkout's as '.', the cargo registry's as '~'.
 # Two programs of one commit (1.4): larp.exe for every x86-64 processor (target\), then larp-avx2.exe, the same built
 # with -C target-cpu=x86-64-v3 into its own target folder (target-v3\); the launcher starts larp-avx2.exe where the
 # processor has AVX2 (launcher\CpuLevel.cs). One after the other: both builds write target\shader-replace and
 # target\icon, and larp-avx2.exe must not be older than larp.exe (the launcher takes an older one as left over).
+# The version (the launcher's: 1.4.0.0 is 1.4, 1.4.1.0 is 1.4.1) and the release's label (its
+# AssemblyInformationalVersion, "1.5 RC1" for a playtest; the version when it has none). The label is built into
+# larp.exe (STABLE_PACKAGE_VERSION: F10's header and Version row say it) and names the package.
+$launcherCs = Get-Content -Raw (Join-Path $BuildDir 'launcher\Launcher.cs')
+$asm = [regex]::Match($launcherCs, 'AssemblyVersion\("(\d+)\.(\d+)\.(\d+)').Groups
+if (-not $asm[1].Success) { throw 'no AssemblyVersion in launcher\Launcher.cs' }
+$version = "$($asm[1].Value).$($asm[2].Value)" + $(if ($asm[3].Value -ne '0') { ".$($asm[3].Value)" } else { '' })
+$info = [regex]::Match($launcherCs, 'AssemblyInformationalVersion\("([^"]+)"\)')
+$label = if ($info.Success -and $info.Groups[1].Value.Trim()) { $info.Groups[1].Value.Trim() } else { $version }
+if ($label -notmatch '^[0-9A-Za-z. -]+$') { throw "the release label '$label' (launcher\Launcher.cs) has characters a file name cannot take" }
+$fileLabel = $label -replace ' ', '-'
 $remap = "--remap-path-prefix=$($env:USERPROFILE)=~ --remap-path-prefix=$BuildDir=."
 $env:LARP_ATLAS_DIR = $AtlasDir   # (crates\larp-gpu\build.rs: the build fails if the tables are not there)
 Push-Location $BuildDir
 $ErrorActionPreference = 'Continue'   # (cargo writes its progress to the error stream)
 try {
+    $env:STABLE_PACKAGE_VERSION = $label
     $env:RUSTFLAGS = $remap
     & cargo build --release --locked -p larp --target-dir (Join-Path $BuildDir 'target'); $built = $LASTEXITCODE
     if ($built -eq 0) {
@@ -128,7 +147,7 @@ try {
         & cargo build --release --locked -p larp --target-dir (Join-Path $BuildDir 'target-v3'); $builtV3 = $LASTEXITCODE
     }
 }
-finally { Pop-Location; Remove-Item Env:RUSTFLAGS, Env:LARP_ATLAS_DIR; $ErrorActionPreference = 'Stop' }
+finally { Pop-Location; Remove-Item Env:RUSTFLAGS, Env:LARP_ATLAS_DIR, Env:STABLE_PACKAGE_VERSION -ErrorAction SilentlyContinue; if ($shadersDir) { $env:LARP_SHADERS_DIR = $shadersDir }; $ErrorActionPreference = 'Stop' }
 if ($built -ne 0) { throw 'larp did not build' }
 if ($builtV3 -ne 0) { throw 'larp (x86-64-v3) did not build' }
 $larp = Join-Path $BuildDir 'target\release\larp.exe'
@@ -154,12 +173,9 @@ foreach ($exe in $larp, $larpV3, $launcher) {
     if ($hit) { throw "$exe holds a path of this PC's user ($($hit.Value)...)" }
 }
 
-# dilih-stable-<version>.zip (the launcher's version: 1.4.0.0 is 1.4, 1.4.1.0 is 1.4.1) with one top folder, dilih-stable,
-# in <Out>\dilih-stable-<version>-<commit>\.
-$asm = [regex]::Match((Get-Content -Raw (Join-Path $BuildDir 'launcher\Launcher.cs')), 'AssemblyVersion\("(\d+)\.(\d+)\.(\d+)').Groups
-if (-not $asm[1].Success) { throw 'no AssemblyVersion in launcher\Launcher.cs' }
-$version = "$($asm[1].Value).$($asm[2].Value)" + $(if ($asm[3].Value -ne '0') { ".$($asm[3].Value)" } else { '' })
-$name = "dilih-stable-$version-$commitShort"
+# dilih-stable-<label>.zip with one top folder, dilih-stable, in <Out>\dilih-stable-<label>-<commit>\ (the label's
+# spaces as '-': 1.5-RC1; $version and $label above).
+$name = "dilih-stable-$fileLabel-$commitShort"
 $work = Join-Path $Out $name
 $dir = Join-Path $work 'dilih-stable'
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
@@ -167,7 +183,7 @@ New-Item -ItemType Directory $work | Out-Null
 $bin = Join-Path $dir 'bin'
 New-Item -ItemType Directory $dir | Out-Null
 Copy-Item (Join-Path $here 'package\*') $dir -Recurse
-foreach ($d in 'D3D12', 'dlss', 'fsr', 'streamline', 'shader-replace', 'fonts') { New-Item -ItemType Directory -Force (Join-Path $bin $d) | Out-Null }
+foreach ($d in 'D3D12', 'dlss', 'fsr', 'streamline', 'fonts') { New-Item -ItemType Directory -Force (Join-Path $bin $d) | Out-Null }
 # The overlay's fonts (SIL OFL 1.1; licenses\fonts): the official files get-runtime.ps1 pins, by the same SHA-256.
 $fontSha = [ordered]@{
     'ChakraPetch-SemiBold.ttf' = '45264DE3204DDBD5FB3E14A2402ACD5C630D16650AE5FC221D2C52DA46A6734B'
@@ -215,15 +231,19 @@ $lic = Join-Path $bin 'licenses'
 foreach ($part in 'D3D12', 'dlss', 'fsr', 'vcruntime', 'sdl', 'streamline', 'fonts', 'fontdue', 'libdeflate') {
     if (-not (Get-ChildItem -File (Join-Path $lic $part) -ErrorAction SilentlyContinue)) { throw "no licence text in package\bin\licenses\$part" }
 }
-New-Item -ItemType Directory -Force (Join-Path $lic 'd3d12ma'), (Join-Path $lic 'nis'), (Join-Path $lic 'native-truekeys') | Out-Null
+New-Item -ItemType Directory -Force (Join-Path $lic 'd3d12ma'), (Join-Path $lic 'nis'), (Join-Path $lic 'native-truekeys'), (Join-Path $lic 'ffx-denoiser') | Out-Null
 Copy-Item (Join-Path $BuildDir 'crates\larp-gpu\d3d12ma\LICENSE.txt'), (Join-Path $BuildDir 'crates\larp-gpu\d3d12ma\NOTICES.txt') (Join-Path $lic 'd3d12ma')
 Copy-Item (Join-Path $BuildDir 'crates\larp-gpu\src\nis\LICENSE.txt') (Join-Path $lic 'nis')
+# AMD FidelityFX Denoiser 1.2 (MIT): the reflection passes in larp.exe (LARP_OWN_DENOISER; third-party\ffx-denoiser).
+Copy-Item (Join-Path $BuildDir 'third-party\ffx-denoiser\LICENSE.txt') (Join-Path $lic 'ffx-denoiser')
 # Night6767's native-truekeys (MIT): the native keyboard and mouse in larp.exe (crates\larp-hle\src\native_input.rs).
 Copy-Item (Join-Path $BuildDir 'crates\larp-hle\native-truekeys-LICENSE.txt') (Join-Path $lic 'native-truekeys\LICENSE.txt')
 
-# Replacement shaders: the outputs of today's sources only (the build never deletes an output whose source went).
+# Replacement shaders: none in a package. -InternalShaders (internal builds only): the outputs of today's sources
+# (the build never deletes an output whose source went).
 $shaderCount = 0
-if ($Shaders -eq 'include') {
+if ($InternalShaders) {
+    New-Item -ItemType Directory -Force (Join-Path $bin 'shader-replace') | Out-Null
     $replaceSrc = Join-Path $env:LARP_SHADERS_DIR 'replace'
     $compiled = Join-Path $BuildDir 'target\shader-replace'
     foreach ($src in Get-ChildItem -File (Join-Path $replaceSrc '*.hlsl')) {
@@ -243,8 +263,9 @@ if ($Shaders -eq 'include') {
     # 1.4: replace-lamp (the lamp shadow fix) and replace-leaf (the sun shadows' alpha test), both on by default.
     # 1.4.1: replace-vodka (VODKA's replacements, LARP_VODKA_SHADERS, on by default, =0 turns it off) and
     # replace-fast (the twins without `precise`, LARP_FAST_REPLACE=1, off by default); only their compiled .dxil ship.
+    # Rework: no replace-novig any more (Vignette Off is the translator's rule; the .novig files are not read).
     $variantCount = 0
-    foreach ($v in 'replace-hdr', 'replace-atlas', 'replace-novig', 'replace-lamp', 'replace-leaf', 'replace-vodka', 'replace-fast') {
+    foreach ($v in 'replace-hdr', 'replace-atlas', 'replace-lamp', 'replace-leaf', 'replace-vodka', 'replace-fast') {
         $vsrc = Join-Path $env:LARP_SHADERS_DIR $v
         if (-not (Test-Path $vsrc)) { continue }
         foreach ($src in Get-ChildItem -File (Join-Path $vsrc '*.hlsl')) {
@@ -261,7 +282,7 @@ $today = Get-Date
 @(
     "Written offer for source code (GNU General Public License version 3, section 6(b))"
     ''
-    "This package holds dilih-stable $version, built $($today.ToString('yyyy-MM-dd')) from commit $full ($Branch). It is"
+    "This package holds dilih-stable $label, built $($today.ToString('yyyy-MM-dd')) from commit $full ($Branch). It is"
     'larp by CNF (GPL-3.0) with changes by DropItLikeItsHot; CREDITS.md names every project it'
     'comes from. bin\larp.exe, bin\larp-avx2.exe and dilih-stable.exe are licensed under the GNU General Public License, version 3'
     'or (at your option) any later version; the full text is in LICENSE.'
@@ -287,10 +308,10 @@ $today = Get-Date
 
 function Get-Version([string]$file) { (Get-Item (Join-Path $bin $file)).VersionInfo.FileVersion }
 @(
-    "dilih-stable $version, package $name"
+    "dilih-stable $label, package $name"
     "Built $($today.ToString('yyyy-MM-dd HH:mm')) from branch $Branch, commit $full ($commitDate), in a clean checkout."
     "Packaged by scripts\package-testers.ps1 of commit $scriptCommit."
-    "Replacement shaders: $(if ($Shaders -eq 'include') { "included ($shaderCount in bin\shader-replace, plus $variantCount HDR / shadow-atlas / no-vignette / lamp / leaf variants)" } else { 'not included (bin\shader-replace is empty: the translator''s output runs for those programs)' })"
+    "Replacement shaders: $(if ($InternalShaders) { "INTERNAL BUILD, NOT FOR DISTRIBUTION: $shaderCount in bin\shader-replace plus $variantCount variants, read only with LARP_SHADER_REPLACE=<this folder>\bin\shader-replace" } else { 'none (native rules)' })"
     'Programs: bin\larp.exe for every x86-64 processor; bin\larp-avx2.exe the same, built with -C target-cpu=x86-64-v3 (AVX2), which the launcher starts where the processor has it (Settings > Advanced > CPU build).'
     'Ray-tracing position fetch: off, and its preview runtime is not in the package.'
     'VISE: not included; Add-ons > VISE > Install downloads the newest release (github.com/letilav0/VISE, MIT) when asked. The autosave script is in bin\vise-scripts.'
@@ -303,15 +324,15 @@ function Get-Version([string]$file) { (Get-Item (Join-Path $bin $file)).VersionI
 $files = Get-ChildItem -Recurse -File $dir
 $rel = $files | ForEach-Object { $_.FullName.Substring($dir.Length + 1) }
 $bad = @(Test-PackageLayout $dir)
+# (an internal build's own shader files are the one thing the layout refuses that it may hold)
+if ($InternalShaders) { $bad = @($bad | Where-Object { $_ -notmatch '^(not for a tester package: bin\\shader-replace\\[0-9a-f]{16}\.[a-z.]+|a bin\\shader-replace folder: .*)$' }) }
 if ($bad) { throw "not a tester package: $($bad -join '; ')" }
-if ($Shaders -eq 'exclude' -and ($rel -like 'bin\shader-replace\*')) { throw 'replacement shaders in an -Shaders exclude package' }
 
-$zip = Join-Path $work "dilih-stable-$version.zip"
+$zip = Join-Path $work "dilih-stable-$fileLabel$(if ($InternalShaders) { '-internal' }).zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 # Entry names with '/', as zip has them (.NET Framework writes '\' unless told).
 [AppContext]::SetSwitch('Switch.System.IO.Compression.ZipFile.UseBackslash', $false)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-# CreateFromDirectory keeps the empty bin\shader-replace of an exclude package (larp stops without it).
 [IO.Compression.ZipFile]::CreateFromDirectory($dir, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
 # SHA256SUMS.txt beside the zip, in sha256sum's format (lower-case hash, two spaces, the name; LF), for the
 # release page: `sha256sum -c SHA256SUMS.txt`, or PowerShell's Get-FileHash against the line. (Nipeno's PR, e74722d7.)

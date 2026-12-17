@@ -156,7 +156,7 @@ fn parse(var: impl Fn(&str) -> Option<String>) -> Settings {
 fn settings() -> &'static Settings {
     static SETTINGS: OnceLock<Settings> = OnceLock::new();
     SETTINGS.get_or_init(|| {
-        let s = parse(|name| std::env::var(name).ok());
+        let s = parse(|name| dilih_core::env::var(name).ok());
         if s.on() {
             tracing::info!(
                 luma_sharpen = s.sharpen,

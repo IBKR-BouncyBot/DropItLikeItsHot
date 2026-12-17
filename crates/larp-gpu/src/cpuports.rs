@@ -355,13 +355,20 @@ mod live_tests {
     /// read their environment again when it names them no more.
     #[test]
     fn converted_switches_flip_through_the_live_table() {
-        let flips: [(&live::Switch, fn() -> bool); 6] = [
+        let flips: [(&live::Switch, fn() -> bool); 13] = [
             (&live::LOCK_TRIMS, super::lock_trims),
             (&live::MIPS_SEND_FAST, super::mips_send_fast),
             (&live::PIPELINE_WAIT_BOOST, super::pipeline_wait_boost),
             (&live::PRESENT_FAST, crate::perf_flags::present_fast),
             (&live::UPLOAD_POOL, crate::host::uploadpool::on),
             (&live::DESC_SWEEP_OUTSIDE, crate::descriptor::stage::sweep_outside),
+            (&live::NATIVE_DRAWS_LIVE, crate::shader_replace::native_live),
+            (&live::TABLE_WORDS_LIVE, crate::descriptor::words::live_on),
+            (&live::MESH_FOLD_LIVE, crate::meshfold::live_on),
+            (&live::TILED_CB_LOCAL_LIVE, crate::tiledcb::live_on),
+            (&live::OPT_SKIP_UNTOUCHED_LISTS, crate::perf_flags::skip_untouched_lists),
+            (&live::LMB_PASSES_LIVE, crate::lmbpasses::live_on),
+            (&live::OWN_DENOISER_LIVE, crate::denoise::live_on),
         ];
         for (switch, read) in flips {
             let env = read();

@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+dilih-core.workspace = true
 # Tracy 0.14.1, the protocol of the profiler this is read with: the client
 # crate 0.19.0 and its sys crate 0.30.x bundle that version
 # (`tracy/common/TracyVersion.hpp`; the crates' README table). The sys crate

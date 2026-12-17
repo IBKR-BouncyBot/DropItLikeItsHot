@@ -24,7 +24,7 @@ use super::*;
 fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = match std::env::var("LARP_COPY_SCATTER").as_deref() {
+        let mode = match dilih_core::env::var("LARP_COPY_SCATTER").as_deref().map(str::trim) {
             Ok("1") => 1,
             Ok("2") => 2,
             _ => 0,
@@ -45,7 +45,7 @@ pub(crate) fn on() -> bool {
 /// bytes at most (default: any), larger ones by the copy engine.
 pub(crate) fn takes(len: u64) -> bool {
     static MAX: OnceLock<u64> = OnceLock::new();
-    len <= *MAX.get_or_init(|| std::env::var("LARP_COPY_SCATTER_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(u64::MAX))
+    len <= *MAX.get_or_init(|| dilih_core::switch::num::<u64>("LARP_COPY_SCATTER_MAX").unwrap_or(u64::MAX))
 }
 
 /// Whether the copy queue is a compute queue (`LARP_COPY_SCATTER=1`).

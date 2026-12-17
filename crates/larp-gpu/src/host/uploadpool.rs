@@ -50,7 +50,7 @@ pub(crate) fn on() -> bool {
 fn on_env() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = on_from(std::env::var_os("LARP_UPLOAD_POOL").as_deref());
+        let on = on_from(dilih_core::env::var_os("LARP_UPLOAD_POOL").as_deref());
         if on {
             tracing::info!(
                 "LARP_UPLOAD_POOL (on by default, =0 turns it off): upload buffers of 64 KiB to 32 MiB kept for reuse \

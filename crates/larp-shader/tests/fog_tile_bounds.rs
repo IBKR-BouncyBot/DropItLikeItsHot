@@ -176,7 +176,7 @@ fn largest_fog_grid_keeps_both_lists_addressable() {
 fn fog_early_exits_skip_no_barrier() {
     const LEN: usize = 2240;
     const FNV: u64 = 0x344d_95a2_00f6_26b7;
-    let Some(path) = std::env::var_os("LARP_CREATED_SHADERS") else {
+    let Some(path) = dilih_core::env::var_os("LARP_CREATED_SHADERS") else {
         return;
     };
     let file = std::fs::read(path).unwrap();

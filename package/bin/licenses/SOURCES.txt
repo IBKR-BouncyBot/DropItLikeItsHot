@@ -31,6 +31,12 @@ vcruntime\ - bin\msvcp140.dll, bin\vcruntime140.dll, bin\vcruntime140_1.dll
 d3d12ma\, nis\ - compiled into bin\larp.exe
   D3D12 Memory Allocator (AMD, MIT) and NVIDIA Image Scaling (NVIDIA, MIT), from larp's source.
 
+ffx-denoiser\ - compiled into bin\larp.exe (shader source, compiled by the system's compiler when first used)
+  AMD FidelityFX Denoiser 1.2, the reflection denoiser's five header files (AMD, MIT), unchanged, from
+  https://github.com/GPUOpen-Effects/FidelityFX-Denoiser at commit d7dfecbabe7b9523b14e7b067216e06b86e8d189
+  (ffx-reflection-dnsr/); LICENSE.txt is that repository's. One of the files carries a second MIT notice inside
+  it (Playdead, 2015, for its history clipping function).
+
 sdl\ - bin\SDL3.dll
   Simple DirectMedia Layer 3.4.22 (zlib licence), from the official release SDL3-3.4.22-win32-x64.zip:
   https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22 (LICENSE.txt from that archive).

@@ -106,10 +106,6 @@ const PULSE_MIN_US: u64 = 60_000;
 const PULSE_MIN_POLLS: u32 = 2;
 const PULSE_MAX_US: u64 = 150_000;
 
-fn var_is(name: &str, value: &str) -> bool {
-    std::env::var(name).is_ok_and(|v| v.trim() == value)
-}
-
 /// What the mouse does on the world map (`LARP_MAP_MOUSE`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MapMouse {
@@ -132,7 +128,7 @@ fn map_mouse(value: Option<&str>) -> MapMouse {
 }
 
 static MODE: LazyLock<MapMouse> =
-    LazyLock::new(|| map_mouse(std::env::var("LARP_MAP_MOUSE").ok().as_deref()));
+    LazyLock::new(|| map_mouse(dilih_core::env::var("LARP_MAP_MOUSE").ok().as_deref()));
 static ON: LazyLock<bool> =
     LazyLock::new(|| crate::modules::gameinput::mnk_enabled() && *MODE != MapMouse::Off);
 
@@ -141,12 +137,10 @@ static ON: LazyLock<bool> =
 pub(crate) fn wheel_only() -> bool {
     *ON && *MODE == MapMouse::Wheel
 }
-static WHEEL_INVERT: LazyLock<bool> = LazyLock::new(|| var_is("LARP_MAP_WHEEL_INVERT", "1"));
-static DRAG_INVERT: LazyLock<bool> = LazyLock::new(|| var_is("LARP_MAP_DRAG_INVERT", "1"));
+static WHEEL_INVERT: LazyLock<bool> = LazyLock::new(|| dilih_core::switch::on("LARP_MAP_WHEEL_INVERT"));
+static DRAG_INVERT: LazyLock<bool> = LazyLock::new(|| dilih_core::switch::on("LARP_MAP_DRAG_INVERT"));
 static DRAG_SENS: LazyLock<f32> = LazyLock::new(|| {
-    std::env::var("LARP_MAP_DRAG_SENS")
-        .ok()
-        .and_then(|v| v.trim().parse::<f32>().ok())
+    dilih_core::switch::num::<f32>("LARP_MAP_DRAG_SENS")
         .filter(|v| v.is_finite())
         .unwrap_or(DEFAULT_MAP_DRAG_SENS)
         .clamp(MIN_MAP_DRAG_SENS, MAX_MAP_DRAG_SENS)

@@ -155,7 +155,7 @@ fn parse_places(text: Option<&str>) -> Places {
 
 fn places() -> Places {
     static P: OnceLock<Places> = OnceLock::new();
-    *P.get_or_init(|| parse_places(std::env::var("LARP_GAME_TAA_VIEWS").ok().as_deref()))
+    *P.get_or_init(|| parse_places(dilih_core::env::var("LARP_GAME_TAA_VIEWS").ok().as_deref()))
 }
 
 /// Which of `seen` are the output, the motion vectors and the depth: the places named, else the

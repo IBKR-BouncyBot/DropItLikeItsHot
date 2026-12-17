@@ -33,8 +33,7 @@ pub(super) enum ControlsMode {
 pub(super) fn controls_mode() -> ControlsMode {
     static MODE: OnceLock<ControlsMode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let v = std::env::var("LARP_CONTROLS")
-            .or_else(|_| std::env::var("DARNER_CONTROLS"))
+        let v = dilih_core::env::var("LARP_CONTROLS")
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
@@ -137,7 +136,7 @@ fn load_config() -> &'static Bindings {
         if let Ok(exe) = std::env::current_exe() {
             // `LARP_CONTROLS_INI` (the path the gamingwithhomie launcher templates set) first.
             let candidates = [
-                std::env::var_os("LARP_CONTROLS_INI").map(std::path::PathBuf::from),
+                dilih_core::env::var_os("LARP_CONTROLS_INI").map(std::path::PathBuf::from),
                 exe.parent()
                     .and_then(|p| p.parent())
                     .map(|r| r.join("controls.ini")),
@@ -158,26 +157,22 @@ fn load_config() -> &'static Bindings {
                 }
             }
         }
-        let env = |name: &str| {
-            std::env::var(format!("LARP_{name}"))
-                .or_else(|_| std::env::var(format!("DARNER_{name}")))
-        };
         let truthy = |v: &str| v == "1" || v.eq_ignore_ascii_case("true");
 
         // controls.ini over the environment.
         let sens = custom
             .get("sensitivity")
             .cloned()
-            .or_else(|| env("MOUSE_SENS").ok())
+            .or_else(|| dilih_core::env::var("LARP_MOUSE_SENS").ok())
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.05)
             .unwrap_or(1.0);
         let invert_y = custom.get("invert_y").map_or_else(
-            || env("MOUSE_INVERT_Y").is_ok_and(|v| v.trim() == "1"),
+            || dilih_core::switch::on("LARP_MOUSE_INVERT_Y"),
             |v| truthy(v),
         );
         let wheel_inv = custom.get("wheel_invert").map_or_else(
-            || env("WHEEL_SCROLL_INVERT").is_ok_and(|v| v.trim() == "1"),
+            || dilih_core::switch::on("LARP_WHEEL_SCROLL_INVERT"),
             |v| truthy(v),
         );
         SENS_BITS.store(sens.to_bits(), Ordering::Relaxed);

@@ -15,6 +15,7 @@ pub(crate) mod host;
 pub(crate) mod keptsweep;
 mod setnames;
 pub(crate) mod stage;
+pub(crate) mod words;
 #[cfg(test)]
 mod viewbench;
 
@@ -794,7 +795,7 @@ fn constant_of(i: u32, generation: u32) -> View {
 pub(crate) fn canonical_placed(unordered: bool, resource: [u32; 14], mut desc: [u32; 16]) -> ([u32; 14], [u32; 16]) {
     const BUFFER: u32 = 1;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("LARP_PLACED_PADDING").is_none_or(|v| v != "0")) {
+    if !*ON.get_or_init(|| dilih_core::switch::on("LARP_PLACED_PADDING")) {
         return (resource, desc);
     }
     if !unordered {
@@ -864,7 +865,7 @@ fn mip_words(shape: u32, handle: u64) -> [u32; 2] {
 fn ownerless_cap() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        let cap = match std::env::var("LARP_OWNERLESS_VIEWS").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        let cap = match dilih_core::switch::num::<usize>("LARP_OWNERLESS_VIEWS") {
             Some(1) => 1 << 20,
             Some(n) => n,
             None if entries::trim() => 1 << 20,
@@ -1893,7 +1894,7 @@ fn placed_record(handle: u64, view: View) {
     // title's create always makes the slot (gamingwithhomie/larp a398502ab,
     // #939). `LARP_PLACED_REMAKE=0`: only a changed record makes it.
     static REMAKE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *REMAKE.get_or_init(|| std::env::var_os("LARP_PLACED_REMAKE").is_none_or(|v| v != "0"))
+    if *REMAKE.get_or_init(|| dilih_core::switch::on("LARP_PLACED_REMAKE"))
         && let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
     {

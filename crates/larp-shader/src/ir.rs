@@ -584,7 +584,7 @@ pub(crate) fn unspill_fallback() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let set = *ON.get_or_init(|| std::env::var_os("LARP_UNSPILL_FALLBACK").is_some_and(|v| v == "1"));
+    let set = *ON.get_or_init(|| dilih_core::switch::on("LARP_UNSPILL_FALLBACK"));
     set || tiled_guard_whole()
 }
 
@@ -600,7 +600,7 @@ pub(crate) fn tiled_guard_whole() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| tiled_guard_whole_of(std::env::var("LARP_TILED_GUARD").ok().as_deref()))
+    *ON.get_or_init(|| tiled_guard_whole_of(dilih_core::env::var("LARP_TILED_GUARD").ok().as_deref()))
 }
 
 /// Whether `value` of `LARP_TILED_GUARD` asks for the whole guard: `whole`, any case.

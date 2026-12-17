@@ -334,7 +334,7 @@ pub fn view_title_limit() -> u32 {
 /// NoxVI; GPL-3.0).
 fn flags_exact() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_SHADER_FLAGS_EXACT").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SHADER_FLAGS_EXACT"))
 }
 
 pub(crate) struct Shader {
@@ -362,6 +362,9 @@ pub(crate) struct Shader {
     /// Root UAVs (raw buffers) read or written, likewise.
     pub root_uavs: Vec<(u8, V)>,
     pub flags: u64,
+    /// Byte offsets the lowering made at or below 0x7fff_ffc0 itself (`LARP_SHIFTED_RAW`,
+    /// `Lower::shifted_raw`; empty without it): [`Self::op`] bounds them no more.
+    pub(crate) clamped: std::collections::HashSet<V>,
     /// Every UAV heap handle is rasterizer ordered (`by_hash::ORDERED_VIEWS`).
     pub ordered_views: bool,
     /// A compute shader with this thread-group size.
@@ -452,6 +455,7 @@ impl Shader {
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
             flags: 0,
+            clamped: Default::default(),
             ordered_views: false,
             threads: None,
             wave_size: None,
@@ -541,7 +545,7 @@ impl Shader {
                 let at = if opcode == 78 { 2 } else { 1 };
                 let most = if matches!(opcode, 68 | 69) { 0x07ff_ffff } else { 0x7fff_ffc0 };
                 let i32t = self.t.i32;
-                if args.len() > at && self.m.type_of(args[at]) == i32t {
+                if args.len() > at && self.m.type_of(args[at]) == i32t && !(most == 0x7fff_ffc0 && self.clamped.contains(&args[at])) {
                     let last = self.m.i32(most);
                     let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[args[at], last]);
                     if args.len() <= bounded_stack.len() {
@@ -671,6 +675,15 @@ impl Shader {
         let h = self.annotate(block, h, 16, 0);
         self.flags |= flags::RAW_BUFFERS | flags::RAYTRACING_TIER_1_1;
         self.root_srvs.push((slot, h));
+        h
+    }
+
+    /// The handle of the ray-tracing structure the view heap shows at `index` (uniform: a
+    /// scalar load's), in `block`, clamped as every heap view is ([`Self::heap_handle`]).
+    pub fn rtas_heap_handle(&mut self, block: usize, index: V) -> V {
+        // (shape 16: a ray-tracing structure)
+        let h = self.heap_handle(block, index, false, false, (16, 0));
+        self.flags |= flags::RAW_BUFFERS | flags::RAYTRACING_TIER_1_1;
         h
     }
 
@@ -872,6 +885,39 @@ impl Shader {
         self.op(block, "discard", Attr::NoUnwind, self.t.void, 82, &[kill]);
     }
 
+    /// `LARP_MESH_FOLD` ([`super::bitcode::opt::mesh_fold`]; `dyn` by default on an NVIDIA card,
+    /// off on any other): on a host of
+    /// 32-lane waves, a triangle mesh program of 64, 96 or 128 threads whose lanes never
+    /// interact declares 32 and loops over its body. What it did is left for
+    /// [`super::mesh_fold_last`].
+    pub(crate) fn fold_mesh(&mut self, passes: u32) -> bool {
+        use super::bitcode::opt::{self, mesh_fold};
+        let Some(mode) = mesh_fold::mesh_fold() else { return false };
+        let (Some(mesh), Some([threads, 1, 1])) = (self.mesh, self.threads) else { return false };
+        if passes & opt::FOLD == 0 || !super::host_uses_wave32() || mesh.topology != 2 || !matches!(threads, 64 | 96 | 128) {
+            return false;
+        }
+        let made = if self.lds_dwords != 0 || self.lds.is_some() {
+            Err("group memory")
+        } else if self.wave_size.is_some_and(|w| w != 32) {
+            Err("requires waves of another size")
+        } else {
+            self.m.fold_mesh(threads / 32, mode)
+        };
+        let result = made.map(|(l, plain)| {
+            let hoisted = match mode {
+                mesh_fold::Mode::V1 => 0,
+                mesh_fold::Mode::V2 => self.m.hoist_folded_reads(&l),
+                mesh_fold::Mode::Dyn => self.m.hoist_folded_reads_dyn(&l),
+            };
+            self.m.fold_cleanup(passes & (opt::FOLD | opt::DEAD | opt::LOADS));
+            self.threads = Some([32, 1, 1]);
+            mesh_fold::Folded { threads, plain, trips: l.trips, hoisted: hoisted as u32 }
+        });
+        mesh_fold::said(result);
+        result.is_ok()
+    }
+
     /// The finished container.
     pub fn finish(mut self) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
@@ -886,7 +932,7 @@ impl Shader {
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
-        let passes = super::shader_opt() & super::bitcode::opt::MODULE;
+        let mut sel = super::bitcode::passes::Selection::from_switches();
         // `LARP_RR_RT_BLEND` (`super::by_hash::rt_temporal_blend_cap`): the reflection denoiser's
         // adjustments, then folding and dead code so the history reads they leave go.
         let mut adjusted = 0usize;
@@ -896,12 +942,15 @@ impl Shader {
         if let Some(cap) = RT_TEMPORAL_CAP.get() {
             adjusted += self.m.cap_rt_temporal_resolve(cap);
         }
-        let passes = if adjusted > 0 { passes | super::bitcode::opt::FOLD | super::bitcode::opt::DEAD } else { passes };
-        if passes != 0 {
+        if adjusted > 0 {
+            sel.mask |= super::bitcode::opt::FOLD | super::bitcode::opt::DEAD;
+        }
+        if sel.mask != 0 {
+            self.m.set_pixel(self.pixel);
             // (`SCAN` asks for a compute program that requires waves of 32.)
             let wave32 = self.threads.is_some() && self.mesh.is_none() && self.wave_size == Some(32);
             // What the shader is, for the D2 passes (`LARP_SHADER_D2`; with it off not read).
-            let ctx = if super::shader_d2() {
+            let ctx = if sel.d2 {
                 super::bitcode::opt::OptContext {
                     is_compute: self.threads.is_some() && self.mesh.is_none() && self.geometry.is_none(),
                     is_mesh: self.mesh.is_some(),
@@ -914,7 +963,8 @@ impl Shader {
             } else {
                 super::bitcode::opt::OptContext::default()
             };
-            self.m.optimise_full(passes, wave32, &ctx);
+            self.m.run_passes(&sel, wave32, &ctx);
+            self.fold_mesh(sel.mask);
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::WAVE_OPS, used.wave_ops),
@@ -939,7 +989,7 @@ impl Shader {
                 }
             }
             // `SCAN`'s lookup is made of wave operations.
-            if passes & super::bitcode::opt::SCAN != 0 && used.wave_ops {
+            if sel.mask & super::bitcode::opt::SCAN != 0 && used.wave_ops {
                 self.flags |= flags::WAVE_OPS;
             }
         }
@@ -1166,6 +1216,9 @@ impl Shader {
             self.m.named_md("dx.viewIdState", vec![view_node]);
         }
 
+        if self.pixel && container::signature_valid() {
+            container::unread_take_row_modes(&mut self.inputs);
+        }
         let sigs = if graphics {
             let ins = self.signature_md(self.inputs.clone());
             let outs = self.signature_md(self.outputs.clone());
@@ -1507,7 +1560,7 @@ pub(crate) fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
 /// A new salt for each cold run; unset again for normal play.
 fn dxil_ident() -> &'static str {
     static IDENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    IDENT.get_or_init(|| salted_ident(std::env::var("LARP_DXIL_SALT").ok().as_deref()))
+    IDENT.get_or_init(|| salted_ident(dilih_core::env::var("LARP_DXIL_SALT").ok().as_deref()))
 }
 
 /// [`dxil_ident`] for a value of `LARP_DXIL_SALT` (unset, empty or `0`: none).

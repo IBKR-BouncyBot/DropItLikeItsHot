@@ -24,7 +24,7 @@ fn minutes(value: Option<&str>) -> Option<u32> {
 fn interval() -> Option<Duration> {
     static ON: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let m = minutes(std::env::var("LARP_FRAME_RESET_MINUTES").ok().as_deref())?;
+        let m = minutes(dilih_core::env::var("LARP_FRAME_RESET_MINUTES").ok().as_deref())?;
         tracing::info!(minutes = m, "periodic frame reset (LARP_FRAME_RESET_MINUTES): the title's frame reset every {m} min");
         Some(Duration::from_secs(u64::from(m) * 60))
     })

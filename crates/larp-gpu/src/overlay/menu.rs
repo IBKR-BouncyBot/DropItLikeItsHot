@@ -407,7 +407,7 @@ mod tests {
             rows: (0..9)
                 .map(|i| MenuRow { label: format!("Row {i}"), tags: vec![Tag::Restart, Tag::Untested], value: "default (title)".into(), arrows: i != 3, idle: (i == 3).then(|| "needs an upscaler".into()) })
                 .collect(),
-            footnote: "Some settings are hidden: DEV=1 in the launcher's Further switches shows all.".into(),
+            footnote: "A line under the last row.".into(),
             selected: 2,
             top: 1,
             editing: true,
@@ -486,7 +486,7 @@ mod preview {
     #[test]
     #[ignore]
     fn preview() {
-        let Some(dir) = std::env::var_os("LARP_OVERLAY_PREVIEW").map(std::path::PathBuf::from) else { return };
+        let Some(dir) = dilih_core::env::var_os("LARP_OVERLAY_PREVIEW").map(std::path::PathBuf::from) else { return };
         let row = |label: &str, tags: Vec<Tag>, value: &str, arrows: bool| MenuRow { label: label.into(), tags, value: value.into(), arrows, idle: None };
         let menu = Menu {
             version: "1.2.4".into(),
@@ -505,7 +505,7 @@ mod preview {
                 row("Sharpening strength (adv.)", vec![Tag::Restart, Tag::Untested], "title (0.5)", true),
                 row("Texture detail", vec![], "full", true),
             ],
-            footnote: "Some settings are hidden: DEV=1 in the launcher's Further switches shows all.".into(),
+            footnote: "A line under the last row.".into(),
             selected: 1,
             top: 0,
             editing: true,

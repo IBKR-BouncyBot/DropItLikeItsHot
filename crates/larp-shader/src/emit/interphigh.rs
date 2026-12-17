@@ -74,7 +74,7 @@ fn parse(v: Option<&str>) -> (InterpHigh, Option<String>) {
 pub fn interp_high_half_setting() -> (InterpHigh, Option<&'static str>) {
     static SET: std::sync::OnceLock<(InterpHigh, Option<&'static str>)> = std::sync::OnceLock::new();
     *SET.get_or_init(|| {
-        let v = std::env::var_os("LARP_INTERP_HIGH_HALF");
+        let v = dilih_core::env::var_os("LARP_INTERP_HIGH_HALF");
         let (mode, unknown) = parse(v.as_ref().map(|v| v.to_string_lossy()).as_deref());
         (mode, unknown.map(|u| &*Box::leak(u.into_boxed_str())))
     })

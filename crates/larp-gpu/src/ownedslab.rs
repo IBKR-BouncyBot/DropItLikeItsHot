@@ -183,7 +183,7 @@ pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
 fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_OWNED_SLABS").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_OWNED_SLABS");
         if on {
             tracing::info!(
                 heap_mb = HEAP >> 20,

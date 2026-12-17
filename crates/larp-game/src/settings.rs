@@ -112,7 +112,7 @@ pub enum Target {
     /// A knob of the DualSense page (StrangerIX's), applied live by `larp_hle`'s gameinput
     /// (`ds_knob`): [`DsKnob`].
     DualSense(DsKnob),
-    /// PR #248/#282's ray-tracing tuning (`larp_hle::rt_clarity`), off unless asked: [`RtKnob`].
+    /// PR #248/#282's ray-tracing tuning (`larp_hle::rt_tuning`), off unless asked: [`RtKnob`].
     RtTuning(RtKnob),
 }
 
@@ -120,11 +120,10 @@ pub enum Target {
 /// the launcher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RtKnob {
-    /// The RT denoisers' clarity: 0 off (the title's), 1 crisp, 2 raw (`rr_passthrough`), 3 gi
-    /// (crisp's GI part alone), 4 max, 5 auto (raw with DLSS Ray Reconstruction, else crisp).
-    Clarity,
     /// Ultra's clean upgrades written into the GI High row: 0 off, 1 on.
     HighPlus,
+    /// Reflections at the full internal size on GI Medium and High (#407): 0 auto, 1 full.
+    Resolution,
 }
 
 /// A knob of the DualSense page (StrangerIX's, with Darner's PS5 handling), live. Each default is the
@@ -252,6 +251,10 @@ pub enum Extra {
     /// (`larp_hle` modules' `language`): read once at the start, by the
     /// text of the choice; `auto` Windows' own.
     GameLanguage,
+    /// The title's vignette, the darkening toward the screen's edges (`larp_shader`'s rules of
+    /// `LARP_NO_VIGNETTE`): 0 off (left out), 1 on (as the title draws it). Read once, ahead of the
+    /// first translation (`larp_hle::settings::early_vignette`).
+    Vignette,
 }
 
 impl Target {
@@ -291,6 +294,7 @@ impl Target {
             Target::Extra(Extra::FirstPersonFov) => Some("the game's"),
             Target::Extra(Extra::ExitGame) => Some("on"),
             Target::Extra(Extra::GameLanguage) => Some("auto: Windows' language"),
+            Target::Extra(Extra::Vignette) => Some("on, as the game draws it"),
             Target::Pad(PadPart::HidesCursor) => Some("on"),
             Target::Pad(PadPart::FirstPersonHold) => Some("off"),
             Target::Monitor => Some("primary"),
@@ -311,8 +315,8 @@ impl Target {
             Target::World(World::FieldOfView) => Some("1.00x, the game's"),
             Target::World(World::HideCursor) => Some("off"),
             Target::World(World::CrowdDensity | World::TrafficDensity) => Some("100%, the game's"),
-            Target::RtTuning(RtKnob::Clarity) => Some("off"),
             Target::RtTuning(RtKnob::HighPlus) => Some("off"),
+            Target::RtTuning(RtKnob::Resolution) => Some("auto"),
             Target::DualSense(knob) => Some(match knob {
                 DsKnob::MenuQuiet => "on",
                 DsKnob::Strength => "10",
@@ -651,7 +655,7 @@ impl Setting {
                 Topic::Upscaling
             }
             "rt_directional_shadows" | "rt_local_shadows" | "rt_lod_light_shadows" | "rt_dynamic_shadows" | "shadow_soft_shadows"
-            | "bvh_quality" | "rt_clarity" | "gi_high_plus" => Topic::RayTracing,
+            | "bvh_quality" | "gi_high_plus" | "reflection_resolution" => Topic::RayTracing,
             "frame_generation" | "frame_generator" | "reflex" | "dlss_mfg_unlock" => Topic::FrameGeneration,
             _ => Topic::Detail,
         }
@@ -668,23 +672,24 @@ impl Setting {
 
     /// Whether the option is experimental: one of the title's raw fields ([`Page::Untested`], the file's
     /// `[untested]` group) or one of the layer's own not verified yet ([`UNVERIFIED`], labelled
-    /// "(untested)"). F10 shows these rows in a developer's run alone (`LARP_DEV=1`); their values apply
-    /// either way.
+    /// "(untested)"). A label only (F10's UNTESTED tag): the rows show and their values apply in every run.
     pub fn experimental(&self) -> bool {
         self.page == Page::Untested || UNVERIFIED.contains(&self.key)
     }
 
-    /// Every value of the option the title takes, the ones a player's run holds back included
-    /// ([`HELD_BACK`]): what F10 offers and settings.ini takes in a developer's run (`LARP_DEV=1`,
-    /// `larp_core::sense::locked`). Any other option's choices as they are.
-    pub fn all_choices(&self) -> &'static [Choice] {
-        HELD_BACK.iter().find(|&&(key, _)| key == self.key).map_or(self.choices, |&(_, all)| all)
+    /// Whether the title's own value must be one of the choices before the option is applied (#406):
+    /// on another value the option is left alone for the run.
+    pub fn checks_title(&self) -> bool {
+        CHECKED_FIELDS.contains(&self.key)
     }
 }
 
 /// The layer's own options not verified yet (their labels say "(untested)"): experimental like the
 /// untested group ([`Setting::experimental`]). One that is verified leaves this list and its label's mark.
-const UNVERIFIED: &[&str] = &["gi_high_plus"];
+const UNVERIFIED: &[&str] = &["gi_high_plus", "reflection_resolution"];
+
+/// The title's fields whose value is checked before it is changed ([`Setting::checks_title`]).
+const CHECKED_FIELDS: &[&str] = &["ambient_lighting_quality", "particle_lighting_quality", "volumetrics_raymarch_quality", "sharpen_enabled"];
 
 /// An option given at the launch alone has a variable to be given by.
 const _: () = {
@@ -721,15 +726,6 @@ const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c(
 /// meshes, wider near and detail ranges, 16/16 dynamic slices; PR #248 by sov87). Not verified
 /// here yet; neither console's default, so F10 marks it ([`Mark`]).
 const QUALITY_BVH: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0), c("ultra+", 4.0)];
-/// Low only: a player's run of the ray-traced sun and lamp shadows, as in 1.3 RC4 (1.3.1; the ray-tracing
-/// structures too until 1.4). Settings files of older builds often hold Medium for them, which 1.3 took and which
-/// cost about 12% fps; a value above Low is refused ("makes no sense") and runs the default.
-const QUALITY_LOW_ONLY: &[Choice] = &[c("low", 0.0)];
-/// The options a player's run holds to fewer values than the title takes, with the title's whole list,
-/// which a developer's run (`LARP_DEV=1`) offers ([`Setting::all_choices`]).
-/// The ray-tracing structures left this list in dilih-stable 1.4 (owner, 12-12: "use high bvh default"): they run the
-/// console's own and offer the whole list.
-const HELD_BACK: &[(&str, &[Choice])] = &[("rt_directional_shadows", QUALITY), ("rt_local_shadows", QUALITY)];
 
 /// A known issue of a setting's values from `from` up (in the title's order: low 0 to ultra 3).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -813,9 +809,8 @@ impl ConsoleDefault {
 }
 
 /// The settings whose default is the console's ([`ConsoleDefault`]): once held to fewer values by the
-/// safe settings (1.3 RC1 to RC4.1), in 1.3 offering the title's whole list with these marks; since 1.3.1
-/// sun and lamp shadows are Low alone again in a player's run ([`HELD_BACK`]; the ray-tracing structures too until
-/// 1.4, which runs the console's own for them). One place for
+/// safe settings (1.3 RC1 to RC4.1; sun and lamp shadows Low alone from 1.3.1 until the rework, owner 12-15:
+/// "remove all settings blockers"), now each offering the title's whole list with these marks. One place for
 /// "S default / X default / marked / known issue"; a row's about text says the same (a test checks).
 pub const CONSOLE_DEFAULTS: &[ConsoleDefault] = &[
     // Ultra made the reflections full resolution: an 8 x 8 grid on cars and glass at 1440p and up, and
@@ -861,7 +856,7 @@ pub const CONSOLE_DEFAULTS: &[ConsoleDefault] = &[
 ];
 
 /// What F10 puts beside a value of a setting with a console default ([`ConsoleDefault::mark`]). Not
-/// "untested", which is [`Setting::experimental`]'s (rows hidden outside a developer's run).
+/// "untested", which is [`Setting::experimental`]'s.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mark {
     /// Neither Series S's nor Series X's default.
@@ -923,8 +918,7 @@ const fn field(at: usize, kind: Kind) -> Target {
 }
 
 /// A field of the title's whose default is the console's ([`CONSOLE_DEFAULTS`]): on the menu's own pages
-/// and the file's `[picture]`, with `choices` (the title's whole list, or a player's shorter one where
-/// [`HELD_BACK`] has the whole).
+/// and the file's `[picture]`, with `choices` (the title's whole list).
 const fn console_field(
     key: &'static str,
     label: &'static str,
@@ -1132,7 +1126,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x), as many as the generator makes on this card: DLSS 4x on RTX 50; on RTX 40 2x, 4x with the MFG Unlocker or the row RTX 40: DLSS 3x and 4x; on RTX 20/30 2x with the MFG Unlocker; FSR 2x and MVFG 4x on any card. Cards under 10 GB are held to 2x (3x and 4x filled 8 GB cards until the driver reset them). With DLSS, FSR, or Upscaler off (then from the game's own anti-aliasing, TAA). On a base of about 30 fps the pictures come unevenly; Frame pacing smooth helps.",
+        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x), as many as the generator makes on this card: DLSS 4x on RTX 50; on RTX 40 2x, 4x with the MFG Unlocker or the row RTX 40: DLSS 3x and 4x; on RTX 20/30 2x with the MFG Unlocker; FSR 2x and MVFG 4x on any card. On cards under 10 GB, 3x and 4x can fill the card's memory until the driver resets it (a warning in the log; 2x is the safe choice there). With DLSS, FSR, or Upscaler off (then from the game's own anti-aliasing, TAA). On a base of about 30 fps the pictures come unevenly; Frame pacing smooth helps.",
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
         when: When::Now,
@@ -1149,16 +1143,6 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_FRAME_GENERATOR"),
     },
     Setting {
-        key: "rt_clarity",
-        page: Page::Picture,
-        label: "RT denoiser clarity",
-        about: "How the game's ray-traced reflections and global illumination (GI) are cleaned up, changed live. Default: off. off: the game's own (long GI history: light trails behind moving things for seconds indoors). crisp: for DLSS and DLSS Ray Reconstruction alike: a light two-pass reflection filter, shorter reflection and GI history, 1.5x reflection range, GI probe updates 1x12 (the game's 1x8). gi: crisp's GI part alone (shorter GI probe and cache history, GI probe updates 1x12), the reflections the game's own: to tell GI history from the reflection changes. max: for fast cards: one reflection filter pass, 3x reflection range, the shortest GI history, GI probe updates 3x24 (nine times the game's), softer lamp shadow blends. raw: the game's reflection denoiser off, one sample straight to DLSS Ray Reconstruction; only while Ray Reconstruction runs, crisp otherwise. auto: raw while Ray Reconstruction runs, else crisp. The values are written again each frame wherever the game's time of day, weather or a scene changed them. Each address is checked first; the hooks are placed at the start (always, unless LARP_RT_Q3_NAN_GUARD=0 and nothing here is asked).",
-        target: Target::RtTuning(RtKnob::Clarity),
-        choices: &[c("off", 0.0), c("crisp", 1.0), c("gi", 3.0), c("max", 4.0), c("raw", 2.0), c("auto", 5.0)],
-        when: When::Now,
-        env: Some("LARP_RT_CLARITY"),
-    },
-    Setting {
         key: "gi_high_plus",
         page: Page::Picture,
         label: "GI High+ (untested)",
@@ -1169,10 +1153,20 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_GI_HIGH_PLUS"),
     },
     Setting {
+        key: "reflection_resolution",
+        page: Page::Picture,
+        label: "Reflection resolution (untested)",
+        about: "#407, not yet verified: Auto, the default, is the game's own (reflections traced at half the internal size on GI Low, Medium and High, the full size on Ultra). Full traces them at the full internal size on GI Medium and High too, through Ultra's own path; Low and Ultra are unchanged. Heavier on the card. Each address is checked first; Auto runs where a check fails (the log says why).",
+        target: Target::RtTuning(RtKnob::Resolution),
+        choices: &[c("auto", 0.0), c("full", 1.0)],
+        when: When::Restart("the game makes its reflection targets at its first frame reset"),
+        env: Some("LARP_REFLECTION_RESOLUTION"),
+    },
+    Setting {
         key: "dlss_mfg_unlock",
         page: Page::Picture,
         label: "RTX 40: DLSS 3x and 4x",
-        about: "Lets DLSS frame generation make 3x and 4x on RTX 40 cards, through Streamline or Skodar: NVIDIA's model and Streamline are changed in memory, never on disk, and nothing changes where their versions do not match. RTX 40 has no hardware frame pacing past 2x; RTX 50 has 3x and 4x already, RTX 20/30 make 2x at most, so the row shows on RTX 40 cards alone. Not needed with the MFG Unlocker loaded. Taken at the next start (CNF's larp, after dashdogy's MFG Unlocker).",
+        about: "Lets DLSS frame generation make 3x and 4x on RTX 40 cards, through Streamline or Skodar: NVIDIA's model and Streamline are changed in memory, never on disk, and nothing changes where their versions do not match. RTX 40 has no hardware frame pacing past 2x. It changes something on RTX 40 cards alone: RTX 50 has 3x and 4x already, and other cards have no DLSS frame generation of their own to unlock (on them F10 marks On as not on this card). Not needed with the MFG Unlocker loaded. Taken at the next start (CNF's larp, after dashdogy's MFG Unlocker).",
         target: Target::MfgUnlock,
         choices: SWITCH,
         when: When::Restart("Streamline's maximum is read at its start"),
@@ -1301,7 +1295,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "time_of_day",
         page: Page::Picture,
         label: "Time of day",
-        about: "Sets the in-game clock to the hour chosen, the way the game's own scripts do (set clock time); the clock runs on from there. Chosen before a save loads, it is set again once the load has set its own time. A mission or cutscene may set its own time. Game build 1.0.2.1 only.",
+        about: "Sets the in-game clock to the hour chosen, the way the game's own scripts do (set clock time); the clock runs on from there. It is set again at every save's load, and again whenever the clock is set back while the load settles (about a minute and a half of play). A mission or scene that keeps setting its own time is left alone, and this row says so; choose the hour again after it. Game build 1.0.2.1 only.",
         target: Target::World(World::TimeOfDay),
         choices: TIMES,
         when: When::Now,
@@ -1321,7 +1315,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "field_of_view",
         page: Page::Picture,
         label: "Field of view",
-        about: "The game camera's field of view, as a multiple of what the game asks for at each moment, so aiming, driving and cutscene zooms still work as the game made them: above 1x you see more around you, below less. Third person and first person alike (on top of First-person field of view). Never made wider than 75 degrees up and down (about 107 across at 16:9): wider, the picture warps toward the edges. Game build 1.0.2.1 only.",
+        about: "The game camera's field of view, as a multiple of what the game asks for at each moment, so aiming, driving and cutscene zooms still work as the game made them: above 1x you see more around you, below less. Third person and first person alike (on top of First-person field of view). Past about 75 degrees up and down (about 107 across at 16:9) the picture warps toward the edges. Game build 1.0.2.1 only.",
         target: Target::World(World::FieldOfView),
         choices: FOVS,
         when: When::Now,
@@ -1368,6 +1362,7 @@ pub const SETTINGS: &[Setting] = &[
             c("off", 0.0),
             c("auto", 1.0),
             c("60", 60.0),
+            c("80", 80.0),
             c("90", 90.0),
             c("120", 120.0),
             c("138", 138.0),
@@ -1480,6 +1475,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0)],
         when: When::Now,
         env: Some("LARP_HDR_VIGNETTE"),
+    },
+    Setting {
+        key: "vignette",
+        page: Page::Picture,
+        label: "Vignette",
+        about: "The game's darkening toward the screen's edges, on as the game ships it. Off takes it out; nothing else in the picture changes. With an HDR tone mapper on, HDR vignette sets its strength instead.",
+        target: Target::Extra(Extra::Vignette),
+        choices: SWITCH,
+        when: When::Restart("the game's shaders are translated once, at start"),
+        env: Some("LARP_NO_VIGNETTE"),
     },
     Setting {
         key: "vram_limit",
@@ -2008,29 +2013,33 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Reset,
         env: None,
     },
+    // The next four (#406, fever308): checked against the game's own Graphics menu and the values it
+    // gives the settings manager. Each is left alone for the run where the game's value is not one of
+    // its choices ([`Setting::checks_title`]).
+    untested("ambient_lighting_quality", "Ambient lighting quality", "Quality of the ambient lighting, set apart from global illumination.", 0x494, Kind::I32, QUALITY, When::Now),
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
-    untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),
+    untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadow maps: the base widths asked are 1536, 1280, 2048 and 4096 from Low to Ultra (Medium's is smaller than Low's); other passes can make them smaller. Ray-traced sun shadows are a row of their own.", 0x4a0, Kind::I32, QUALITY, When::Reset),
     console_field("global_illumination_quality", "Global illumination quality", "Quality of the global illumination. Default: the console's own (Series S and X: medium). Known issue PR #248 at Ultra: an 8 x 8 grid on cars and glass at 1440p and up. Picking a value the consoles don't use asks first.", 0x4a8, Kind::I32, QUALITY, When::Reset),
     untested("graphics_quality_preset", "Graphics quality preset", "The title's graphics preset number; no reader of it was found.", 0x4ac, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
-    untested("lighting_quality", "Lighting quality", "Quality of the lighting.", 0x4b4, Kind::I32, QUALITY, When::Now),
-    untested("local_shadow_quality", "Local shadow quality", "Quality of the shadows of local lights.", 0x4b8, Kind::I32, QUALITY, When::Reset),
+    untested("lighting_quality", "Lighting quality", "Quality of the lighting: one lighting pass tells Low from Medium and up. Global illumination and water lighting are rows of their own.", 0x4b4, Kind::I32, QUALITY, When::Now),
+    untested("local_shadow_quality", "Local shadow quality", "Quality of the shadow maps of local lights: the sizes asked are 384, 512, 512 and 1024 from Low to Ultra (Medium and High alike); Ultra changes other lamp settings too.", 0x4b8, Kind::I32, QUALITY, When::Reset),
     untested("mirror_quality", "Mirror quality", "Quality of mirror reflections.", 0x4bc, Kind::I32, QUALITY, When::Reset),
     untested("particle_quality", "Particle quality", "Quality of particles.", 0x4c0, Kind::I32, QUALITY, When::Now),
-    untested("reflection_quality", "Reflection quality", "Quality of reflections.", 0x4c4, Kind::I32, QUALITY, When::Reset),
-    untested("subsurface_scatter_quality", "Subsurface scattering", "Quality of subsurface scattering (skin and the like).", 0x4c8, Kind::I32, QUALITY, When::Reset),
+    untested("reflection_quality", "Reflection quality", "Quality of reflections: at Low one reflection target is smaller; Medium to Ultra share its larger size. The ray-traced reflections' grid follows Global illumination quality (and Reflection resolution).", 0x4c4, Kind::I32, QUALITY, When::Reset),
+    untested("subsurface_scatter_quality", "Subsurface scattering", "Quality of subsurface scattering (skin and the like): one of its paths changes at High.", 0x4c8, Kind::I32, QUALITY, When::Reset),
     untested("tessellation", "Tessellation", "Tessellation level.", 0x4d0, Kind::I32, QUALITY, When::Now),
     untested("texture_quality", "Texture quality", "Texture quality; no reader of it was found.", 0x4d4, Kind::I32, QUALITY, When::Now),
     untested("volumetrics_quality", "Volumetrics quality", "Quality of volumetric effects (fog, light shafts).", 0x4d8, Kind::I32, QUALITY, When::Now),
     untested("water_quality", "Water quality", "Quality of water.", 0x4dc, Kind::I32, QUALITY, When::Now),
     untested("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", 0x4f0, Kind::Bool, SWITCH, When::Now),
-    untested("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", 0x4f4, Kind::I32, QUALITY, When::Now),
+    untested("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth): Low picks one way, Medium and up another.", 0x4f4, Kind::I32, QUALITY, When::Now),
     console_field("bvh_quality", "Ray-tracing structure quality", "Quality of the structures the rays are traced through. Default: the console's own (Series S: low, Series X: high). ultra+ is the title's tier 4, not yet tested here (PR #248). Picking a value the consoles don't use asks first.", 0x4f8, Kind::I32, QUALITY_BVH, When::Now),
     untested("damage_models_enabled", "Damage models", "Damage models of vehicles and objects.", 0x4fc, Kind::Bool, SWITCH, When::Now),
-    untested("decal_quality", "Decal quality", "Quality of decals.", 0x500, Kind::I32, QUALITY, When::Now),
+    untested("decal_quality", "Decal quality", "Quality of decals: one of their paths changes at High.", 0x500, Kind::I32, QUALITY, When::Now),
     untested("decoration_resolution_shift", "Decoration texture shift", "Resolution of decoration textures, as a power-of-two shift down.", 0x504, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Reset),
     untested("deepsurface_quality", "Deep surface quality", "Quality of deep surfaces (snow, mud, sand that deforms).", 0x508, Kind::I32, QUALITY, When::Reset),
-    untested("directional_screen_space_shadow_quality", "Sun screen-space shadows", "Quality of the sun's screen-space shadows.", 0x50c, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
-    untested("fur_display_quality", "Fur display quality", "Quality of fur.", 0x514, Kind::I32, QUALITY, When::Now),
+    untested("directional_screen_space_shadow_quality", "Sun screen-space shadows", "Quality of the sun's screen-space (contact) shadows: the game's blend of them is at its most from 1 up.", 0x50c, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
+    untested("fur_display_quality", "Fur display quality", "Quality of fur: one of its paths changes at High.", 0x514, Kind::I32, QUALITY, When::Now),
     untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("hair_gpu_memory_budget", "Hair memory budget", "Memory budget of hair on the card.", 0x51c, Kind::I32, QUALITY, When::Now),
     untested("hair_simulation_quality", "Hair simulation quality", "Quality of the hair simulation.", 0x520, Kind::I32, QUALITY, When::Now),
@@ -2050,33 +2059,36 @@ pub const SETTINGS: &[Setting] = &[
     untested("tex_lod_scale_slod4", "Texture distance, far 4", "Texture detail distance scale, far models, level 4.", 0x558, Kind::F32, &[c("8", 8.0), c("16", 16.0), c("24", 24.0), c("32", 32.0), c("48", 48.0), c("64", 64.0), c("128", 128.0)], When::Now),
     untested("small_cull_threshold", "Small object cull size", "Size under which small objects are not drawn.", 0x55c, Kind::F32, &[c("0", 0.0), c("0.5", 0.5), c("1", 1.0), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("max_tex_upgrades_per_frame", "Texture upgrades a frame", "Texture detail upgrades the streamer makes a frame at most.", 0x560, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("5", 5.0), c("10", 10.0), c("20", 20.0), c("40", 40.0)], When::Now),
-    untested("texture_streaming_quality", "Texture streaming quality", "Quality of texture streaming.", 0x564, Kind::I32, QUALITY, When::Now),
+    untested("texture_streaming_quality", "Texture streaming quality", "Quality of texture streaming: several of the game's streaming rules change above Low, some again at High or Ultra. Texture detail limits the levels asked for, apart from it.", 0x564, Kind::I32, QUALITY, When::Now),
     untested("lens_flares_screen_res_div_exponent", "Lens flare resolution shift", "Resolution of lens flares, as a power-of-two division of the screen.", 0x568, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)], When::Now),
+    untested("particle_lighting_quality", "Particle lighting quality", "Quality of the lighting of particles, set apart from particle quality.", 0x578, Kind::I32, QUALITY, When::Now),
     untested("ped_max_texture_quality", "People texture limit", "Highest texture quality of people.", 0x57c, Kind::I32, QUALITY, When::Now),
     untested("ped_prop_max_texture_quality", "People props texture limit", "Highest texture quality of people's props.", 0x580, Kind::I32, QUALITY, When::Now),
     untested("pom_quality", "Parallax occlusion quality", "Quality of parallax occlusion mapping.", 0x584, Kind::I32, QUALITY, When::Now),
-    console_field("rt_directional_shadows", "Ray-traced sun shadows", "Ray-traced shadows of the sun: held at default, the console's own (Series S and X: low), as in 1.3 RC4; there hair casts its shadow in the sun. Higher values cost about 12% fps and are refused (Developer mode allows them). Known issue above Low: hair casts no shadow in the sun (the ray-traced levels leave hair out).", 0x588, Kind::I32, QUALITY_LOW_ONLY, When::Now),
-    console_field("rt_local_shadows", "Ray-traced local shadows", "Ray-traced shadows of local lights (lamps): held at default, the console's own (Series S and X: low; backlit hair is brighter there, without its own shadow), as in 1.3 RC4. Higher values cost about 12% fps and are refused (Developer mode allows them). Known issue #244 above Low: black 16 x 16 blocks in lamp shadows.", 0x58c, Kind::I32, QUALITY_LOW_ONLY, When::Now),
+    console_field("rt_directional_shadows", "Ray-traced sun shadows", "Ray-traced shadows of the sun. Default: the console's own (Series S and X: low); there hair casts its shadow in the sun. Higher values are heavier. Known issue above Low: hair casts no shadow in the sun (the ray-traced levels leave hair out). Picking a value the consoles don't use asks first.", 0x588, Kind::I32, QUALITY, When::Now),
+    console_field("rt_local_shadows", "Ray-traced local shadows", "Ray-traced shadows of local lights (lamps). Default: the console's own (Series S and X: low; backlit hair is brighter there, without its own shadow). Higher values are heavier. Known issue #244 above Low: black 16 x 16 blocks in lamp shadows. Picking a value the consoles don't use asks first.", 0x58c, Kind::I32, QUALITY, When::Now),
     console_field("rt_lod_light_shadows", "Ray-traced distant lights", "Ray-traced shadows of distant lights. Default: the console's own (Series S and X: off). Picking a value the consoles don't use asks first.", 0x590, Kind::Bool, SWITCH, When::Now),
     console_field("rt_dynamic_shadows", "Ray-traced moving shadows", "Ray-traced shadows of moving objects. Default: the console's own (Series S and X: on). Picking a value the consoles don't use asks first.", 0x591, Kind::Bool, SWITCH, When::Now),
-    untested("shadow_alpha_shadow_quality", "See-through shadow quality", "Quality of shadows of see-through surfaces.", 0x59c, Kind::I32, QUALITY, When::Now),
+    untested("shadow_alpha_shadow_quality", "See-through shadow quality", "Quality of shadows of see-through surfaces: their maps are a quarter, a half, the whole and a half of the sun map's width from Low to Ultra (High the largest).", 0x59c, Kind::I32, QUALITY, When::Now),
     untested("shadow_alpha_tinted_shadows", "Tinted see-through shadows", "Tinted shadows of see-through surfaces.", 0x5a0, Kind::Bool, SWITCH, When::Now),
-    untested("shadow_grass_shadows", "Grass shadows", "Quality of grass shadows.", 0x5a4, Kind::I32, QUALITY, When::Now),
+    untested("shadow_grass_shadows", "Grass shadows", "Quality of grass shadows: Low turns them off, Medium and up on.", 0x5a4, Kind::I32, QUALITY, When::Now),
     untested("shadow_long_shadows", "Long shadows", "Long shadows.", 0x5a8, Kind::Bool, SWITCH, When::Now),
     untested("shadow_particle_shadows", "Particle shadows", "Shadows of particles.", 0x5a9, Kind::Bool, SWITCH, When::Now),
     console_field("shadow_soft_shadows", "Soft shadows", "Soft shadows. larp's default: Low, as dilih-stable is tested. The console's own (Series S and X: high). Picking a value the consoles don't use asks first.", 0x5ac, Kind::I32, QUALITY, When::Reset),
+    untested("sharpen_enabled", "Game sharpening", "The game's own sharpening stage (the game's menu's Image Sharpening). Upscaler sharpening is a row of its own; the game's stage does not run with an upscaler.", 0x5b0, Kind::Bool, SWITCH, When::Now),
     untested("sharpen_intensity", "Sharpening strength (adv.)", "A second sharpening strength, of the advanced part; no reader of it was found.", 0x5b4, Kind::F32, &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0)], When::Now),
     untested("ssro_sample_count", "Screen-space samples", "Samples of the screen-space reflection and occlusion.", 0x5b8, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("4", 4.0), c("8", 8.0)], When::Now),
     untested("transfer_queues_enabled", "Transfer queues", "Lets the title use its transfer queues.", 0x5c4, Kind::Bool, SWITCH, When::Now),
     untested("tree_quality", "Tree quality", "Quality of trees.", 0x5c8, Kind::I32, QUALITY, When::Now),
     untested("tree_tessellation_enabled", "Tree tessellation", "Tessellation of trees.", 0x5cc, Kind::Bool, SWITCH, When::Now),
-    untested("imposter_quality", "Imposter quality", "Quality of imposters (flat stand-ins for distant objects).", 0x5d0, Kind::I32, QUALITY, When::Now),
+    untested("imposter_quality", "Imposter quality", "Quality of imposters (flat stand-ins for distant objects): two of their detail values are alike at Low and Medium; High and Ultra each change one.", 0x5d0, Kind::I32, QUALITY, When::Now),
     untested("vehicle_lod_bias", "Vehicle detail bias", "Detail bias of vehicles.", 0x5d4, Kind::F32, &[c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
     untested("vehicle_max_texture_quality", "Vehicle texture limit", "Highest texture quality of vehicles.", 0x5d8, Kind::I32, QUALITY, When::Now),
     untested("vehicle_hd_count", "High-detail vehicles", "Vehicles in high detail at once.", 0x5dc, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("6", 6.0), c("8", 8.0)], When::Now),
     untested("volumetrics_lighting_quality", "Volumetric lighting quality", "Quality of the lighting of volumetric effects.", 0x5e0, Kind::I32, QUALITY, When::Reset),
+    untested("volumetrics_raymarch_quality", "Volumetric ray marching", "Sampling of the ray marching through fog and clouds, set apart from volumetric lighting.", 0x5e4, Kind::I32, QUALITY, When::Reset),
     untested("volumetrics_raymarch_resolution_unclamped", "Volumetric full resolution", "Ray marching of volumetric effects at an unclamped resolution.", 0x5e8, Kind::Bool, SWITCH, When::Reset),
-    untested("water_lighting_quality", "Water lighting quality", "Quality of the lighting of water.", 0x5ec, Kind::I32, QUALITY, When::Reset),
+    untested("water_lighting_quality", "Water lighting quality", "Quality of the lighting of water: one of its paths is on above Low.", 0x5ec, Kind::I32, QUALITY, When::Reset),
     untested("water_reflection_res_x", "Water reflection width", "Width of the water reflection.", 0x5f0, Kind::I32, &[c("256", 256.0), c("512", 512.0), c("1024", 1024.0), c("2048", 2048.0)], When::Now),
     untested("water_reflection_res_y", "Water reflection height", "Height of the water reflection.", 0x5f4, Kind::I32, &[c("128", 128.0), c("256", 256.0), c("512", 512.0), c("1024", 1024.0)], When::Now),
     untested("water_reflection_ssr", "Water screen-space reflection", "Screen-space reflections on water.", 0x5f8, Kind::Bool, SWITCH, When::Now),
@@ -2084,7 +2096,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("water_surface_wave_sim_quality", "Water wave simulation", "Quality of the water surface wave simulation.", 0x608, Kind::I32, QUALITY, When::Now),
     untested("water_tessellation_quality", "Water tessellation", "Tessellation of water.", 0x60c, Kind::I32, QUALITY, When::Now),
     untested("weapon_max_texture_quality", "Weapon texture limit", "Highest texture quality of weapons.", 0x610, Kind::I32, QUALITY, When::Now),
-    untested("world_height_shadow_quality", "Height-map shadow quality", "Quality of the world height-map shadows.", 0x614, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
+    untested("world_height_shadow_quality", "Height-map shadow quality", "Quality of the world height-map (terrain) shadows: the game's blend of them is at its most from 1 up.", 0x614, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
     untested("map_msaa", "Map multisampling", "Multisampling of the map.", 0x618, Kind::Bool, SWITCH, When::Now),
     untested("vrs_enabled", "Variable-rate shading", "Variable-rate shading.", 0x619, Kind::Bool, SWITCH, When::Now),
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
@@ -2124,15 +2136,8 @@ mod tests {
         let of = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap().experimental();
         assert!(of("water_quality") && of("gi_high_plus"));
         assert!(!of("upscaler") && !of("frame_rate") && !of("ds_bt_haptics"));
-        // RT denoiser clarity is a player's row since 1.4 (off by default since 1.4.1, crisp a choice; owner).
-        assert!(!of("rt_clarity"));
-        let clarity = SETTINGS.iter().find(|s| s.key == "rt_clarity").unwrap();
-        assert_eq!(clarity.label, "RT denoiser clarity");
-        assert_eq!(clarity.target.layer_default(), Some("off"));
-        assert_eq!(
-            clarity.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(),
-            [("off", 0.0), ("crisp", 1.0), ("gi", 3.0), ("max", 4.0), ("raw", 2.0), ("auto", 5.0)]
-        );
+        // The RT denoiser clarity row is gone: the game's own denoisers are always used.
+        assert!(SETTINGS.iter().all(|s| s.key != "rt_clarity"));
         // The settings with console defaults are a player's to change: not experimental.
         for d in CONSOLE_DEFAULTS {
             assert!(!of(d.key), "{}", d.key);
@@ -2193,10 +2198,9 @@ mod tests {
     }
 
     #[test]
-    fn the_console_default_settings_offer_the_titles_whole_list_but_two_held_at_low_in_a_players_run() {
+    fn the_console_default_settings_offer_the_titles_whole_list() {
         let row = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap();
-        let texts = |key: &str| row(key).all_choices().iter().map(|c| c.text).collect::<Vec<_>>();
-        let players = |key: &str| row(key).choices.iter().map(|c| c.text).collect::<Vec<_>>();
+        let texts = |key: &str| row(key).choices.iter().map(|c| c.text).collect::<Vec<_>>();
         let keys: Vec<&str> = CONSOLE_DEFAULTS.iter().map(|d| d.key).collect();
         assert_eq!(
             keys,
@@ -2210,36 +2214,38 @@ mod tests {
                 "shadow_soft_shadows"
             ]
         );
+        // No setting is held to fewer values (the rework, owner 12-15: "remove all settings blockers"): sun and
+        // lamp shadows, Low alone from 1.3.1, offer every level again.
         for key in ["global_illumination_quality", "rt_directional_shadows", "rt_local_shadows", "shadow_soft_shadows"] {
             assert_eq!(texts(key), ["low", "medium", "high", "ultra"], "{key}");
         }
         assert_eq!(texts("bvh_quality"), ["low", "medium", "high", "ultra", "ultra+"]);
         assert_eq!(texts("rt_lod_light_shadows"), ["off", "on"]);
         assert_eq!(texts("rt_dynamic_shadows"), ["off", "on"]);
-        // 1.3.1, as in 1.3 RC4: a player's run has Low alone for the sun and lamp shadows (the structures too
-        // until 1.4: owner 12-12, "use high bvh default").
-        let held: Vec<&str> = HELD_BACK.iter().map(|(k, _)| *k).collect();
-        assert_eq!(held, ["rt_directional_shadows", "rt_local_shadows"]);
-        for key in held {
-            assert_eq!(players(key), ["low"], "{key}");
-        }
-        for key in ["global_illumination_quality", "bvh_quality", "shadow_soft_shadows", "rt_lod_light_shadows", "rt_dynamic_shadows"] {
-            assert_eq!(players(key), texts(key), "{key}");
-        }
-        // Each a player's row of F10 and the file's [picture], with both consoles' defaults and each known
-        // issue's first value among its values.
+        // Each a player's row of F10 and the file's [picture], with both consoles' defaults, larp's own and each
+        // known issue's first value among its values.
         for d in CONSOLE_DEFAULTS {
             let s = SETTINGS.iter().find(|s| s.key == d.key).unwrap_or_else(|| panic!("{} is an option", d.key));
             assert_eq!(s.page, Page::Picture, "{}", d.key);
             assert!(!s.experimental() && !s.at_launch() && s.env.is_none(), "{}", d.key);
-            let has = |v: f64| s.all_choices().iter().any(|c| c.value == v);
+            let has = |v: f64| s.choices.iter().any(|c| c.value == v);
             assert!(has(d.series_s) && has(d.series_x), "{}", d.key);
-            // A player's list is a part of the whole one, with larp's default or both consoles' own in it.
-            assert!(s.choices.iter().all(|c| s.all_choices().contains(c)), "{}", d.key);
-            let players = |v: f64| s.choices.iter().any(|c| c.value == v);
-            assert!(d.larp.map_or(players(d.series_s) && players(d.series_x), players), "{}", d.key);
             assert!(d.known.is_none_or(|k| has(k.from)), "{}", d.key);
             assert!(d.larp.is_none_or(has), "{}", d.key);
+        }
+    }
+
+    #[test]
+    fn every_option_offers_more_than_one_value_and_no_value_twice() {
+        // Nothing is a one-choice row, and a choice's text names one value: what is picked is what is written.
+        for s in SETTINGS {
+            assert!(s.choices.len() >= 2, "{}: a row of one value", s.key);
+            for (i, a) in s.choices.iter().enumerate() {
+                for b in &s.choices[i + 1..] {
+                    assert!(!a.text.eq_ignore_ascii_case(b.text), "{}: {} twice", s.key, a.text);
+                    assert!((a.value - b.value).abs() > 1e-6, "{}: {} and {} are one value", s.key, a.text, b.text);
+                }
+            }
         }
     }
 
@@ -2335,7 +2341,7 @@ mod tests {
         assert_eq!(tagged, ["bvh_quality"]);
         for d in CONSOLE_DEFAULTS {
             let s = SETTINGS.iter().find(|s| s.key == d.key).unwrap();
-            for c in s.all_choices() {
+            for c in s.choices {
                 if let Some(m) = d.mark(c.value) {
                     assert!(!m.short().contains("untested") && !m.long().contains("untested"), "{} {}", d.key, c.text);
                 }
@@ -2347,15 +2353,13 @@ mod tests {
     fn each_rows_about_text_says_its_consoles_defaults_and_known_issue() {
         for d in CONSOLE_DEFAULTS {
             let s = SETTINGS.iter().find(|s| s.key == d.key).unwrap();
-            let text = |v: f64| s.all_choices().iter().find(|c| c.value == v).unwrap().text;
+            let text = |v: f64| s.choices.iter().find(|c| c.value == v).unwrap().text;
             let (sv, xv) = (text(d.series_s), text(d.series_x));
             let says = if sv == xv { format!("(Series S and X: {sv}") } else { format!("(Series S: {sv}, Series X: {xv})") };
             assert!(s.about.contains(&says), "{}: {says}", d.key);
             assert!(!s.about.contains("DEV=1"), "{}", d.key);
-            // The two held at Low (1.3.1; the structures until 1.4) say so, and what Developer mode does; the others are not held.
-            let held = HELD_BACK.iter().any(|(k, _)| *k == d.key);
-            assert_eq!(s.about.contains("held"), held, "{}", d.key);
-            assert_eq!(s.about.contains("are refused (Developer mode allows them"), held, "{}", d.key);
+            // None is held (the rework): no row says so, nor names Developer mode.
+            assert!(!s.about.contains("held") && !s.about.contains("refused") && !s.about.contains("Developer mode"), "{}", d.key);
             if let Some(larp) = d.larp {
                 let says = format!("larp's default: {}", text(larp));
                 assert!(s.about.to_lowercase().contains(&says), "{}: {says}", d.key);

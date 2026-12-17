@@ -82,6 +82,12 @@ struct Tally {
     /// accesses (`emit::HostShader::lds_meetings`), and their meetings made and left out.
     lds_split: usize,
     lds_meetings: [usize; 2],
+    /// `LARP_MESH_FOLD`: mesh programs the fold looked at; folded; of those, the ones its `v1`
+    /// form folds too, the ones whose loop stops at the meshlet's counts, the ones with shared
+    /// reads moved before the loop, and the groups of reads moved.
+    fold: [usize; 6],
+    /// Why not → programs.
+    fold_refused: BTreeMap<&'static str, usize>,
     /// Reason → programs stopped by it, and the first one.
     failed: BTreeMap<String, (usize, String)>,
     /// With `--list`: one line per program and outcome.
@@ -155,6 +161,12 @@ impl Tally {
         self.live_quad_kills[0] += other.live_quad_kills[0];
         self.live_quad_kills[1] += other.live_quad_kills[1];
         self.live_quads_before += other.live_quads_before;
+        for (n, m) in self.fold.iter_mut().zip(other.fold) {
+            *n += m;
+        }
+        for (why, n) in other.fold_refused {
+            *self.fold_refused.entry(why).or_default() += n;
+        }
         self.lds_split += other.lds_split;
         self.lds_meetings[0] += other.lds_meetings[0];
         self.lds_meetings[1] += other.lds_meetings[1];
@@ -187,16 +199,16 @@ pub fn run(
     conservative: bool,
 ) -> Result<()> {
     let paths = crate::default_paths(paths)?;
-    // As the layer does, with our replacements (`shader_replace`).
+    // As the layer does, with the replacements of a folder the run names (`shader_replace`).
     shader_replace::open().map_err(anyhow::Error::msg)?;
     // `LARP_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
-    if let Some(n) = std::env::var("LARP_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
+    if let Some(n) = dilih_core::switch::num::<u32>("LARP_HOST_MAX_WAVE") {
         larp_shader::emit::set_host_max_wave(n);
     }
     // `LARP_HOST_MIN_WAVE=32` with it: a host whose waves are all of 32 lanes (NVIDIA), where
     // `--conservative` leaves the wave-size pin out.
-    if let Some(n) = std::env::var("LARP_HOST_MIN_WAVE").ok().and_then(|v| v.parse().ok()) {
+    if let Some(n) = dilih_core::switch::num::<u32>("LARP_HOST_MIN_WAVE") {
         larp_shader::emit::set_host_min_wave(n);
     }
     let dll = validate.then(Validator::default_path).flatten();
@@ -211,6 +223,12 @@ pub fn run(
     if pipelines {
         Host::new().map_err(anyhow::Error::msg)?;
     }
+    // What the translator knows of the host, fixed from here on: were it to change during the
+    // run (a host device made on the way), the programs before and after would take different
+    // forms, and which ones would go by thread timing.
+    let host_forms =
+        || (emit::host_uses_wave32(), emit::nv_user_zero(), emit::pin_droppable(32), emit::pin_droppable(64));
+    let forms = host_forms();
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let seen = Mutex::new(HashSet::new());
@@ -321,11 +339,26 @@ pub fn run(
          LDS accesses: {} meetings made, {} left out where no LDS write lies since they met (listed with --list)",
         t.lds_split, t.lds_meetings[0], t.lds_meetings[1]
     );
+    if let Some(mode) = emit::mesh_fold() {
+        let [seen, folded, plain, trips, with_reads, reads] = t.fold;
+        println!(
+            "mesh fold    LARP_MESH_FOLD {mode:?}: {folded} folded of {seen} triangle mesh programs of 64, 96 or 128 threads \
+             (before replacements); of those {plain} fold in the v1 form too, {trips} stop at the meshlet's counts, \
+             {with_reads} had shared reads moved before the loop ({reads} groups of reads); listed with --list"
+        );
+        for (why, n) in &t.fold_refused {
+            println!("             {n:>6} not folded: {why}");
+        }
+    }
     let [_, refused, untranslated] = shader_replace::counts();
     println!(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
     );
+    // `LARP_PASS_STATS=1` (development): what each clean-up pass did over these programs.
+    if let Some(table) = emit::pass_stats() {
+        println!("{table}");
+    }
     if pipelines {
         println!(
             "creation     host pipeline ms summed: vertex/pixel {:.0}, compute {:.0}, mesh {:.0}",
@@ -334,7 +367,7 @@ pub fn run(
         let (user, kernel) = process_seconds();
         println!("processor    this process: user {user:.1} s, kernel {kernel:.1} s (the driver's own threads included)");
     }
-    if let Some(csv) = std::env::var_os("LARP_PSO_CSV") {
+    if let Some(csv) = dilih_core::env::var_os("LARP_PSO_CSV") {
         let mut text = String::from("stage,label,dxil_bytes,translate_ms,create_ms,ok\n");
         for row in &t.times {
             text.push_str(row);
@@ -352,6 +385,11 @@ pub fn run(
     for (reason, (n, example)) in failed {
         println!("  {n:>7}  {reason}  (e.g. {example})");
     }
+    anyhow::ensure!(
+        host_forms() == forms,
+        "what the translator knows of the host (vendor, waves) changed during the run: the translations above are \
+         not all of one form and differ from run to run"
+    );
     Ok(())
 }
 
@@ -369,6 +407,10 @@ fn translate(
     // The hash a run's log names the shader by (`hash=` in "first bind",
     // "shader does not translate", "host pipeline refused").
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+    // `LARP_TRANSLATE_ONLY=<hash>,<hash>` (development): only these containers.
+    if dilih_core::env::var("LARP_TRANSLATE_ONLY").is_ok_and(|only| !only.split(',').any(|h| h.trim() == hash)) {
+        return;
+    }
     let _zone = larp_tracy::zone!("translate (offline)", "{hash}");
     let example = || format!("{}{} #{hash}", path.display(), source.label());
     t.containers += 1;
@@ -513,7 +555,34 @@ fn translate_program(
             if let (Some(r), Some(i), Some(s)) = (res, raised, structured) {
                 let label = || format!("{} {:?}", example(), p.stage);
                 *counter(t, p.stage, 0) += 1;
-                match emit::emit(container, p, &program, &s, &i, &r) {
+                let made = emit::emit(container, p, &program, &s, &i, &r);
+                // `LARP_MESH_FOLD`: what it did with a mesh program it looks at.
+                match emit::mesh_fold_last() {
+                    Some(Ok(f)) => {
+                        for (n, add) in t.fold.iter_mut().zip([1, 1, usize::from(f.plain), usize::from(f.trips), usize::from(f.hoisted > 0), f.hoisted as usize]) {
+                            *n += add;
+                        }
+                        if t.list {
+                            t.lines.push(format!(
+                                "{}  mesh fold: {} threads as 32{}{}, {} groups of reads moved",
+                                label(),
+                                f.threads,
+                                if f.plain { ", v1 form too" } else { "" },
+                                if f.trips { ", stops at the counts" } else { "" },
+                                f.hoisted
+                            ));
+                        }
+                    }
+                    Some(Err(why)) => {
+                        t.fold[0] += 1;
+                        *t.fold_refused.entry(why).or_default() += 1;
+                        if t.list {
+                            t.lines.push(format!("{}  mesh fold: not folded: {why}", label()));
+                        }
+                    }
+                    None => {}
+                }
+                match made {
                     Ok(mut shader) => {
                         *counter(t, p.stage, 1) += 1;
                         emitted = true;
@@ -616,7 +685,7 @@ fn check(
     // `LARP_LIST_DXIL_DIGEST=1` with `--list`: each emitted shader's digest (FNV-1a 64 of its
     // DXIL) and size, so two runs with different translation switches tell which programs a
     // switch changes without writing any shader out.
-    if t.list && std::env::var("LARP_LIST_DXIL_DIGEST").is_ok_and(|v| v.trim() == "1") {
+    if t.list && dilih_core::switch::on("LARP_LIST_DXIL_DIGEST") {
         let digest = shader.dxil.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         });
@@ -624,7 +693,7 @@ fn check(
     }
     // `LARP_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
-        && let Ok(dir) = std::env::var("LARP_EMIT_DUMP")
+        && let Ok(dir) = dilih_core::env::var("LARP_EMIT_DUMP")
     {
         let name: String = label()
             .chars()
@@ -650,7 +719,7 @@ fn check(
             _ => 0,
         };
         t.create_ms[k] += ms;
-        if std::env::var_os("LARP_PSO_CSV").is_some() {
+        if dilih_core::env::var_os("LARP_PSO_CSV").is_some() {
             t.times.push(format!(
                 "{:?},{},{},{:.2},{:.2},{}",
                 shader.stage,
@@ -687,7 +756,7 @@ fn check(
                 .find(|l| l.contains("error"))
                 .unwrap_or(text.lines().next().unwrap_or(""))
                 .to_owned();
-            if let Ok(dir) = std::env::var("LARP_EMIT_DUMP") {
+            if let Ok(dir) = dilih_core::env::var("LARP_EMIT_DUMP") {
                 let n = t
                     .failed
                     .get(&format!("validator: {first}"))

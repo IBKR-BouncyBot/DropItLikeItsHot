@@ -91,7 +91,7 @@ static SUPPORTED: AtomicBool = AtomicBool::new(true);
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = std::env::var("LARP_RESIDENCY_PRIORITY").ok();
+        let asked = dilih_core::env::var("LARP_RESIDENCY_PRIORITY").ok();
         let own_mb = crate::vendor::own_mb();
         let on = on_by_card(asked.as_deref(), own_mb);
         if on {

@@ -140,7 +140,7 @@ pub(crate) fn log_switches(frames: f64) {
 fn async_mode() -> Option<bool> {
     static MODE: OnceLock<Option<bool>> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = std::env::var("LARP_ASYNC_RT_BUILD").ok().map(|v| v.trim() == "1");
+        let mode = dilih_core::env::var("LARP_ASYNC_RT_BUILD").ok().map(|v| v.trim() == "1");
         if mode == Some(true) {
             tracing::info!("host ray tracing: structure builds run on the compute queue (LARP_ASYNC_RT_BUILD=1)");
         }
@@ -199,11 +199,7 @@ fn same_inputs(job: &Job) {
 /// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
 /// says the pool's most used.
 fn pool_bytes() -> u64 {
-    let mb = std::env::var("LARP_RT_POSITIONS_MB")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|&mb| (1..4096).contains(&mb))
-        .unwrap_or(POOL_MB);
+    let mb = dilih_core::switch::num::<u64>("LARP_RT_POSITIONS_MB").filter(|&mb| (1..4096).contains(&mb)).unwrap_or(POOL_MB);
     mb << 20
 }
 
@@ -335,7 +331,7 @@ fn make_ready() -> Option<Ready> {
     };
     tracing::info!(mb = size >> 20, "host ray tracing: on, the triangles' positions are copied into a pool");
     let bytes = u64::from(COUNTS_DWORDS) * 4;
-    let place = counts_place(cfg!(feature = "diagnostics"), std::env::var("LARP_RT_COUNTS").ok().as_deref());
+    let place = counts_place(cfg!(feature = "diagnostics"), dilih_core::env::var("LARP_RT_COUNTS").ok().as_deref());
     tracing::info!(?place, "host ray tracing: the counts buffer's memory (LARP_RT_COUNTS=host keeps it in system memory)");
     let (counts, data) = match place {
         CountsPlace::Card => (host.uav_buffer(crate::hostmem::Pool::RayTracing, bytes)?, std::ptr::null_mut::<u8>()),
@@ -1205,7 +1201,7 @@ fn live() -> Arc<Live> {
 fn lean() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = lean_from(std::env::var_os("LARP_RT_LEAN").as_deref());
+        let on = lean_from(dilih_core::env::var_os("LARP_RT_LEAN").as_deref());
         if on {
             tracing::info!(
                 "LARP_RT_LEAN (on by default, =0 turns it off): the bottom levels' table holds each buffer once, made in one pass; the builds' \
@@ -2266,7 +2262,7 @@ static UNBUILT: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 /// asking the kernel, as they refuse 0.
 pub(crate) fn null_guard() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_RT_NULL_GUARD").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_RT_NULL_GUARD"))
 }
 
 /// Reads a `T` of title memory.
@@ -3030,22 +3026,33 @@ fn host_inputs(
 /// build; 3 as 1, and `PREFER_FAST_BUILD` on bottom levels built with `ALLOW_UPDATE` (the ones
 /// the title refits: skinned and moving geometry); 4 `PREFER_FAST_BUILD` on every build (3 and 4
 /// on `larp_core::sense`'s breaking list: fast-built bottom levels gave possibly blocky
-/// reflections, so they run only with `LARP_DEV=1`). Said once.
+/// reflections, so they run only with `LARP_DEV=1`). Mode 5 is [`policy`]'s (`LARP_RT_POLICY=1`
+/// with this switch unset or 0). Said once.
 fn fast_trace() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode: u8 =
-            std::env::var("LARP_RT_FAST_TRACE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0).min(4);
+        let mode: u8 = dilih_core::switch::num::<u8>("LARP_RT_FAST_TRACE").unwrap_or(0).min(4);
+        let mode = if mode == 0 && policy() { 5 } else { mode };
         let what = [
             "off (the title's build flags)",
             "PREFER_FAST_TRACE on top levels and never-refitted bottom levels",
             "PREFER_FAST_TRACE on every build",
             "PREFER_FAST_TRACE on top levels and never-refitted bottom levels, PREFER_FAST_BUILD on refitted ones",
             "PREFER_FAST_BUILD on every build",
+            "PREFER_FAST_BUILD on top levels, PREFER_FAST_TRACE on never-updated bottom levels (LARP_RT_POLICY)",
         ];
         tracing::info!(mode, "host ray tracing: LARP_RT_FAST_TRACE {}", what[mode as usize]);
         mode
     })
+}
+
+/// `LARP_RT_POLICY=1` (off by default; LarpCeption v2's build policy, CREDITS.md): top levels
+/// built `PREFER_FAST_BUILD` (they are rebuilt every frame), bottom levels the title never
+/// updates `PREFER_FAST_TRACE` ([`fast_trace_flags`] mode 5), and rehydrated bottom levels
+/// compacted ([`slim`]'s `compact`). An explicit `LARP_RT_FAST_TRACE` mode keeps its flags.
+pub(super) fn policy() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| dilih_core::env::var("LARP_RT_POLICY").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "lc")))
 }
 
 /// `flags` (the title's) under [`fast_trace`] `mode`: `PREFER_FAST_TRACE` in place of
@@ -3053,6 +3060,14 @@ fn fast_trace() -> u8 {
 /// `MINIMIZE_MEMORY` and `PERFORM_UPDATE` as asked. Takes only the level and `ALLOW_UPDATE`,
 /// which a structure's whole build and its updates share, so an update keeps its build's flags.
 fn fast_trace_flags(mode: u8, top: bool, flags: u32) -> u32 {
+    if mode == 5 {
+        // (v2's `traversal_flags`: a bottom level with ALLOW_UPDATE or PERFORM_UPDATE keeps the title's)
+        return match (top, flags & 0x21 == 0) {
+            (true, _) => flags & !0x4 | 0x8,
+            (false, true) => flags & !0x8 | 0x4,
+            (false, false) => flags,
+        };
+    }
     let on = match mode {
         1 | 3 => top || flags & 0x1 == 0,
         2 => true,
@@ -4072,7 +4087,7 @@ fn update_check() -> bool {
 fn update_check_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_RT_UPDATE_CHECK").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_RT_UPDATE_CHECK");
         if on {
             tracing::info!(
                 "LARP_RT_UPDATE_CHECK=1: title updates in place are checked against the build flags and geometry the \
@@ -4177,7 +4192,7 @@ fn update_no_size() -> bool {
 fn update_no_size_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_RT_UPDATE_NO_SIZE").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_RT_UPDATE_NO_SIZE");
         if on {
             tracing::info!(
                 "LARP_RT_UPDATE_NO_SIZE=1: ray-tracing updates in place ask for no compacted size the title did not ask for"
@@ -4322,7 +4337,7 @@ fn give_sizes(
 fn enhanced_barriers() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch_on("LARP_RT_ENHANCED_BARRIERS");
+        let on = dilih_core::switch::on("LARP_RT_ENHANCED_BARRIERS");
         if on {
             tracing::info!(
                 "ray tracing: the builds' barriers are scoped enhanced barriers (LARP_RT_ENHANCED_BARRIERS on by default (=0 turns it off))"
@@ -4341,7 +4356,7 @@ fn enhanced_barriers() -> bool {
 fn post_build_sync() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = post_build_sync_from(std::env::var_os("LARP_RT_POST_BUILD_SYNC").as_deref());
+        let on = post_build_sync_from(dilih_core::env::var_os("LARP_RT_POST_BUILD_SYNC").as_deref());
         if on {
             tracing::info!(
                 "LARP_RT_POST_BUILD_SYNC (on by default, =0 turns it off): the barrier after the ray-tracing builds waits for the position copies too and \
@@ -4413,7 +4428,7 @@ unsafe fn rt_global_barrier(l: &HostList, sync: [D3D12_BARRIER_SYNC; 2], access:
 fn fewer_barriers() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_RT_FEWER_BARRIERS").is_ok_and(|v| matches!(v.trim(), "1" | "on"));
+        let on = dilih_core::switch::on("LARP_RT_FEWER_BARRIERS");
         if on {
             tracing::info!("ray tracing: barriers that others stand for left out (LARP_RT_FEWER_BARRIERS=1)");
         }
@@ -4666,7 +4681,7 @@ fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
 fn narrow_barriers() -> bool {
     static NARROW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *NARROW.get_or_init(|| {
-        let on = std::env::var("LARP_RT_NARROW_BARRIERS").is_ok_and(|v| matches!(v.trim(), "1" | "on"));
+        let on = dilih_core::switch::on("LARP_RT_NARROW_BARRIERS");
         if on {
             tracing::info!(
                 "ray tracing: structure builds, copies and instance arrays wait on what they wrote alone (LARP_RT_NARROW_BARRIERS=1)"
@@ -5420,7 +5435,7 @@ fn find(bound: Option<u64>, index: u32, id: u32) -> Option<Found> {
             Some(Found {
                 top,
                 back,
-                with_id: builds.iter().filter(|b| at(*b).is_some()).count(),
+                with_id: builds.iter().filter(|b| at(b).is_some()).count(),
                 alike: builds.iter().filter_map(at).all(|other| other == d),
                 kept: builds.len(),
                 index,
@@ -5793,7 +5808,7 @@ pub(crate) fn report(frames: f64) {
     let all: Vec<u64> = LEAVES[1].iter().map(|v| v.load(Ordering::Relaxed)).collect();
     let lp = |k: usize| format!("{:.1} ({})", leaves[k] as f64 / frames, all[k]);
     tracing::debug!(
-        "  host ray tracing (tier {}.{}), per frame: made PREFER_FAST_TRACE by LARP_RT_FAST_TRACE {:.2}, builds {:.2}, updates {:.2}, top-level builds \
+        "  host ray tracing (tier {}.{}), per frame: build flags changed by LARP_RT_FAST_TRACE / LARP_RT_POLICY {:.2}, builds {:.2}, updates {:.2}, top-level builds \
          {:.2} (the table of the bottom levels made again {:.2} times), rehydrates {:.2}, copies {:.2}, rehydrates in the range of the structure they replace {:.2}, packed index buffers decoded {:.2}, quantised \
          (format 16) geometries decoded {:.2} with {:.0} vertices; updates without a structure (full builds) {:.2}, \
          copies without a source {:.2}; refused: {}; instances naming no host structure {:.1}; structures alive \
@@ -6136,6 +6151,16 @@ mod tests {
         assert_eq!(fast_trace_flags(3, true, 0x8 | 0x1), 0x4 | 0x1);
         assert_eq!(fast_trace_flags(4, true, 0x4 | 0x2), 0x8 | 0x2);
         assert_eq!(fast_trace_flags(4, false, 0x4 | 0x1 | 0x20), 0x8 | 0x1 | 0x20);
+        // mode 5 (LARP_RT_POLICY): top levels fast build (their updates too), never-updated
+        // bottom levels fast trace, updatable bottom levels and their updates as asked
+        assert_eq!(fast_trace_flags(5, true, 0x4 | 0x1), 0x8 | 0x1);
+        assert_eq!(fast_trace_flags(5, true, 0x4 | 0x1 | 0x20), 0x8 | 0x1 | 0x20);
+        assert_eq!(fast_trace_flags(5, true, 0x0), 0x8);
+        assert_eq!(fast_trace_flags(5, false, 0x8 | 0x2 | 0x10), 0x4 | 0x2 | 0x10);
+        assert_eq!(fast_trace_flags(5, false, 0x0), 0x4);
+        assert_eq!(fast_trace_flags(5, false, 0x8 | 0x1), 0x8 | 0x1);
+        assert_eq!(fast_trace_flags(5, false, 0x4 | 0x1 | 0x20), 0x4 | 0x1 | 0x20);
+        assert_eq!(fast_trace_flags(5, false, 0x8 | 0x20), 0x8 | 0x20);
     }
 
     /// `LARP_RT_FEWER_BARRIERS`: the barrier before a call's builds is left out only for a call

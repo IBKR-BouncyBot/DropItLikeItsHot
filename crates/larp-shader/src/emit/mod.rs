@@ -97,6 +97,7 @@
 //!   It binds nothing.
 
 mod alike;
+pub mod binding;
 #[cfg(test)]
 mod approx_survey;
 mod bitcode;
@@ -104,7 +105,10 @@ mod bitcode;
 #[cfg(test)]
 mod buffer_tests;
 pub(crate) mod by_hash;
-pub use by_hash::{code_key, rules_for, shadow_atlas_layout};
+pub use by_hash::{
+    NativeRules, NativeSpeed, code_key, lamp_shadow_fix, native_fast, native_rules, native_speed, rules_for, shadow_atlas_layout, sun_leaf_alpha,
+    tiled_cb_local, tiled_cb_local_changes, with_native_rules, with_test_code, without_tiled_cb_local,
+};
 pub mod sites;
 mod container;
 mod counted;
@@ -117,8 +121,12 @@ mod f16host_tests;
 mod interphigh;
 mod lower;
 mod made;
+mod meshprune;
+pub(crate) mod ops;
+pub(crate) mod patterns;
 mod own_bits;
 mod postfx;
+pub use postfx::{Vignette, vignette, vignette_of, vignette_off_in_settings};
 mod rect;
 mod sampler;
 mod shader;
@@ -131,9 +139,12 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
-pub use lower::{host_uses_wave32, pin_droppable, set_host_max_wave, set_host_min_wave};
+pub use lower::{fma_split_only_key, host_uses_wave32, pin_droppable, set_host_max_wave, set_host_min_wave};
+pub use bitcode::opt::mesh_fold::{Folded as MeshFolded, Mode as MeshFoldMode, effective as mesh_fold_for, mesh_fold, take_last as mesh_fold_last, without_fold as without_mesh_fold};
+pub use bitcode::opt::lmb::{PASSES as LMB_PASSES, SWITCHES as LMB_SWITCHES, asked as lmb_passes, without as without_lmb};
 pub use lower::nancount::{NAN_TABLE, SLOT_NAN_COUNTS, nan_count_on, slots as nan_slots};
 pub use rect::rect_list_gs;
+pub use meshprune::{MeshKeep, MeshPrune, mesh_prune, with_mesh_outputs_kept, with_pixel_inputs_kept};
 pub use interphigh::{InterpHigh, interp_high_half, interp_high_half_setting, summary as interp_high_half_summary};
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
@@ -158,7 +169,7 @@ pub fn loop_limit() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
         if cfg!(feature = "diagnostics") {
-            parse_loop_limit(std::env::var("LARP_SHADER_LOOP_LIMIT").ok().as_deref())
+            parse_loop_limit(dilih_core::env::var("LARP_SHADER_LOOP_LIMIT").ok().as_deref())
         } else {
             lower::LOOP_LIMIT
         }
@@ -180,7 +191,7 @@ pub fn loop_limit() -> u32 {
 pub fn loop_report() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var_os("LARP_LOOP_REPORT").is_some_and(|v| v != "0")
+        cfg!(feature = "diagnostics") && dilih_core::switch::on("LARP_LOOP_REPORT")
     })
 }
 
@@ -217,6 +228,11 @@ pub fn set_host_vendor(id: u32) {
     HOST_VENDOR.store(id, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The host GPU's PCI vendor id as last told ([`set_host_vendor`]); 0: not known.
+pub(crate) fn host_vendor() -> u32 {
+    HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The default of a switch for AMD's D3D12 shader compiler: what is asked (`1` / `0`), else on
 /// where the host GPU is AMD's on Windows (never measured under vkd3d-proton), off elsewhere.
 fn amd_default(asked: Option<bool>, vendor: u32, wine: bool) -> bool {
@@ -229,12 +245,12 @@ fn amd_default(asked: Option<bool>, vendor: u32, wine: bool) -> bool {
 pub fn nv_user_zero() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed) == 0x10DE
-        && !*OFF.get_or_init(|| std::env::var("LARP_NV_USER_ZERO").is_ok_and(|v| v.trim() == "0"))
+        && !*OFF.get_or_init(|| !dilih_core::switch::on("LARP_NV_USER_ZERO"))
 }
 
 /// What the environment says of switch `name` (`1` / `0`, else nothing), kept in `asked`.
 fn asked_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> Option<bool> {
-    *asked.get_or_init(|| match std::env::var(name).ok().as_deref().map(str::trim) {
+    *asked.get_or_init(|| match dilih_core::env::var(name).ok().as_deref().map(str::trim) {
         Some("1") => Some(true),
         Some("0") => Some(false),
         _ => None,
@@ -257,8 +273,8 @@ fn amd_switch(asked: &std::sync::OnceLock<Option<bool>>, name: &str) -> bool {
 /// the shader cache keys on it ([`crate::SWITCHES`], and its value as this host takes it).
 /// Ported from cool_fox 6becc5fc2 (homie amd-test ca64b8f7f).
 pub fn loop_exit() -> bool {
-    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    asked_switch(&ASKED, "LARP_LOOP_EXIT").unwrap_or(true)
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_LOOP_EXIT"))
 }
 
 /// `LARP_F16_HOST_ROUND`: a 16-bit float result rounded to nearest even is narrowed by the
@@ -270,7 +286,7 @@ pub fn loop_exit() -> bool {
 /// emulation. For CS f8425d3c (packed f16, 192 narrowings per inner-loop pass). Off unless `1`. Part of the translation: the shader cache keys on it.
 pub fn f16_host_round() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_F16_HOST_ROUND").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_F16_HOST_ROUND"))
 }
 
 #[cfg(test)]
@@ -280,7 +296,7 @@ thread_local! {
     pub(crate) static TEST_FAST_FP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// `LARP_FAST_FP` (on since 1.4.1; `0` or `off` turns it off, [`on_by_default`]): vodka's `FAST_FP` and
+/// `LARP_FAST_FP` (on since 1.4.1; `0` or `off` turns it off): vodka's `FAST_FP` and
 /// `FAST_MUL_LEGACY` lowering (`lower/levers.rs`'s module comment, `bitcode/fastfp.rs`).
 /// With `0`, every translation is the same, byte for byte, as 1.4's. Part of the
 /// translation: the shader cache keys on it.
@@ -290,27 +306,7 @@ pub(crate) fn fast_fp() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on_by_default(std::env::var("LARP_FAST_FP").ok().as_deref()))
-}
-
-/// A translation switch's value where the switch is on by default (`LARP_FAST_FP`,
-/// `LARP_VODKA_PASSES`, `LARP_MESH_EXACT`, since 1.4.1): off with `0`, `off`, `false`, `no` or
-/// an empty value (trimmed, any case), else on; unset is on. The words of
-/// `larp_core::switch::value_on_by_default`, which this crate does not depend on.
-fn on_by_default(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no"))
-}
-
-#[cfg(test)]
-#[test]
-fn fast_fp_is_on_unless_turned_off() {
-    assert!(on_by_default(None));
-    for on in ["1", " 1 ", "on", "ON", "true", "yes"] {
-        assert!(on_by_default(Some(on)), "{on:?}");
-    }
-    for off in ["0", " 0 ", "0\r", "off", " OFF ", "false", "no", ""] {
-        assert!(!on_by_default(Some(off)), "{off:?}");
-    }
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_FAST_FP"))
 }
 
 #[cfg(test)]
@@ -331,7 +327,7 @@ pub fn smem_vec() -> bool {
         return v;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_SMEM_VEC").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SMEM_VEC"))
 }
 
 #[cfg(test)]
@@ -352,7 +348,7 @@ pub fn exchange_opt() -> bool {
         return v;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_EXCHANGE_OPT").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_EXCHANGE_OPT"))
 }
 
 /// `LARP_LDS_ONE_HALF` (on since 1.4; `0` turns it off): in a console wave64 compute program run as two host
@@ -366,7 +362,7 @@ pub fn exchange_opt() -> bool {
 /// each with a barrier of 1,024 threads). Part of the translation: the shader cache keys on it.
 pub fn lds_one_half() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_LDS_ONE_HALF").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_LDS_ONE_HALF"))
 }
 
 /// `LARP_JOIN_EDGES`: empty edge blocks are left out of the module
@@ -377,8 +373,8 @@ pub fn lds_one_half() -> bool {
 /// XT); `0` turns it off. Part of the translation: the shader cache keys on it (and on its
 /// value as this host takes it). Ported from cool_fox 1e316adbe (homie amd-test ca64b8f7f).
 pub fn join_edges() -> bool {
-    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    asked_switch(&ASKED, "LARP_JOIN_EDGES").unwrap_or(true)
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_JOIN_EDGES"))
 }
 
 /// `LARP_MAD64_CARRY_DWORDS`: the carry out of `v_mad_u64_u32` (`r < c` unsigned, `r` the low
@@ -487,23 +483,35 @@ pub fn shader_opt() -> u32 {
     }
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let all = *PASSES.get_or_init(|| {
-        let more = std::env::var("LARP_DXIL_OPT").is_ok_and(|v| v.trim() == "1");
-        let asked = parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref());
+        let more = dilih_core::switch::on("LARP_DXIL_OPT");
+        let asked = parse_shader_opt(dilih_core::env::var("LARP_SHADER_OPT").ok().as_deref());
         // The loop pass moves code where it did not run: an A/B of its own, not in an "every pass" number.
         let asked = if more { asked | bitcode::opt::DXIL_OPT } else { asked & !bitcode::opt::LICM };
         let asked = if heap_index_guard_on() { asked | bitcode::opt::APART } else { asked };
-        let asked = if vodka_passes_on(std::env::var("LARP_VODKA_PASSES").ok().as_deref()) {
+        let asked = if dilih_core::switch::on("LARP_VODKA_PASSES") {
             asked | bitcode::opt::VODKA
         } else {
             asked
         };
+        let asked = if merge_table_loads() { asked | bitcode::opt::TABLE_LOADS } else { asked };
         if dxil_exact_on() { asked | bitcode::opt::EXACT } else { asked }
     });
-    // A program [`by_hash`]'s `OPT_PASSES` names: held to its entry's passes too.
-    match by_hash::opt_passes_of(by_hash::current_hash()) {
-        Some(passes) => all & passes,
-        None => all,
+    // A program [`by_hash`]'s `OPT_PASSES` names: held to its entry's passes too, unless a speed
+    // rule (`by_hash/speed.rs`) lifts the hold and adds passes of its own.
+    let h = by_hash::current_hash();
+    match (by_hash::speed_passes_of(h), by_hash::opt_passes_of(h)) {
+        (Some(more), _) => all | more,
+        (None, Some(passes)) => all & passes,
+        (None, None) => all,
     }
+}
+
+/// The clean-up passes' counters so far (`LARP_PASS_STATS=1`, a development switch: per pass
+/// its runs, time and what it left of the programs' instructions, branches, selects, loads
+/// and load chains; `bitcode::passes::stats`), as a table of text; `None` with the switch
+/// off or before the first translation.
+pub fn pass_stats() -> Option<String> {
+    bitcode::passes::stats::total()
 }
 
 /// `LARP_DXIL_EXACT=1` (off): PR #272's exact translation forms (uwutaube): the
@@ -511,11 +519,7 @@ pub fn shader_opt() -> u32 {
 /// the translation: in [`crate::SWITCHES`].
 pub(crate) fn dxil_exact_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| parse_dxil_exact(std::env::var("LARP_DXIL_EXACT").ok().as_deref()))
-}
-
-fn parse_dxil_exact(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_DXIL_EXACT"))
 }
 
 /// `LARP_HEAP_INDEX_GUARD=1` (off): [`bitcode::opt::APART`] for every program, so the
@@ -524,7 +528,7 @@ fn parse_dxil_exact(value: Option<&str>) -> bool {
 /// translation: in [`crate::SWITCHES`].
 fn heap_index_guard_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_HEAP_INDEX_GUARD").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_HEAP_INDEX_GUARD"))
 }
 
 #[cfg(test)]
@@ -540,11 +544,7 @@ fn heap_index_guard_is_off_unless_asked() {
 
 #[cfg(test)]
 #[test]
-fn dxil_exact_is_off_unless_one() {
-    assert!(!parse_dxil_exact(None));
-    assert!(!parse_dxil_exact(Some("0")));
-    assert!(!parse_dxil_exact(Some("on")));
-    assert!(parse_dxil_exact(Some(" 1 ")));
+fn dxil_exact_is_not_in_the_default_passes() {
     // Not in the passes an unset `LARP_SHADER_OPT` gives.
     assert_eq!(parse_shader_opt(None) & bitcode::opt::EXACT, 0);
     assert_eq!(bitcode::opt::DEFAULT & bitcode::opt::EXACT, 0);
@@ -556,22 +556,12 @@ thread_local! {
     pub(crate) static TEST_SHADER_OPT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
-/// `LARP_VODKA_PASSES` (on since 1.4.1; `0` or `off` turns it off, [`on_by_default`]): [`shader_opt`] adds every pass
-/// ported from vodka (`bitcode::opt::VODKA`) to what `LARP_SHADER_OPT` gives. With `0`, the
-/// passes are 1.4's (or the number's). Part of the translation: in [`crate::SWITCHES`].
-fn vodka_passes_on(value: Option<&str>) -> bool {
-    on_by_default(value)
-}
-
+// `LARP_VODKA_PASSES` (on since 1.4.1; `0` or `off` turns it off): [`shader_opt`] adds every
+// pass ported from vodka (`bitcode::opt::VODKA`) to what `LARP_SHADER_OPT` gives. With `0`,
+// the passes are 1.4's (or the number's). Part of the translation: in [`crate::SWITCHES`].
 #[cfg(test)]
 #[test]
-fn vodka_passes_are_on_unless_turned_off() {
-    assert!(vodka_passes_on(None));
-    assert!(vodka_passes_on(Some(" 1 ")));
-    assert!(vodka_passes_on(Some("on")));
-    assert!(!vodka_passes_on(Some("0")));
-    assert!(!vodka_passes_on(Some(" 0 ")));
-    assert!(!vodka_passes_on(Some("off")));
+fn vodka_passes_are_not_in_the_default_passes() {
     // Not in the passes an unset `LARP_SHADER_OPT` gives, which are 1.4's: [`shader_opt`]
     // adds them from `LARP_VODKA_PASSES`, not from `DEFAULT`.
     assert_eq!(parse_shader_opt(None) & bitcode::opt::VODKA, 0);
@@ -593,7 +583,7 @@ fn vodka_passes_are_on_unless_turned_off() {
 pub(crate) fn shader_d2() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        !std::env::var("LARP_SHADER_D2").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false"))
+        dilih_core::switch::on("LARP_SHADER_D2")
     })
 }
 
@@ -606,6 +596,35 @@ fn shader_d2_bits_are_their_own() {
     assert_eq!(bitcode::opt::D2_TEST & bitcode::opt::VODKA, 0);
     assert_eq!(bitcode::opt::D2_TEST & bitcode::opt::APART, 0);
     assert_eq!(parse_shader_opt(Some("0x7FFFFFFF")) & bitcode::opt::D2_TEST, 0);
+}
+
+/// `LARP_MERGE_TABLE_LOADS=1` (off by default; read once): the clean-up pass
+/// `bitcode::opt::TABLE_LOADS` (`opt/table_loads.rs`), reads of one read-only raw buffer view a
+/// few bytes apart in blocks one above the other, with no write between them, made one read.
+/// Exact. Part of the translation: in [`crate::SWITCHES`], so the shader cache keys on it. A
+/// program `by_hash` holds to its own passes runs it only if they name it.
+pub(crate) fn merge_table_loads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_MERGE_TABLE_LOADS"))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_CLASS_TESTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_NATIVE_CLASS_TESTS=1` (off by default; read once): a console float class test
+/// (`v_cmp_class_f32`/`_f16`, `v_cmpx_class_*`) whose class mask is a constant is lowered as
+/// the fewest integer compares of the float's bits that give the same answer for every input
+/// (`bitcode/class_test.rs`), not as the general class number and mask bit. Exact. Part of the
+/// translation: in [`crate::SWITCHES`], so the shader cache keys on it.
+pub(crate) fn native_class_tests() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_CLASS_TESTS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_NATIVE_CLASS_TESTS"))
 }
 
 /// `LARP_SHADER_OPT`'s value; every pass but `LARP_DXIL_OPT`'s and
@@ -756,8 +775,30 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
 /// [`translate`] with the forms of the host's wave size (or those [`lower::with_forced_wave32`]
 /// asks for).
 fn translate_for_host(container: &[u8]) -> Result<HostShader, ShaderError> {
+    let first = translate_with_ops(container);
+    // A program that does not translate with the operations on its places ([`ops`]) is
+    // translated as it was before it had them.
+    if first.is_err()
+        && let Ok(c) = Container::parse(container)
+        && let Ok(native) = translated_program(&c)
+    {
+        let _hash = by_hash::enter_hash(by_hash::hash(&c));
+        if ops::any(&native.code)
+            && let Ok(shader) = ops::without(|| translate_with_ops(container))
+        {
+            eprintln!("NATIVE-OPS {:016x}: translated without its operations: with them it does not translate", by_hash::hash(&c));
+            return Ok(shader);
+        }
+    }
+    first
+}
+
+/// [`translate_for_host`] with the program's operations ([`ops`]), unless [`ops::without`].
+fn translate_with_ops(container: &[u8]) -> Result<HostShader, ShaderError> {
     let _zone = larp_tracy::zone!("shader: translate");
     let c = Container::parse(container)?;
+    // (the program whose rules by code `spill::build` takes, `LARP_NATIVE_RULES`)
+    let _hash = by_hash::enter_hash(by_hash::hash(&c));
     let native = translated_program(&c)?;
     let p = crate::spill::build(&native)?;
     // Host ray queries in place of listed structure walks ([`sites`]); as before if that
@@ -993,7 +1034,7 @@ impl NoLiveQuads {
 
 fn no_live_quads_read() -> &'static (NoLiveQuads, Vec<String>) {
     static ASKED: std::sync::OnceLock<(NoLiveQuads, Vec<String>)> = std::sync::OnceLock::new();
-    ASKED.get_or_init(|| read_no_live_quads(std::env::var("LARP_NO_LIVE_QUADS").ok().as_deref()))
+    ASKED.get_or_init(|| read_no_live_quads(dilih_core::env::var("LARP_NO_LIVE_QUADS").ok().as_deref()))
 }
 
 fn no_live_quads() -> &'static NoLiveQuads {
@@ -1121,7 +1162,7 @@ pub fn lane_reads(container: &[u8]) -> [usize; 3] {
 }
 
 fn exec_load_skips_override(value: Option<&str>) -> Option<bool> {
-    match value {
+    match value.map(str::trim) {
         Some("1") => Some(true),
         Some("0") => Some(false),
         _ => None,
@@ -1172,7 +1213,7 @@ fn exec_load_skips_enabled(c: &Container) -> bool {
     }
     static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     OVERRIDE
-        .get_or_init(|| exec_load_skips_override(std::env::var("LARP_EXEC_LOAD_SKIPS").ok().as_deref()))
+        .get_or_init(|| exec_load_skips_override(dilih_core::env::var("LARP_EXEC_LOAD_SKIPS").ok().as_deref()))
         .unwrap_or_else(|| host_uses_wave32() && terrain_producer(c))
 }
 
@@ -1184,6 +1225,9 @@ fn exec_load_skips_switch_respects_host_and_family_default() {
             assert_eq!(exec_load_skips_override(None).unwrap_or(default), default);
             assert!(exec_load_skips_override(Some("1")).unwrap_or(default));
             assert!(!exec_load_skips_override(Some("0")).unwrap_or(default));
+            // cmd's `set LARP_EXEC_LOAD_SKIPS=1 && ...` stores "1 ".
+            assert!(exec_load_skips_override(Some("1 ")).unwrap_or(default));
+            assert!(!exec_load_skips_override(Some("0\r")).unwrap_or(default));
         }
     }
 }
@@ -1270,6 +1314,8 @@ fn emit_forms(
     let _hash = by_hash::enter_hash(by_hash::hash(c));
     // (`LARP_NAN_SCRUB`) whether this program is scrubbed
     let _scrub = lower::nancount::enter(by_hash::current_hash(), c.raw);
+    // the guards its pattern rules put on its instructions ([`patterns`])
+    let _patterns = patterns::enter(by_hash::current_hash(), p);
     // and its lowering details by its own hash ([`by_hash::Lowering`])
     let _lowering = by_hash::enter_lowering(by_hash::lowering(c));
     // A program named in [`by_hash`]: each host wave as a wave of its own, where its wave-wide
@@ -1284,6 +1330,42 @@ fn emit_forms(
         let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
         if matches!(&local, Ok((_, wave)) if *wave != Some(64)) {
             return local.map(|(shader, _)| shader);
+        }
+    }
+    // A speed rule's form (`by_hash/speed.rs`), before every other form; where it does not take,
+    // the program goes on through its forms as without the rule.
+    if native.stage == HwStage::Cs && native.wave64 && host_uses_wave32() {
+        match by_hash::speed_form(c) {
+            // Each host wave as a console wave of its own, whatever its wave-wide values are:
+            // exact only where they are the allocation idiom's ([`lower::wave_local`]) and the
+            // lowering for that idiom takes the program; with every lane read per host wave too
+            // (`with_local_waves_any`) never.
+            Some(by_hash::Rule::HalfWaves) => {
+                let exact = lower::wave_local(p, st).is_ok();
+                for any in [false, true] {
+                    let local = if any {
+                        lower::with_local_waves_any(|| emit_program(c, native, p, st, io, res))
+                    } else {
+                        lower::with_local_waves(|| emit_program(c, native, p, st, io, res))
+                    };
+                    if matches!(&local, Ok((_, wave)) if *wave != Some(64)) {
+                        APPROXIMATE.set(any || !exact);
+                        by_hash::form_note(c, by_hash::Rule::HalfWaves);
+                        return local.map(|(shader, _)| shader);
+                    }
+                    lower::take_needs();
+                }
+            }
+            // Two console lanes to a host thread ([`lane_pairs`]): exact.
+            Some(by_hash::Rule::LanePairs) => {
+                let paired = lane_pairs(c, native, p);
+                if matches!(&paired, Ok((_, wave)) if *wave != Some(64)) {
+                    by_hash::form_note(c, by_hash::Rule::LanePairs);
+                    return paired.map(|(shader, _)| shader);
+                }
+                lower::take_needs();
+            }
+            _ => {}
         }
     }
     // A scalar constant load can affect vector results even when its SGPRs
@@ -1352,6 +1434,7 @@ fn emit_forms(
         if by_hash::rule(c) == Some(by_hash::Rule::LanePairs) {
             let paired = lane_pairs(c, native, p);
             if done(&paired) {
+                by_hash::form_note(c, by_hash::Rule::LanePairs);
                 return paired.map(|(shader, _)| shader);
             }
         }
@@ -1382,6 +1465,7 @@ fn emit_forms(
         if by_hash::rule(c) == Some(by_hash::Rule::WaveWide) {
             let again = widen(c, native, p, false);
             if done(&again) {
+                by_hash::form_note(c, by_hash::Rule::WaveWide);
                 return again.map(|(shader, _)| shader);
             }
         }
@@ -1393,6 +1477,7 @@ fn emit_forms(
         if by_hash::rule(c) == Some(by_hash::Rule::WaveWideMade) {
             let again = lower::with_made(|| widen(c, native, p, false));
             if done(&again) {
+                by_hash::form_note(c, by_hash::Rule::WaveWideMade);
                 return again.map(|(shader, _)| shader);
             }
         }
@@ -1661,13 +1746,37 @@ fn widen(
 /// 19 and 29), which is no part of the index. `LARP_MESH_EDGE_FLAGS=1` reads it so;
 /// without it all ten bits are taken as the index, and a primitive with an edge flag set
 /// names a vertex past the declared count and is culled.
+///
+/// The field is the console's (the GFX10 primitive export: index 0 in bits 0-8, edge flag 9,
+/// index 1 in 10-18, flag 19, index 2 in 20-28, flag 29, bit 31 the null primitive). Neither
+/// mask is narrower than the index, so no index past 255 (the most vertices a mesh program
+/// declares is 256) wraps onto a vertex below it: it is culled as past the count.
 fn corner_index_mask() -> u32 {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("LARP_MESH_EDGE_FLAGS").is_some_and(|v| v == "1")) {
+    if *ON.get_or_init(|| dilih_core::switch::on("LARP_MESH_EDGE_FLAGS")) {
         0x1FF
     } else {
         0x3FF
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `LARP_MESH_STRICT_TRI` on this thread, over the environment (tests).
+    pub(crate) static TEST_MESH_STRICT_TRI: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_MESH_STRICT_TRI` (off unless set on; in the shader cache's key): a mesh primitive two
+/// of whose corners name the same vertex is culled too, as one naming a vertex past the count
+/// is (`Lower::emit_indices`). Such a triangle has no area and draws nothing; culled, it is
+/// never set up.
+fn mesh_strict_tri() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_MESH_STRICT_TRI.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_MESH_STRICT_TRI"))
 }
 
 /// A console wave64 compute program for a host of 32-lane waves, exact and without a group

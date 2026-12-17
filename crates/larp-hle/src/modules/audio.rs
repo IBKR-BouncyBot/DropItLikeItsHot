@@ -215,7 +215,7 @@ fn heap_free(ptr: *mut u8) {
 fn audio_lock() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = audio_lock_value(std::env::var("LARP_AUDIO_LOCK").ok().as_deref());
+        let on = dilih_core::switch::on("LARP_AUDIO_LOCK");
         if on {
             tracing::info!("audio heap kept in the working set (LARP_AUDIO_LOCK=1)");
         }
@@ -223,13 +223,6 @@ fn audio_lock() -> bool {
     })
 }
 
-/// `LARP_AUDIO_LOCK`'s value: on for `1`, `on` or `true`.
-fn audio_lock_value(value: Option<&str>) -> bool {
-    value.is_some_and(|v| {
-        let v = v.trim();
-        v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
-    })
-}
 
 /// Bytes of the APU heap held in the working set (`LARP_AUDIO_LOCK`).
 static AUDIO_LOCKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -651,19 +644,6 @@ struct Tuning {
     reverb_overlap: bool,
 }
 
-/// A switch that is on unless set to `0`.
-fn on_unless_0(value: Option<&str>) -> bool {
-    value.is_none_or(|v| v.trim() != "0")
-}
-
-/// `LARP_AUDIO_GAIN`'s value: 1 when unset or not a number, else within 0.25..=4.
-fn parse_gain(value: Option<&str>) -> f32 {
-    value
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .filter(|g| g.is_finite())
-        .map_or(1.0, |g| g.clamp(0.25, 4.0))
-}
-
 /// `x` (full scale 1) times `gain`; past 0.75 of full scale the result bends
 /// smoothly toward full scale (tanh, slope 1 at the bend), never past it.
 pub(crate) fn apply_gain(x: f32, gain: f32) -> f32 {
@@ -692,29 +672,23 @@ pub(crate) fn reverb_overlap() -> bool {
     tuning().reverb_overlap
 }
 
-/// Milliseconds from a switch: `default` when unset or not a number, at most `max`.
-fn parse_ms(value: Option<&str>, default: u32, max: u32) -> u32 {
-    value.and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(default).min(max)
-}
-
 fn tuning() -> &'static Tuning {
     static TUNING: OnceLock<Tuning> = OnceLock::new();
     TUNING.get_or_init(|| {
-        let var = |name: &str| std::env::var(name).ok();
         let tuning = Tuning {
-            priority: on_unless_0(var("LARP_AUDIO_PRIORITY").as_deref()),
-            mmcss: on_unless_0(var("LARP_AUDIO_MMCSS").as_deref()),
-            lead_ms: parse_ms(var("LARP_AUDIO_BUFFER_MS").as_deref(), 60, 500),
-            hold_ms: parse_ms(var("LARP_XMA_HOLD_MS").as_deref(), 50, 1000),
-            refill: on_unless_0(var("LARP_XMA_REFILL").as_deref()),
+            priority: dilih_core::switch::on("LARP_AUDIO_PRIORITY"),
+            mmcss: dilih_core::switch::on("LARP_AUDIO_MMCSS"),
+            lead_ms: dilih_core::switch::num::<u32>("LARP_AUDIO_BUFFER_MS").unwrap_or(60).min(500),
+            hold_ms: dilih_core::switch::num::<u32>("LARP_XMA_HOLD_MS").unwrap_or(50).min(1000),
+            refill: dilih_core::switch::on("LARP_XMA_REFILL"),
             seams: Seams {
-                carry: on_unless_0(var("LARP_XMA_CARRY").as_deref()),
-                keep_dry: var("LARP_XMA_KEEP_DRY").is_some_and(|v| v.trim() == "1"),
+                carry: dilih_core::switch::on("LARP_XMA_CARRY"),
+                keep_dry: dilih_core::switch::on("LARP_XMA_KEEP_DRY"),
             },
-            gain: Some(parse_gain(var("LARP_AUDIO_GAIN").as_deref())).filter(|&g| g != 1.0),
-            pad_end: var("LARP_XMA_PAD_END").is_some_and(|v| v.trim() == "1"),
-            reverb: on_unless_0(var("LARP_AUDIO_REVERB").as_deref()),
-            reverb_overlap: on_unless_0(var("LARP_AUDIO_REVERB_OVERLAP").as_deref()),
+            gain: Some(dilih_core::switch::num::<f32>("LARP_AUDIO_GAIN").filter(|g| g.is_finite()).map_or(1.0, |g| g.clamp(0.25, 4.0))).filter(|&g| g != 1.0),
+            pad_end: dilih_core::switch::on("LARP_XMA_PAD_END"),
+            reverb: dilih_core::switch::on("LARP_AUDIO_REVERB"),
+            reverb_overlap: dilih_core::switch::on("LARP_AUDIO_REVERB_OVERLAP"),
         };
         tracing::info!(
             priority = tuning.priority,
@@ -728,9 +702,13 @@ fn tuning() -> &'static Tuning {
             reverb = tuning.reverb,
             reverb_overlap = tuning.reverb_overlap,
             pad_end = tuning.pad_end,
+            apu_workers = super::apu::workers_on(),
+            dsp_thread = super::dsp::thread_on(),
+            xma_pool = pool::on(),
+            xma_rescan = pool::rescan(),
             "audio switches (LARP_AUDIO_PRIORITY, LARP_AUDIO_MMCSS, LARP_AUDIO_BUFFER_MS, LARP_XMA_HOLD_MS, LARP_XMA_REFILL, \
              LARP_XMA_CARRY, LARP_XMA_KEEP_DRY, LARP_AUDIO_GAIN, LARP_AUDIO_REVERB, LARP_AUDIO_REVERB_OVERLAP, \
-             LARP_XMA_PAD_END)"
+             LARP_XMA_PAD_END, LARP_APU_WORKERS, LARP_DSP_THREAD, LARP_XMA_POOL, LARP_XMA_RESCAN)"
         );
         tuning
     })
@@ -1911,7 +1889,7 @@ fn clear_input_invalid(context: Context) {
 #[cfg(feature = "diagnostics")]
 fn dump_input(index: u32, context: Context) {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let Some(dir) = std::env::var_os("LARP_XMA_DUMP") else {
+    let Some(dir) = dilih_core::env::var_os("LARP_XMA_DUMP") else {
         return;
     };
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1934,10 +1912,7 @@ fn dump_input(index: u32, context: Context) {
 pub(crate) fn voice_log_ms() -> Option<u128> {
     static MS: OnceLock<Option<u128>> = OnceLock::new();
     *MS.get_or_init(|| {
-        std::env::var("LARP_VOICE_LOG")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .filter(|&ms| ms > 0)
+        dilih_core::switch::num::<u128>("LARP_VOICE_LOG").filter(|&ms| ms > 0)
     })
 }
 
@@ -2323,16 +2298,6 @@ mod tests {
     }
 
     #[test]
-    fn audio_lock_is_off_until_asked() {
-        for off in [None, Some(""), Some("0"), Some(" off "), Some("False"), Some("2")] {
-            assert!(!audio_lock_value(off), "{off:?}");
-        }
-        for on in [Some("1"), Some(" 1 "), Some("on"), Some("TRUE")] {
-            assert!(audio_lock_value(on), "{on:?}");
-        }
-    }
-
-    #[test]
     fn audio_lock_budget_stops_at_the_cap() {
         // Other tests' blocks are never locked (the switch is off in tests), so the count
         // is this test's alone.
@@ -2341,23 +2306,6 @@ mod tests {
         assert!(!take_audio_lock_budget(1), "past the cap");
         AUDIO_LOCKED.fetch_sub(AUDIO_LOCK_CAP - before, SeqCst);
         assert_eq!(AUDIO_LOCKED.load(SeqCst), before);
-    }
-
-    #[test]
-    fn switch_values_parse_and_clamp() {
-        assert!(on_unless_0(None) && on_unless_0(Some("1")) && on_unless_0(Some("")));
-        assert!(!on_unless_0(Some("0")) && !on_unless_0(Some(" 0 ")));
-        assert_eq!(parse_gain(None), 1.0);
-        assert_eq!(parse_gain(Some(" 2.5 ")), 2.5);
-        assert_eq!(parse_gain(Some("9")), 4.0);
-        assert_eq!(parse_gain(Some("0")), 0.25);
-        assert_eq!(parse_gain(Some("NaN")), 1.0);
-        assert_eq!(parse_gain(Some("loud")), 1.0);
-        assert_eq!(parse_ms(None, 60, 500), 60);
-        assert_eq!(parse_ms(Some(" 80 "), 60, 500), 80);
-        assert_eq!(parse_ms(Some("0"), 60, 500), 0);
-        assert_eq!(parse_ms(Some("9000"), 60, 500), 500);
-        assert_eq!(parse_ms(Some("lots"), 60, 500), 60);
     }
 
     fn voice(samples: usize) -> Voice {

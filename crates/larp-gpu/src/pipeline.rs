@@ -65,6 +65,21 @@ pub(crate) struct Shader {
     /// Its translation without a shader replacement, made only where the host refused a pipeline
     /// made with the replacement (`LARP_REPLACE_FALLBACK`, [`Shader::unreplaced_translated`]).
     unreplaced: OnceLock<Option<Translated>>,
+    /// Its program as without its native program, for the twin of a pipeline made with the
+    /// native (`LARP_NATIVE_DRAWS_LIVE`, [`Shader::unnative_translated`]).
+    unnative: OnceLock<Option<Translated>>,
+    /// A compute program translated with table words: its translation as without
+    /// `LARP_TABLE_WORDS` (`LARP_TABLE_WORDS_LIVE`, [`Shader::unworded_translated`]).
+    unworded: OnceLock<Option<Translated>>,
+    /// A mesh program `LARP_MESH_FOLD` folded: its translation as without the switch
+    /// (`LARP_MESH_FOLD_LIVE`, [`Shader::unfolded_translated`]).
+    unfolded: OnceLock<Option<Translated>>,
+    /// One of `LARP_TILED_CB_LOCAL`'s two compute programs: its translation as without the
+    /// switch (`LARP_TILED_CB_LOCAL_LIVE`, [`Shader::unlocal_translated`]).
+    unlocal: OnceLock<Option<Translated>>,
+    /// A program the `LARP_LMB_*` passes changed: its translation as without them
+    /// (`LARP_LMB_PASSES_LIVE`, [`Shader::unlmb_translated`]).
+    unlmb: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
     /// Part of the title's culling chain, by its program's name (`crate::cullfirst`).
@@ -74,6 +89,8 @@ pub(crate) struct Shader {
     /// Its part in the bounce light band, by its program's name (`crate::ambient`; `None`
     /// unless `LARP_AMBIENT_BAND` or `LARP_AMBIENT_BAND_LOG` is set).
     pub(crate) ambient: Option<crate::ambient::Role>,
+    /// Its row in the denoise table (`crate::denoise`; `None` unless `LARP_OWN_DENOISER` is on).
+    pub(crate) denoise: Option<&'static crate::denoise::Denoise>,
     /// The title's temporal pass, `CS_TAA2_Resolve` (`crate::gametaa`).
     pub(crate) taa2: bool,
     /// Its passes are skipped ([`skip_listed`]).
@@ -126,10 +143,16 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 stage,
                 composite: crate::postfx::is_composite(stage, &hash),
                 skipped: skip_listed(&hash),
+                denoise: crate::denoise::row_of(&hash),
                 hash,
                 container: bytes.to_vec(),
                 translated: OnceLock::new(),
                 unreplaced: OnceLock::new(),
+                unnative: OnceLock::new(),
+                unworded: OnceLock::new(),
+                unfolded: OnceLock::new(),
+                unlocal: OnceLock::new(),
+                unlmb: OnceLock::new(),
                 quad: OnceLock::new(),
                 cull: crate::cullfirst::of_container(stage, bytes),
                 ambient: crate::ambient::role_of(bytes),
@@ -157,6 +180,17 @@ pub(crate) struct Translated {
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
+    /// The replacement is a native program (`LARP_NATIVE_DRAWS`).
+    pub(crate) native: bool,
+}
+
+impl Translated {
+    /// Its program reads table words the host fills at each bind (`LARP_TABLE_WORDS`; a
+    /// replaced program reads none).
+    pub(crate) fn worded(&self) -> bool {
+        let word = larp_shader::RootType::Other(larp_shader::emit::binding::USER_TABLE_WORD);
+        !self.replaced && self.host.user_data.iter().any(|u| u.root == word)
+    }
 }
 
 impl Shader {
@@ -187,10 +221,10 @@ impl Shader {
                 // `LARP_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
                 // `LARP_SHADER_SAVE_ONLY=<hash>,<hash>`: only those shaders.
-                let save_this = std::env::var("LARP_SHADER_SAVE_ONLY").map_or(true, |only| {
+                let save_this = dilih_core::env::var("LARP_SHADER_SAVE_ONLY").map_or(true, |only| {
                     only.split(',').any(|h| h.trim().eq_ignore_ascii_case(&self.hash))
                 });
-                if let Some(dir) = std::env::var_os("LARP_SHADER_SAVE").filter(|_| save_this) {
+                if let Some(dir) = dilih_core::env::var_os("LARP_SHADER_SAVE").filter(|_| save_this) {
                     let dir = std::path::PathBuf::from(dir);
                     let _ = std::fs::create_dir_all(&dir);
                     let stem = format!("{}.{}", self.hash, self.stage);
@@ -206,6 +240,7 @@ impl Shader {
                     Ok(t) => {
                         let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
                         t.replaced = applied.is_some();
+                        t.native = applied.is_some_and(crate::shader_replace::is_native);
                         if without && applied.is_none() {
                             done = Err("it does not translate, and its replacement was refused".to_owned());
                         }
@@ -317,6 +352,77 @@ impl Shader {
         })
     }
 
+    /// Its program as the run would have it without its native program (the folder's plain
+    /// replacement, else the translation), made on first use: for the twin of a pipeline made
+    /// with the native, which binds run with `LARP_NATIVE_DRAWS_LIVE=0` (`host::HostPipeline::new`).
+    pub(crate) fn unnative_translated(&self) -> Option<&Translated> {
+        timed(&self.unnative, || {
+            let mut t = translate(&self.container, false).ok()?;
+            t.replaced = crate::shader_replace::apply_plain(&self.hash, self.stage, &mut t.host).is_some();
+            Some(t)
+        })
+    }
+
+    /// Its translation as a run without `LARP_TABLE_WORDS` makes it (the same bytes, from the
+    /// same shader cache entry), made on first use: for the twin of a compute pipeline whose
+    /// program has table words, which binds run with `LARP_TABLE_WORDS_LIVE=0`
+    /// (`host::HostPipeline::new`).
+    pub(crate) fn unworded_translated(&self) -> Option<&Translated> {
+        timed(&self.unworded, || translate_with(&self.container, crate::shader_cache::host_shader_unworded).ok())
+    }
+
+    /// A mesh program `LARP_MESH_FOLD` folded: its translation as a run without the switch
+    /// makes it (the same bytes, from the same shader cache entry), made on first use; for the
+    /// twin of its pipelines, which binds run with `LARP_MESH_FOLD_LIVE=0`
+    /// (`host::HostPipeline::new`). None for every other program: the switch is off, or the
+    /// program is replaced, or its two translations are the same bytes (it did not fold); and
+    /// for every program when no twins are made (`crate::meshfold::twins`: nothing translated).
+    pub(crate) fn unfolded_translated(&self) -> Option<&Translated> {
+        timed(&self.unfolded, || {
+            if self.stage != "mesh" || !crate::meshfold::twins() || larp_shader::emit::mesh_fold().is_none() {
+                return None;
+            }
+            let t = self.translated().filter(|t| !t.replaced && !t.native)?;
+            let plain = translate_with(&self.container, crate::shader_cache::host_shader_unfolded).ok()?;
+            (plain.host.dxil != t.host.dxil).then_some(plain)
+        })
+    }
+
+    /// One of the two compute programs `LARP_TILED_CB_LOCAL` changes: its translation as a run
+    /// without the switch makes it (the same bytes, from the same shader cache entry), made on
+    /// first use; for the twin of its pipeline, which binds run with
+    /// `LARP_TILED_CB_LOCAL_LIVE=0` (`host::HostPipeline::new`). None for every other program:
+    /// the switch is off, or the program is replaced, or its two translations are the same
+    /// bytes; and for every program when no twins are made (`crate::tiledcb::twins`).
+    pub(crate) fn unlocal_translated(&self) -> Option<&Translated> {
+        timed(&self.unlocal, || {
+            let changed = u64::from_str_radix(&self.hash, 16).is_ok_and(larp_shader::emit::tiled_cb_local_changes);
+            if self.stage != "compute" || !changed || !crate::tiledcb::twins() {
+                return None;
+            }
+            let t = self.translated().filter(|t| !t.replaced && !t.native)?;
+            let plain = translate_with(&self.container, crate::shader_cache::host_shader_unlocal).ok()?;
+            (plain.host.dxil != t.host.dxil).then_some(plain)
+        })
+    }
+
+    /// A program the `LARP_LMB_*` passes changed: its translation as a run without those
+    /// switches makes it (the same bytes, from the same shader cache entry), made on first
+    /// use; for the twin of its pipelines, which binds run with `LARP_LMB_PASSES_LIVE=0`
+    /// (`host::HostPipeline::new`). None for every other program: no pass is on, or the
+    /// program is replaced, or its two translations are the same bytes; and for every program
+    /// when no twins are made (`crate::lmbpasses::twins`: nothing translated).
+    pub(crate) fn unlmb_translated(&self) -> Option<&Translated> {
+        timed(&self.unlmb, || {
+            if !crate::lmbpasses::twins() || larp_shader::emit::lmb_passes() == 0 {
+                return None;
+            }
+            let t = self.translated().filter(|t| !t.replaced && !t.native)?;
+            let plain = translate_with(&self.container, crate::shader_cache::host_shader_unlmb).ok()?;
+            (plain.host.dxil != t.host.dxil).then_some(plain)
+        })
+    }
+
     /// A pixel program's quad mask variant, made on first use: its translation
     /// that begins by killing the pixels the draw's quad sample mask leaves out
     /// and is depth-tested after it runs
@@ -328,7 +434,10 @@ impl Shader {
         timed(
             &self.quad,
             || {
-                if self.stage != "pixel" || self.translated()?.replaced {
+                // (a native program's twin runs the variant, as the run without the native does)
+                let replaced =
+                    |t: &Translated| if t.native { self.unnative_translated().is_none_or(|t| t.replaced) } else { t.replaced };
+                if self.stage != "pixel" || replaced(self.translated()?) {
                     if self.stage == "pixel" {
                         tracing::warn!(
                             hash = %self.hash,
@@ -434,6 +543,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores_images: false,
         threads: None,
         replaced: false,
+        native: false,
     }));
     Some(Arc::new(Shader {
         stage: "pixel",
@@ -442,10 +552,16 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         container: Vec::new(),
         translated,
         unreplaced: OnceLock::new(),
+        unnative: OnceLock::new(),
+        unworded: OnceLock::new(),
+        unfolded: OnceLock::new(),
+        unlocal: OnceLock::new(),
+        unlmb: OnceLock::new(),
         quad: OnceLock::new(),
         cull: first.cull,
         composite: first.composite,
         ambient: None,
+        denoise: None,
         taa2: false,
         skipped: false,
     }))
@@ -467,6 +583,15 @@ fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated>
 /// The translation of `container`, or with `quad_masked` its quad mask variant
 /// (`larp_shader::emit::translate_quad_masked`).
 fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> {
+    let host = if quad_masked { crate::shader_cache::host_shader_quad_masked } else { crate::shader_cache::host_shader };
+    translate_with(container, host)
+}
+
+/// [`translate`] with the translation `host` gives.
+fn translate_with(
+    container: &[u8],
+    host: impl Fn(&[u8]) -> Result<larp_shader::emit::HostShader, String>,
+) -> Result<Translated, String> {
     use larp_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
@@ -475,12 +600,7 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
         Some(part) => larp_shader::native_programs(part.data).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    let host = if quad_masked {
-        crate::shader_cache::host_shader_quad_masked(container)
-    } else {
-        crate::shader_cache::host_shader(container)
-    }
-    .inspect_err(|_| {
+    let host = host(container).inspect_err(|_| {
         TRANSLATE_FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     })?;
     Ok(native_half(host, programs))
@@ -509,7 +629,7 @@ fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::N
         })
         .map(|p| p.used)
         .unwrap_or_default();
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false }
+    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, native: false }
 }
 
 /// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the
@@ -716,10 +836,10 @@ const WATER_RESOLVE: &str = "9a33a94e28209a2f";
 fn skip_listed(hash: &str) -> bool {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     let hashes = HASHES.get_or_init(|| {
-        let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
+        let value = dilih_core::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
         let mut hashes = parse_skip_hashes(&value);
         // Off by default since the 1.3 playtest (water reports); `=1` skips the resolve again.
-        if std::env::var("LARP_SKIP_WATER_RESOLVE").is_ok_and(|v| v.trim() == "1") {
+        if dilih_core::switch::on("LARP_SKIP_WATER_RESOLVE") {
             hashes.push(WATER_RESOLVE.to_owned());
         }
         tracing::info!(
@@ -1017,6 +1137,8 @@ static FUNCTIONS: Table<24> = {
 };
 
 mod blobs;
+/// `LARP_PIPELINE_CACHE`: held host pipelines over a budget and idle released (the policy is `dilih-pipeline`'s).
+mod cache;
 mod chunks;
 /// `LARP_CUTSCENE_PIPELINES`: the shipped list made at creation and kept.
 mod cutscene;
@@ -1031,6 +1153,7 @@ mod listkey;
 pub(crate) mod rootsigs;
 mod make;
 mod manifest;
+pub(crate) mod meshprune;
 pub(crate) use make::created_total;
 pub(crate) use chunks::release_note;
 pub mod precompile;

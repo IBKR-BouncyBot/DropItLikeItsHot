@@ -38,7 +38,7 @@ fn fonts() -> Option<&'static Fonts> {
     static FONTS: OnceLock<Option<Fonts>> = OnceLock::new();
     FONTS
         .get_or_init(|| {
-            let mut dirs: Vec<PathBuf> = std::env::var_os("LARP_FONTS_DIR").map(PathBuf::from).into_iter().collect();
+            let mut dirs: Vec<PathBuf> = dilih_core::env::var_os("LARP_FONTS_DIR").map(PathBuf::from).into_iter().collect();
             if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("fonts"))) {
                 dirs.push(exe);
             }

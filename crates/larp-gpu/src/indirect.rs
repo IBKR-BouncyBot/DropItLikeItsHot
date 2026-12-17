@@ -871,7 +871,7 @@ fn indirect_split_on() -> bool {
 fn indirect_split_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = indirect_split_from(std::env::var_os("LARP_INDIRECT_SPLIT").as_deref());
+        let on = indirect_split_from(dilih_core::env::var_os("LARP_INDIRECT_SPLIT").as_deref());
         if on {
             tracing::info!(
                 "LARP_INDIRECT_SPLIT (on by default, =0 turns it off): screen-tile dispatches in parts execute only \
@@ -915,7 +915,7 @@ const OVER_Q3: &[&str] = &[
     "ff6fdf23ce0b9048", // SpatialFilter (4x larger at Q3 full-res SR)
 ];
 
-/// Armed by `larp_hle::rt_clarity` while GI Ultra (Q3) full-res SR is active.
+/// Armed by `larp_hle::rt_tuning` while GI Ultra (Q3) full-res SR is active.
 static Q3_SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Enables or disables indirect dispatch splitting for [`OVER_Q3`].

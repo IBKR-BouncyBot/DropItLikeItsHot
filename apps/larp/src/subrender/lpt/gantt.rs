@@ -90,7 +90,7 @@ pub(super) fn record(number: Option<usize>, pid: u32, fn_rva: usize, start_us: u
 /// Opens the file `LARP_SUBRENDER_GANTT` names and starts its writer.
 /// Returns whether it is on.
 pub(super) fn open() -> bool {
-    let Some(path) = std::env::var_os("LARP_SUBRENDER_GANTT").filter(|p| !p.is_empty() && p != "0") else {
+    let Some(path) = dilih_core::env::var_os("LARP_SUBRENDER_GANTT").filter(|p| !p.is_empty() && p != "0") else {
         return false;
     };
     let file = match std::fs::File::create(&path) {

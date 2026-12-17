@@ -1,14 +1,15 @@
-//! Our own compiled shaders in place of the translator's output, chosen by
-//! the title program's hash (the binding contract: `shaders/replace/README.md`).
+//! Compiled shaders in place of the translator's output, chosen by the title
+//! program's hash (the binding contract: `shaders/replace/README.md`). For
+//! research only: no package has such files, and what they fixed is the
+//! translator's own by its rules by hash (`docs/dev/NATIVE-RULES.md`).
 //!
-//! The folder ([`folder`]) is `LARP_SHADER_REPLACE=<folder>` when that is
-//! set, else the first that exists of `shader-replace` in the executable's
-//! folder (a distribution's layout) and `..\..\shader-replace` from it (the
-//! build tree: the executable is `target\<target>\<profile>\larp.exe`,
-//! and the build compiles the replacements into `target\shader-replace`).
-//! `larp run` and `translate` stop at their start, with the folders
-//! they looked for, when none is found or it cannot be read ([`open`]):
-//! the programs the layer runs are those with their replacements.
+//! The folder ([`folder_of`]) is the one `LARP_SHADER_REPLACE=<folder>`
+//! names. Unset (or `0`, `off`, `none`) there are no replacements and every
+//! shader is the translation's: no folder is looked for, beside the
+//! executable or anywhere else, so files an older package left behind are
+//! never read. `larp run`, `translate` and `precompile` say which it is in
+//! one line at their start ([`open`]) and stop only when a folder that was
+//! named cannot be read.
 //!
 //! The folder holds `<hash>.<stage>.dxil`: the 16 hex digits the layer
 //! prints for a program, and `vertex`, `pixel`, `compute` or `mesh`. Only
@@ -35,8 +36,10 @@
 //! "heap slots").
 //!
 //! Variants of a program's file, `<hash>.<stage>.<variant>.dxil`, are read in its place where
-//! their switch is on (`.atlas`, `.novig`, `.hdr`, `.lamp`, `.leaf`, `.vodka`), and with
-//! `LARP_FAST_REPLACE=1` the `.fast` twin of whichever file is chosen ([`Extras`]).
+//! their switch is on (`.atlas`, `.hdr`, `.lamp`, `.leaf`, `.vodka`), and with
+//! `LARP_FAST_REPLACE=1` the `.fast` twin of whichever file is chosen ([`Extras`]). With Vignette
+//! Off no file of a final composite is taken (the `.hdr` ones apart): the translator's rule takes
+//! the vignette out of the title's code ([`left_to_the_rule`]).
 //!
 //! A program that does not translate has no interface to take. Its
 //! replacement comes with `<hash>.<stage>.interface` ([`Interface`]): the
@@ -54,6 +57,10 @@ use larp_shader::emit::{
     USER_GROUP_BASE, UserData,
 };
 use larp_shader::{Container, DxilProgram, FourCC, HwStage, NativeProgram, ResourceType, RootType, ShaderKind};
+
+mod native;
+pub use native::counts as native_counts;
+pub(crate) use native::{bound as native_bound, frame as native_frame, live_on as native_live, pair as native_pair, twins as native_twins};
 
 /// The stages a replacement can be for, as the layer names them.
 const STAGES: [(&str, ShaderKind); 4] = [
@@ -216,20 +223,26 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     Some(file)
 }
 
-/// Reads the folder, once. Called at the start of `larp run` and
-/// `translate`, before any program is translated; each stops on the error,
-/// which names the folders looked for. With `LARP_RT_POSITION_FETCH=1`, also
-/// the 6.10 variants' folder ([`variants`]).
+/// Reads the folder `LARP_SHADER_REPLACE` names, once, and says in one line whether
+/// replacements are on and from where. Called at the start of `larp run`, `translate`
+/// and `precompile`, before any program is translated. No folder named is no replacements,
+/// not an error; each stops on the error of a named folder that cannot be read. With
+/// `LARP_RT_POSITION_FETCH=1`, also the 6.10 variants' folder ([`variants`]).
 pub fn open() -> Result<(), String> {
     FOLDER
         .get_or_init(|| {
-            if switched_off() {
-                tracing::info!(
-                    "shader replacements: off (LARP_SHADER_REPLACE=0), every shader is the translation's"
-                );
+            native_rules_line();
+            let Some(dir) = folder() else {
+                tracing::info!("shader replacements: off (LARP_SHADER_REPLACE names no folder), every shader is the translation's");
                 return Ok(HashMap::new());
-            }
-            folder().and_then(|dir| read(&dir))
+            };
+            read(&dir).inspect(|files| {
+                tracing::info!(
+                    folder = %dir.display(),
+                    files = files.len(),
+                    "shader replacements: on, from the folder LARP_SHADER_REPLACE names (research only)"
+                );
+            })
         })
         .as_ref()
         .map(|files| {
@@ -240,7 +253,34 @@ pub fn open() -> Result<(), String> {
     if crate::posfetch::asked() {
         VARIANTS.get_or_init(variants);
     }
+    if native::asked() && let Some(dir) = folder() {
+        native::open(&dir);
+    }
     Ok(())
+}
+
+/// The translator's rules by hash, which do what replacements did (`LARP_NATIVE_RULES`,
+/// `larp_shader::emit::native_rules`): which programs take theirs, in one line beside the
+/// replacements' (the translator has no log of its own).
+fn native_rules_line() {
+    use larp_shader::emit::NativeRules;
+    let (rules, refused) = larp_shader::emit::native_rules();
+    if !refused.is_empty() {
+        tracing::warn!(?refused, "LARP_NATIVE_RULES: not hash prefixes (1 to 16 hex digits), left out");
+    }
+    match rules {
+        NativeRules::All => tracing::info!("native rules: all (LARP_NATIVE_RULES unset or all)"),
+        NativeRules::None => tracing::info!("native rules: none (LARP_NATIVE_RULES), every program is the plain translation"),
+        NativeRules::Only(prefixes) => tracing::info!(?prefixes, "native rules: only for these programs (LARP_NATIVE_RULES)"),
+    }
+    if larp_shader::emit::native_fast() {
+        tracing::info!("native fast: on (LARP_NATIVE_FAST=1): the ray-tracing programs of the sites table keep their fused multiply-adds");
+    }
+    match larp_shader::emit::native_speed() {
+        larp_shader::emit::NativeSpeed::Exact => tracing::info!("native speed: exact (LARP_NATIVE_SPEED=exact): the speed rules that leave every result as it is"),
+        larp_shader::emit::NativeSpeed::All => tracing::info!("native speed: all (LARP_NATIVE_SPEED=all): every speed rule, those that change results too"),
+        larp_shader::emit::NativeSpeed::Off => tracing::info!("native speed: off (LARP_NATIVE_SPEED unset or 0): no speed rule"),
+    }
 }
 
 /// The 6.10 variants' folder: the folder's name with `-610` (the build's
@@ -253,7 +293,7 @@ fn variants_folder(dir: &Path) -> PathBuf {
 /// The 6.10 variants, and whether every replacement that reads the copies of positions has
 /// one (`crate::posfetch::set_covered`: only then are the copies left out).
 fn variants() -> HashMap<(String, &'static str), File> {
-    let found = folder().map(|d| variants_folder(&d)).and_then(|d| read(&d));
+    let found = folder().ok_or_else(|| "LARP_SHADER_REPLACE names no folder".to_owned()).and_then(|d| read(&variants_folder(&d)));
     let variants = found.unwrap_or_else(|why| {
         tracing::warn!("shader replacements: no 6.10 variants for position fetch ({why}); build with LARP_SHADERS_610_DIR");
         HashMap::new()
@@ -269,13 +309,6 @@ fn variants() -> HashMap<(String, &'static str), File> {
          positions missing, the copies are kept"
     );
     variants
-}
-
-/// `LARP_SHADER_REPLACE=0` (or `off`): no replacement is read and every
-/// shader is the translation's, to tell a fault that goes with a
-/// replacement from one that does not without moving the folder.
-fn switched_off() -> bool {
-    std::env::var("LARP_SHADER_REPLACE").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "none"))
 }
 
 /// The usable files, read by [`open`] at the start.
@@ -331,6 +364,13 @@ pub(crate) fn identity() -> [u8; 32] {
                 hash.update(b"no variants");
             }
         }
+        // (nothing with `LARP_NATIVE_DRAWS` off: the digest is then what it was)
+        for (key, native) in native::all() {
+            hash.update(b"native");
+            hash.update(key.0.as_bytes());
+            hash.update(key.1.as_bytes());
+            file_into(&mut hash, &native.file);
+        }
         *hash.finalize().as_bytes()
     })
 }
@@ -340,36 +380,38 @@ pub(crate) fn identity() -> [u8; 32] {
 pub(super) fn missing_wide_variants() -> usize {
     let missing = |files: &HashMap<(String, &'static str), File>| files.values().filter(|f| f.wide.is_none()).count();
     let folder = FOLDER.get().and_then(|folder| folder.as_ref().ok()).map_or(0, missing);
-    folder + if crate::posfetch::on() { VARIANTS.get().map_or(0, missing) } else { 0 }
+    // (a native program has no wide form)
+    folder + if crate::posfetch::on() { VARIANTS.get().map_or(0, missing) } else { 0 } + native::all().len()
 }
 
-/// The replacements' folder: `LARP_SHADER_REPLACE` when set (and not
-/// [`switched_off`]), else the
-/// first that exists of `<executable's folder>\shader-replace` and
-/// `<executable's folder>\..\..\shader-replace`.
-fn folder() -> Result<PathBuf, String> {
-    if let Some(dir) = std::env::var_os("LARP_SHADER_REPLACE") {
-        return Ok(PathBuf::from(dir));
-    }
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("no replacement shaders: the executable's folder is not known ({e})"))?;
-    let at = exe.parent().unwrap_or(Path::new("."));
-    let looked: Vec<PathBuf> =
-        [Some(at), at.parent().and_then(Path::parent)].into_iter().flatten().map(|d| d.join("shader-replace")).collect();
-    let taken = looked.iter().find(|d| d.is_dir()).cloned().ok_or_else(|| {
-        let looked: Vec<String> = looked.iter().map(|d| d.display().to_string()).collect();
-        format!(
-            "no replacement shaders: none of these folders exists: {} (LARP_SHADER_REPLACE=<folder> names another)",
-            looked.join(", ")
-        )
-    })?;
-    // Another set that exists and lost to it (a package's shadowing a newer one was invisible;
-    // LarpCity #2918, via larp-frontier).
-    let others: Vec<String> = looked.iter().filter(|d| **d != taken && d.is_dir()).map(|d| d.display().to_string()).collect();
-    if !others.is_empty() {
-        tracing::info!(taken = %taken.display(), others = %others.join(", "), "shader replacements: other sets exist and are not the one taken");
-    }
-    Ok(taken)
+/// The replacements' folder: the one `LARP_SHADER_REPLACE` names.
+fn folder() -> Option<PathBuf> {
+    folder_of(dilih_core::env::var_os("LARP_SHADER_REPLACE").as_deref())
+}
+
+/// Whether this run has the HDR tone mapping's replacement files (`<hash>.<stage>.hdr.dxil`,
+/// `crate::tonemap::available`): only in the folder `LARP_SHADER_REPLACE` names. With none named
+/// nothing is looked for and the answer is no (a package has no such files: the tone mapper comes
+/// back as translator rules in a later version). Decided once.
+pub(crate) fn tone_mapping_files() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| folder().is_some_and(|dir| has_tone_mapping_files(&dir)))
+}
+
+/// Whether the folder `dir` holds a tone mapping replacement ([`tone_mapping_files`]).
+fn has_tone_mapping_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        e.file_name().to_str().is_some_and(|n| n.ends_with(".hdr.dxil") || n.ends_with(".hdr.fast.dxil")) && e.path().is_file()
+    })
+}
+
+/// [`folder`] for the switch's value: none unset, empty, or at `0`, `off`, `none` (trimmed).
+/// No folder is looked for where none is named: a `shader-replace` beside the executable
+/// (what packages had until the rules by hash took their place) is not read.
+fn folder_of(value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let value = value?;
+    let off = value.to_str().is_some_and(|v| matches!(v.trim(), "" | "0" | "off" | "none"));
+    (!off).then(|| PathBuf::from(value))
 }
 
 fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
@@ -377,7 +419,8 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut refused = 0u64;
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
+    // (the native programs and their `.reads` are `native`'s, read with `LARP_NATIVE_DRAWS`)
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file() && !native::is_file(p)).collect();
     paths.sort();
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "views"));
@@ -393,30 +436,32 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     // place of the plain one where the switch is on, else not read (sorted before the plain one,
     // which then leaves it in place).
     let atlas = larp_shader::emit::shadow_atlas_layout();
-    // `<hash>.<stage>.novig.dxil`: the replacement without the game's vignette, in place of the plain
-    // one where Vignette is Off (`LARP_NO_VIGNETTE=1`) and tone mapping is not (the HDR replacement
-    // has its own vignette strength); sorted after the plain one, it takes its place. Without it a
-    // replaced composite kept the vignette: the switch only edits translations.
-    let novig = no_vignette_variant(std::env::var("LARP_NO_VIGNETTE").ok().as_deref(), tonemap);
+    // Vignette Off (`LARP_NO_VIGNETTE`, settings.ini's `vignette = off`) is the translator's: its rules
+    // take the vignette out of the title's own code (`larp_shader` `by_hash/no_vignette.rs`, `postfx`),
+    // and a replacement file would put its own copy of the program, vignette and all, in their place.
+    // So with it a composite's file is not taken and the program is translated ([`left_to_the_rule`]).
+    // The `.novig` files of older packages are never read: the one there was left out only the radial
+    // block and kept the darkening, so Vignette Off changed nothing visible where it was taken.
+    let vignette_rule = larp_shader::emit::vignette() != larp_shader::emit::Vignette::Game;
     // On by default since 1.3 RC3 (#257: a tester's game drew the PQ output with the rebuilt program, so
     // without it no tone mapper engaged); `LARP_HDR_PQ_REBUILD=0` leaves the copy out.
-    let pq_rebuild = !std::env::var("LARP_HDR_PQ_REBUILD").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false"));
+    let pq_rebuild = dilih_core::switch::on("LARP_HDR_PQ_REBUILD");
     // `<hash>.<stage>.lamp.dxil` (`LARP_LAMP_SHADOW_FIX`) and `<hash>.<stage>.leaf.dxil`
     // (`LARP_SUN_LEAF_ALPHA`): zeldapkmn/larp-RT's fixes of the ray-traced lamp shadows and of the
     // sun's shadows through see-through surfaces, on since 1.4 (`=0` turns each off), in place of the
     // plain (or `.atlas`) one where the switch is on, else not read (sorted after both, each takes
     // their place). The `.lamp` ones are made from the `.atlas` ones and read the atlas in its
     // layout: read only with that layout on.
-    let lamp_switch = std::env::var("LARP_LAMP_SHADOW_FIX").ok();
-    let (lamp, leaf) = port_variants(lamp_switch.as_deref(), std::env::var("LARP_SUN_LEAF_ALPHA").ok().as_deref(), atlas);
-    if !lamp && port_switch_on(lamp_switch.as_deref()) {
+    let lamp_switch = dilih_core::switch::on("LARP_LAMP_SHADOW_FIX");
+    let (lamp, leaf) = port_variants(lamp_switch, dilih_core::switch::on("LARP_SUN_LEAF_ALPHA"), atlas);
+    if !lamp && lamp_switch {
         tracing::info!("shader replacement: the lamp shadow fix (LARP_LAMP_SHADOW_FIX) needs the shadow atlas layout (LARP_SHADOW_ATLAS_LAYOUT=0 is set): left out");
     }
     // `<hash>.<stage>.vodka.dxil` (`LARP_VODKA_SHADERS`, on since 1.4.1, `=0` turns it off) and
     // the `.fast` twins (`LARP_FAST_REPLACE=1`, off by default): [`extra_choice`].
     let extras = Extras {
-        vodka: vodka_on(std::env::var_os("LARP_VODKA_SHADERS").as_deref()),
-        fast: opt_in(std::env::var("LARP_FAST_REPLACE").ok().as_deref()),
+        vodka: vodka_on(dilih_core::env::var_os("LARP_VODKA_SHADERS").as_deref()),
+        fast: dilih_core::switch::on("LARP_FAST_REPLACE"),
     };
     let (twins, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| is_fast_twin(p));
     let mut fast_taken = 0u64;
@@ -443,8 +488,14 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         if variant && !atlas {
             continue;
         }
-        let unvignetted = name.ends_with(".novig.dxil");
-        if unvignetted && !novig {
+        if name.ends_with(".novig.dxil") {
+            continue;
+        }
+        if left_to_the_rule(name, vignette_rule) {
+            tracing::info!(
+                file = %path.display(),
+                "shader replacement: not taken, Vignette Off translates the program (LARP_NO_VIGNETTE, settings.ini's vignette)"
+            );
             continue;
         }
         let lamp_fix = name.ends_with(".lamp.dxil");
@@ -472,16 +523,13 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
                 if variant {
                     tracing::info!(file = %path.display(), "shader replacement: the shadow atlas layout's (LARP_SHADOW_ATLAS_LAYOUT=1)");
                 }
-                if unvignetted {
-                    tracing::info!(file = %path.display(), "shader replacement: Vignette Off's (LARP_NO_VIGNETTE=1)");
-                }
                 if lamp_fix {
                     tracing::info!(file = %path.display(), "shader replacement: the lamp shadow fix's (LARP_LAMP_SHADOW_FIX, zeldapkmn/larp-RT)");
                 }
                 if leaf_alpha {
                     tracing::info!(file = %path.display(), "shader replacement: the sun shadows' alpha test's (LARP_SUN_LEAF_ALPHA, zeldapkmn/larp-RT)");
                 }
-                if takes_place(variant || unvignetted || lamp_fix || leaf_alpha || vodka, atlas, files.contains_key(&key)) {
+                if takes_place(variant || lamp_fix || leaf_alpha || vodka, atlas, files.contains_key(&key)) {
                     files.insert(key, file);
                 }
             }
@@ -746,29 +794,26 @@ fn read_interface(path: &Path) -> Result<Interface, String> {
 /// Whether the `.lamp` and the `.leaf` replacements are read, from `LARP_LAMP_SHADOW_FIX` and
 /// `LARP_SUN_LEAF_ALPHA` (each on since 1.4: unset is on, `0` turns it off) and whether the shadow
 /// atlas layout is on (`atlas`), which the `.lamp` ones need.
-fn port_variants(lamp: Option<&str>, leaf: Option<&str>, atlas: bool) -> (bool, bool) {
-    (port_switch_on(lamp) && atlas, port_switch_on(leaf))
+fn port_variants(lamp: bool, leaf: bool, atlas: bool) -> (bool, bool) {
+    (lamp && atlas, leaf)
 }
 
-/// A port switch's value: on unless `0`.
-fn port_switch_on(value: Option<&str>) -> bool {
-    value.is_none_or(|v| v.trim() != "0")
-}
-
-/// Whether the `.novig` replacements are read: `LARP_NO_VIGNETTE=1` (Vignette Off; `tint` keeps
-/// the radial edge colour, so the plain one) and tone mapping off.
-fn no_vignette_variant(value: Option<&str>, tonemap: bool) -> bool {
-    !tonemap && value.is_some_and(|v| v.trim() == "1")
+/// Whether the replacement file `name` is left out because Vignette Off is the translator's rule
+/// (`vignette_rule`: `larp_shader::emit::vignette` is not the title's): a file of one of the title's
+/// final composites, the programs that draw the vignette (`crate::postfx::is_composite`), unless it is
+/// the HDR tone mapping's (`.hdr`, read only with a tone mapper on, which has its own vignette
+/// strength, `hdr_vignette`). A replacement is a copy of the whole program, so one taken would draw
+/// the vignette whatever the setting says.
+fn left_to_the_rule(name: &str, vignette_rule: bool) -> bool {
+    vignette_rule
+        && !name.ends_with(".hdr.dxil")
+        && !name.ends_with(".hdr.fast.dxil")
+        && file_key(name).is_some_and(|(hash, stage, _)| crate::postfx::is_composite(stage, &hash))
 }
 
 /// `LARP_VODKA_SHADERS`' value (on since 1.4.1; `0` or `off` turns it off).
 fn vodka_on(value: Option<&std::ffi::OsStr>) -> bool {
     larp_core::switch::value_on_by_default("LARP_VODKA_SHADERS", value)
-}
-
-/// A switch that is off unless `1`.
-fn opt_in(value: Option<&str>) -> bool {
-    value.is_some_and(|v| v.trim() == "1")
 }
 
 /// The two sets of extra files [`read`] takes with their switches:
@@ -821,6 +866,7 @@ fn file_key(name: &str) -> Option<(String, &'static str, ShaderKind)> {
     [".hdr.dxil", ".atlas.dxil", ".novig.dxil", ".lamp.dxil", ".leaf.dxil", ".vodka.dxil", ".dxil"]
         .iter()
         .find_map(|v| key(name, v))
+        .or_else(|| native::key(name))
 }
 
 /// The game's PQ output (`PS_BlitHDRACES`, the HDR10 encode with the game's own highlight shoulder)
@@ -1058,8 +1104,16 @@ fn fnv1(bytes: &[u8]) -> u64 {
 /// dword, at the first dword after the translation's last (so the root
 /// constants, `user_data_dwords`, cover it). A view the translation already
 /// declares must be declared at the same place; why not otherwise.
+///
+/// The translation's table words (`LARP_TABLE_WORDS`) and their counters are left out: a
+/// replacement reads its lists, and its root signature has no room to spare (with the words of
+/// the translation, the views and the positions the five replacements that declare positions
+/// passed its 64 dwords and were refused).
 fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
+    use larp_shader::emit::binding::{SLOT_WORD_COUNTS, USER_TABLE_WORD};
     let mut with = host.clone();
+    with.user_data.retain(|u| u.root != RootType::Other(USER_TABLE_WORD));
+    with.root_uavs.retain(|&slot| slot != SLOT_WORD_COUNTS);
     for v in views {
         let root = RootType::Other(USER_RTAS + u32::from(v.k));
         if let Some(u) = host.user_data.iter().find(|u| u.root == root) {
@@ -1096,24 +1150,21 @@ pub(crate) fn nvidia_version(umd: u64) -> u32 {
     ((c % 10) * 10_000 + d) as u32
 }
 
-/// Whether the replacement of `CS_ShadowRenderTiledCascades` is left out: by default on every card
-/// (`LARP_NVIDIA_SHADOW_REPLACE=1` keeps it), so the translated program runs, as DILIH ran it (it had
-/// no replacements; 01c550ed6, 8f0a0c248: the tiled shadows and hair masks exact on 32-lane waves).
-/// With the replacement, soft shadows and RT local shadows above Low left 16 x 16 tile blocks
-/// (#180), whose edges first show in this program's output; on Low the hair has no shadow and is
-/// bleached in sun. 616.x drivers also run out of memory compiling it (gamingwithhomie/larp #249).
-fn shadow_replacement_left_out(force: Option<&str>) -> bool {
-    force.map(str::trim) != Some("1")
-}
+// The replacement of `CS_ShadowRenderTiledCascades` is left out by default on every card
+// (`LARP_NVIDIA_SHADOW_REPLACE=1` keeps it), so the translated program runs, as DILIH ran it (it had
+// no replacements; 01c550ed6, 8f0a0c248: the tiled shadows and hair masks exact on 32-lane waves).
+// With the replacement, soft shadows and RT local shadows above Low left 16 x 16 tile blocks
+// (#180), whose edges first show in this program's output; on Low the hair has no shadow and is
+// bleached in sun. 616.x drivers also run out of memory compiling it (gamingwithhomie/larp #249).
 
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     if hash == "191ecaed66eea3b1" && stage == "compute" {
-        let version = crate::host::host().and_then(|h| h.nvidia_driver_version());
-        let force = std::env::var("LARP_NVIDIA_SHADOW_REPLACE").ok();
-        if shadow_replacement_left_out(force.as_deref()) {
+        // Said only: the device is not made for it (it would change the translations after it).
+        let version = crate::host::host_if_made().and_then(|h| h.nvidia_driver_version());
+        if !dilih_core::switch::on("LARP_NVIDIA_SHADOW_REPLACE") {
             tracing::info!(
                 hash,
                 driver = ?version,
@@ -1123,6 +1174,23 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     }
+    // A native program for the draw (`LARP_NATIVE_DRAWS`), where its interface is the
+    // translation's; refused, the program runs as without it.
+    let undeclared_text = |file: &File, with: &HostShader| undeclared(file, with).map(|b| b.to_string());
+    if let Some((file, with)) = native::adopt(hash, stage, host, undeclared_text) {
+        return Some(install(hash, stage, host, with, file));
+    }
+    apply_plain(hash, stage, host)
+}
+
+/// Whether `path`, which [`apply`] gave, is a native program's.
+pub(crate) fn is_native(path: &Path) -> bool {
+    native::is_file(path)
+}
+
+/// [`apply`] without the native programs: what a program with one runs in the twin of its
+/// pipelines (`LARP_NATIVE_DRAWS_LIVE=0`).
+pub(crate) fn apply_plain(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
     let with = match with_views(host, &file.views) {
         Ok(with) => with,
@@ -1137,11 +1205,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     };
-    let undeclared = file.bindings.iter().find(|b| {
-        let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
-        unbounded || (b.lower..=b.upper).any(|r| !declared(&with, b, r))
-    });
-    if let Some(b) = undeclared {
+    if let Some(b) = undeclared(file, &with) {
         REFUSED.fetch_add(1, Relaxed);
         tracing::warn!(
             hash,
@@ -1167,6 +1231,19 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         );
         return None;
     }
+    Some(install(hash, stage, host, with, file))
+}
+
+/// The first resource `file` binds that the host does not declare for a program translated as `with`.
+fn undeclared<'a>(file: &'a File, with: &HostShader) -> Option<&'a Binding> {
+    file.bindings.iter().find(|b| {
+        let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
+        unbounded || (b.lower..=b.upper).any(|r| !declared(with, b, r))
+    })
+}
+
+/// Puts `file`'s code in place of `host`'s, with the interface `with`. The file's path.
+fn install(hash: &str, stage: &str, host: &mut HostShader, with: HostShader, file: &'static File) -> &'static Path {
     *host = with;
     host.dxil = file.bytes.clone();
     // The replacement's own code says how it reads its views: no place is
@@ -1215,7 +1292,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         interface = %interface(host),
         "shader replaced"
     );
-    Some(&file.path)
+    &file.path
 }
 
 /// Program `hash` of `stage` does not translate: said if the folder has a
@@ -1374,20 +1451,133 @@ pub(crate) fn report() {
          from the layout), files refused (when the folder was read or at the program's first use), files for \
          programs that do not translate"
     );
+    let (adopted, refused) = native::counts();
+    tracing::debug!(adopted, refused = ?refused, "native programs for draws (LARP_NATIVE_DRAWS) since the start: adopted, refused by reason");
+    native::report();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Replacements are read only from a folder that is named: unset or an off word is none
+    /// (no error, and no `shader-replace` beside the executable is looked for), and a named
+    /// folder that does not exist is an error of its reading, with its name.
     #[test]
-    fn vignette_off_reads_the_novig_replacements_without_hdr() {
-        assert!(no_vignette_variant(Some("1"), false));
-        assert!(no_vignette_variant(Some(" 1 "), false));
-        assert!(!no_vignette_variant(Some("1"), true), "HDR: its own vignette strength");
-        assert!(!no_vignette_variant(Some("tint"), false), "tint keeps the edge colour: the plain one");
-        assert!(!no_vignette_variant(None, false));
-        assert!(!no_vignette_variant(Some("0"), false));
+    fn replacements_come_only_from_a_named_folder() {
+        use std::ffi::OsStr;
+        assert_eq!(folder_of(None), None);
+        for off in ["", "0", " off ", "none"] {
+            assert_eq!(folder_of(Some(OsStr::new(off))), None, "{off:?}");
+        }
+        assert_eq!(folder_of(Some(OsStr::new(r"C:\research\replace"))), Some(PathBuf::from(r"C:\research\replace")));
+        let missing = std::env::temp_dir().join("larp-no-such-shader-replace");
+        let why = read(&missing).err().expect("a folder that does not exist");
+        assert!(why.contains("larp-no-such-shader-replace"), "{why}");
+        // An empty folder that is named: read, with no replacements.
+        let empty = std::env::temp_dir().join(format!("larp-empty-shader-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).expect("a temp folder");
+        assert!(read(&empty).expect("an empty folder reads").is_empty());
+        std::fs::remove_dir(&empty).expect("the temp folder goes");
+    }
+
+    /// The HDR tone mapper is there only with its files: none without a named folder (a package),
+    /// none in a folder without a `.hdr` file, there in a folder with one.
+    #[test]
+    fn the_tone_mapper_needs_its_files() {
+        if folder().is_none() {
+            assert!(!tone_mapping_files(), "no folder named: no tone mapping files");
+        }
+        let dir = std::env::temp_dir().join(format!("larp-hdr-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp folder");
+        assert!(!has_tone_mapping_files(&dir), "an empty folder");
+        std::fs::write(dir.join("0123456789abcdef.pixel.dxil"), b"").expect("a file");
+        std::fs::write(dir.join("0123456789abcdef.pixel.hdr.hlsl"), b"").expect("a file");
+        assert!(!has_tone_mapping_files(&dir), "other replacements and sources are not the tone mapper");
+        std::fs::write(dir.join("0123456789abcdef.pixel.hdr.dxil"), b"").expect("a file");
+        assert!(has_tone_mapping_files(&dir), "a .hdr replacement");
+        std::fs::remove_dir_all(&dir).expect("the temp folder goes");
+        assert!(!has_tone_mapping_files(&dir), "a folder that is not there");
+    }
+
+    /// The tests' environment names no folder: [`open`] succeeds with no replacements, and
+    /// the lookups a pipeline makes find none.
+    #[test]
+    fn no_folder_is_no_replacements() {
+        if folder().is_some() {
+            return; // (a research run of the tests with its folder set)
+        }
+        open().expect("no folder is not an error");
+        assert!(files().is_empty());
+        assert!(file("0123456789abcdef", "compute").is_none());
+        assert!(!positions_read());
+    }
+
+    /// The second failure of the table words' game test (2026-12-13): a replaced program kept
+    /// the translation's words in its root constants, and with its structure views and their
+    /// positions the root signature passed 64 dwords; the host refused it and its dispatches
+    /// were dropped. A replacement's interface has no words: its root constants are the plain
+    /// translation's, and the views follow them.
+    #[test]
+    fn a_replacement_binds_without_the_translations_table_words() {
+        use larp_shader::emit::UserData;
+        use larp_shader::emit::binding::{SLOT_WORD_COUNTS, USER_TABLE_WORD};
+        let record = |index, slot, root, dword| UserData { index, slot, root, dword };
+        let mut user_data: Vec<UserData> = (0..20).map(|i| record(i, 2, RootType::Constants, i)).collect();
+        user_data[4] = record(4, 0, RootType::Table, 0);
+        user_data[5] = record(5, 1, RootType::Table, 0);
+        let plain = HostShader {
+            stage: larp_shader::HwStage::Cs,
+            dxil: Vec::new(),
+            user_data,
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: Vec::new(),
+            root_srvs: vec![252, 253, 254, 255],
+            root_uavs: vec![253],
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0; 2],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+        };
+        // the translation with 21 words after the plain form's dwords, verifying on the card
+        let mut with_words = plain.clone();
+        with_words.user_data.extend((0..21).map(|k| record(20 + k, 1, RootType::Other(USER_TABLE_WORD), k)));
+        with_words.root_uavs.push(SLOT_WORD_COUNTS);
+        assert_eq!(with_words.user_data_dwords(), 44);
+        // three structure views with positions, as the refused replacements declare
+        let views: Vec<View> = (0..3).map(|k| View { k, slot: 1, dword: 16 + 8 * u32::from(k), positions: k < 2 }).collect();
+        let (a, b) = (with_views(&plain, &views).unwrap(), with_views(&with_words, &views).unwrap());
+        assert_eq!((&a.user_data, &a.root_srvs, &a.root_uavs), (&b.user_data, &b.root_srvs, &b.root_uavs));
+        assert_eq!(b.user_data_dwords(), 24);
+        assert!(b.binding_plan().words.words.is_empty());
+        // (root constants, one dword for the lists' table, two a root view: within the 64)
+        let dwords = |h: &HostShader| h.user_data_dwords() as usize + 1 + 2 * (h.root_srvs.len() - 1 + h.root_uavs.len());
+        assert!(dwords(&b) <= 64, "{}", dwords(&b));
+        let mut kept = with_words.clone();
+        kept.root_srvs = b.root_srvs.clone();
+        kept.root_uavs = b.root_uavs.clone();
+        assert!(dwords(&kept) + 3 > 64, "with the words kept the same program does not fit: {}", dwords(&kept) + 3);
+    }
+
+    #[test]
+    fn vignette_off_leaves_the_composites_to_the_translation() {
+        // Every program that draws the vignette, whatever kind of file: the plain one and each variant.
+        for hash in ["7c649c422f6208e4", "bfd618d6a92d6fbd", "7a5b7c591df68abf"] {
+            for tail in [".pixel.dxil", ".pixel.novig.dxil", ".pixel.vodka.dxil", ".pixel.fast.dxil"] {
+                assert!(left_to_the_rule(&format!("{hash}{tail}"), true), "{hash}{tail}");
+                assert!(!left_to_the_rule(&format!("{hash}{tail}"), false), "{hash}{tail}: the vignette as the game draws it");
+            }
+            // The HDR tone mapping's has its own vignette strength.
+            assert!(!left_to_the_rule(&format!("{hash}.pixel.hdr.dxil"), true));
+            assert!(!left_to_the_rule(&format!("{hash}.pixel.hdr.fast.dxil"), true));
+        }
+        // No other program, and no other stage of the same hash.
+        assert!(!left_to_the_rule("c3f65a5eb6b8cbb3.pixel.dxil", true));
+        assert!(!left_to_the_rule("7c649c422f6208e4.compute.dxil", true));
+        assert!(!left_to_the_rule("notes.txt", true));
     }
 
     #[test]
@@ -1413,10 +1603,6 @@ mod tests {
         let umd = |c: u64, d: u64| 32 << 48 | c << 16 | d;
         assert_eq!(nvidia_version(umd(16, 1664)), 61664);
         assert_eq!(nvidia_version(umd(16, 1742)), 61742);
-        assert!(shadow_replacement_left_out(None));
-        assert!(shadow_replacement_left_out(Some(" 0")));
-        assert!(!shadow_replacement_left_out(Some("1")));
-        assert!(!shadow_replacement_left_out(Some(" 1 ")));
     }
 
     #[test]
@@ -1452,12 +1638,11 @@ mod tests {
         names.sort();
         assert_eq!(names[1], PathBuf::from("9701445db7a7e2f9.compute.leaf.dxil"));
         // On by default (`0` turns each off); the `.lamp` ones only with the atlas layout.
-        assert_eq!(port_variants(None, None, true), (true, true));
-        assert_eq!(port_variants(None, None, false), (false, true));
-        assert_eq!(port_variants(Some("1"), Some(" 1 "), true), (true, true));
-        assert_eq!(port_variants(Some(" 0 "), Some("0"), true), (false, false));
-        assert_eq!(port_variants(Some("1"), Some("0"), false), (false, false));
-        assert_eq!(port_variants(Some("0"), Some("1"), false), (false, true));
+        assert_eq!(port_variants(true, true, true), (true, true));
+        assert_eq!(port_variants(true, true, false), (false, true));
+        assert_eq!(port_variants(false, false, true), (false, false));
+        assert_eq!(port_variants(true, false, false), (false, false));
+        assert_eq!(port_variants(false, true, false), (false, true));
     }
 
     #[test]
@@ -1505,9 +1690,6 @@ mod tests {
         let vodka = |v: Option<&str>| vodka_on(v.map(std::ffi::OsStr::new));
         assert!(vodka(None) && vodka(Some("1")) && vodka(Some(" 1 ")) && vodka(Some("on")));
         assert!(!vodka(Some("0")) && !vodka(Some(" 0 ")) && !vodka(Some("off")));
-        // `LARP_FAST_REPLACE` (`opt_in`) stays on only with `1`.
-        assert!(opt_in(Some("1")) && opt_in(Some(" 1 ")));
-        assert!(!opt_in(None) && !opt_in(Some("0")) && !opt_in(Some("on")));
     }
 
     #[test]

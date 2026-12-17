@@ -15,7 +15,7 @@ use super::*;
 /// Whether the correction is on: unless `LARP_RCP_ROUNDED=0` (read once; in `crate::SWITCHES`).
 pub(super) fn rcp_rounded_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_RCP_ROUNDED").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_RCP_ROUNDED"))
 }
 
 impl Lower<'_> {

@@ -51,14 +51,14 @@ static SKIPPED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// `LARP_RT_POSITION_FETCH=1`.
 pub(crate) fn asked() -> bool {
-    std::env::var("LARP_RT_POSITION_FETCH").is_ok_and(|v| v.trim() == "1")
+    dilih_core::switch::on("LARP_RT_POSITION_FETCH")
 }
 
 /// Where the preview package's runtime is: `LARP_SM610_SDK`, else
 /// `%LOCALAPPDATA%\dilih\sm610-preview\agility\build\native\bin\x64` (DropItLikeItsHot's
 /// `scripts/get-sm610-preview.ps1` unpacks it there).
 fn sdk_dir() -> Option<PathBuf> {
-    std::env::var_os("LARP_SM610_SDK").map(PathBuf::from).or_else(|| {
+    dilih_core::env::var_os("LARP_SM610_SDK").map(PathBuf::from).or_else(|| {
         std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join(r"dilih\sm610-preview\agility\build\native\bin\x64"))
     })
 }

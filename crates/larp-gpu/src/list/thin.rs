@@ -117,7 +117,7 @@ static ON: OnceLock<bool> = OnceLock::new();
 /// threads; [`crate::list`] makes it when the title makes its first list.
 pub(crate) fn on() -> bool {
     *ON.get_or_init(|| {
-        let asked = std::env::var("LARP_DEFER_LISTS").ok();
+        let asked = dilih_core::env::var("LARP_DEFER_LISTS").ok();
         let mode = mode_from(asked.as_deref());
         if mode == Mode::Off {
             return false;
@@ -748,7 +748,7 @@ fn threads() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
         for var in ["LARP_DEFER_LISTS_THREADS", "LARP_THIN_THREADS"] {
-            if let Ok(raw) = std::env::var(var)
+            if let Ok(raw) = dilih_core::env::var(var)
                 && let Ok(n) = raw.trim().parse::<usize>()
                 && n >= 1
             {

@@ -27,6 +27,10 @@ fn entry(line: &str) -> Option<(&str, &str)> {
     Some((key.trim(), value.trim()))
 }
 
+/// Keys of options that were removed (`rt_clarity`: the RT denoiser clarity setting; the game's
+/// own denoisers are always used).
+const REMOVED: &[&str] = &["rt_clarity"];
+
 /// The section a page's options are in.
 pub(super) fn section(page: Page) -> &'static str {
     match page {
@@ -36,10 +40,25 @@ pub(super) fn section(page: Page) -> &'static str {
 }
 
 impl File {
+    /// A key of [`REMOVED`] is not kept: its line, the comment lines right above it (the option's
+    /// own) and the blank line before those are left out, so the key is read without a word and
+    /// is gone from the file the next time it is written.
+    // shortcut: the line numbers said for what follows such a key are of the file without it; keep the numbers if that confuses anyone.
     pub(super) fn parse(text: &str) -> File {
-        File {
-            lines: text.lines().map(str::to_owned).collect(),
+        let mut lines: Vec<String> = Vec::new();
+        for line in text.lines() {
+            if entry(line).is_some_and(|(key, _)| REMOVED.contains(&key)) {
+                while lines.last().is_some_and(|l| l.trim_start().starts_with([';', '#'])) {
+                    lines.pop();
+                }
+                if lines.last().is_some_and(|l| l.trim().is_empty()) {
+                    lines.pop();
+                }
+                continue;
+            }
+            lines.push(line.to_owned());
         }
+        File { lines }
     }
 
     /// Lines that are not entries, comments, blank or a section header.
@@ -191,6 +210,31 @@ mod tests {
         let text = default_text();
         assert!(text.contains("LARP_FRAME_RATE is used only while this is default."));
         assert!(text.contains("LARP_UPSCALER wins over it."));
+    }
+
+    /// A file of a release that had RT denoiser clarity: the key is read without a word (it is not
+    /// among the entries, so nothing is said of an unknown key) and is gone, with its comment, from
+    /// the text written next; every other line stays.
+    #[test]
+    fn a_removed_key_is_read_and_dropped_on_write() {
+        let old = "; larp's settings\n[picture]\nframe_rate = 60\n\n; RT denoiser clarity. How reflections are cleaned up.\n; Values: default, off, crisp.\nrt_clarity = crisp\n\n; Sync interval.\nsync_interval = 1\n\n[untested]\nwater_quality = high\n";
+        let mut file = File::parse(old);
+        assert!(file.entries().all(|e| e.key != "rt_clarity"));
+        assert_eq!(file.strays().count(), 0);
+        assert!(SETTINGS.iter().all(|s| s.key != "rt_clarity"), "the option is gone");
+        file.set("frame_rate", "30", Page::Picture);
+        assert_eq!(file.text(), "; larp's settings\n[picture]\nframe_rate = 30\n\n; Sync interval.\nsync_interval = 1\n\n[untested]\nwater_quality = high\n");
+        // Any value, and a line the launcher wrote right under the header.
+        assert_eq!(File::parse("[picture]\nrt_clarity = whatever\nframe_rate = 60\n").text(), "[picture]\nframe_rate = 60\n");
+        assert!(!default_text().contains("rt_clarity"));
+    }
+
+    #[test]
+    fn the_four_native_fields_start_at_default() {
+        let file = File::parse(&default_text());
+        for key in ["ambient_lighting_quality", "particle_lighting_quality", "volumetrics_raymarch_quality", "sharpen_enabled"] {
+            assert_eq!(file.entries().filter(|e| e.key == key).map(|e| e.value).collect::<Vec<_>>(), ["default"], "{key}");
+        }
     }
 
     #[test]

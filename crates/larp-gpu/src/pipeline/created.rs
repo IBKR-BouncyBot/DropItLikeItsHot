@@ -639,6 +639,23 @@ fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
     (records, whole as u64)
 }
 
+/// The creations listed in pipeline folder `dir` and the shader containers beside them, by the
+/// short hash the list names them with (`LARP_MESH_PRUNE_OUTPUTS`' offline count,
+/// `super::meshprune::count`).
+pub(super) fn read_from(dir: &Path) -> io::Result<(Vec<Listed>, Vec<u8>)> {
+    let list = parse(&std::fs::read(dir.join(FILE))?).0;
+    Ok((list, std::fs::read(dir.join(SHADERS_FILE))?))
+}
+
+/// The containers of a shaders file's bytes by short hash ([`read_from`]).
+pub(super) fn containers_of(bytes: &[u8]) -> HashMap<String, &[u8]> {
+    let mut out = HashMap::new();
+    visit_shaders(bytes, |full, container| {
+        out.insert(full.to_hex()[..16].to_owned(), container);
+    });
+    out
+}
+
 /// Every creation the file holds; empty with no cache
 /// folder or no file.
 pub(crate) fn list() -> Vec<Listed> {
@@ -680,7 +697,7 @@ mod tests {
     #[ignore = "offline timing: LARP_LIST_BENCH_DIR is a private, populated pipeline cache"]
     fn compare_listed_shader_resolution() {
         use std::time::Instant;
-        let Some(dir) = std::env::var_os("LARP_LIST_BENCH_DIR").map(std::path::PathBuf::from) else { return };
+        let Some(dir) = dilih_core::env::var_os("LARP_LIST_BENCH_DIR").map(std::path::PathBuf::from) else { return };
         let recipes = parse(&std::fs::read(dir.join(FILE)).unwrap()).0;
         let bytes = std::fs::read(dir.join(SHADERS_FILE)).unwrap();
         let mut expected = None;

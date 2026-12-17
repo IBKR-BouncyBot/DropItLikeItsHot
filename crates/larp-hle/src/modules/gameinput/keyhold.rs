@@ -30,7 +30,7 @@ const MIN_OPEN: Duration = Duration::from_millis(150);
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_KEY_QUARANTINE").is_ok_and(|v| switch_on(&v));
+        let on = dilih_core::switch::on("LARP_KEY_QUARANTINE");
         if on {
             tracing::info!(
                 "input: keys held when a menu, the pause screen or the map closes wait to be let go (LARP_KEY_QUARANTINE)"
@@ -38,10 +38,6 @@ pub(crate) fn enabled() -> bool {
         }
         on
     })
-}
-
-fn switch_on(value: &str) -> bool {
-    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
 }
 
 /// Keys held at a menu's close, a bit per virtual key, until each is let go.
@@ -143,7 +139,7 @@ pub(crate) fn parked(vk: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_OPEN, Quarantine, switch_on};
+    use super::{MIN_OPEN, Quarantine};
     use std::time::{Duration, Instant};
 
     const W: u8 = 0x57;
@@ -164,16 +160,6 @@ mod tests {
         let after = t0 + open + Duration::from_millis(8);
         q.step(false, after, held, wasd);
         (q, after)
-    }
-
-    #[test]
-    fn the_switch_reads_on_and_off() {
-        for on in ["1", "on", " TRUE ", "yes"] {
-            assert!(switch_on(on), "{on}");
-        }
-        for off in ["0", "off", "", "2", "maybe"] {
-            assert!(!switch_on(off), "{off}");
-        }
     }
 
     #[test]

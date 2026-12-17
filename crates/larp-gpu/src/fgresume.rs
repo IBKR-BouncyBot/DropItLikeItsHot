@@ -39,7 +39,7 @@ pub(crate) const OUT_OF_VRAM: i32 = 39;
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_FG_RESUME").map_or(true, |v| v.trim() != "0");
+        let on = dilih_core::switch::on("LARP_FG_RESUME");
         if !on {
             tracing::info!("DLSS frame generation: resume fixes off (LARP_FG_RESUME=0)");
         }

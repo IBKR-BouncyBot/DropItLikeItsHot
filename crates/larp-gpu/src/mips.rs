@@ -1996,7 +1996,7 @@ fn heap_plan(mut heaps: Vec<(u64, bool, Vec<(u64, u64)>)>, mut need: u64) -> Vec
 /// (`LARP_KEPT_MAX_MB`, the automatic cap) still drops the oldest.
 pub(crate) fn kept_by_heap() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_KEPT_BY_HEAP").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_KEPT_BY_HEAP"))
 }
 
 #[cfg(test)]
@@ -2036,8 +2036,8 @@ fn kept_cap_setting() -> Option<&'static str> {
     SET.get_or_init(|| {
         ["LARP_KEPT_MAX_MB", "LARP_KEPT_MIPS_MB"]
             .into_iter()
-            .find_map(|n| std::env::var(n).ok())
-            .or_else(|| midlayer_keep(std::env::var("LARP_MIDLAYER_KEEP").ok().as_deref()))
+            .find_map(|n| dilih_core::env::var(n).ok())
+            .or_else(|| midlayer_keep(dilih_core::env::var("LARP_MIDLAYER_KEEP").ok().as_deref()))
             .or_else(|| ASKED_KEPT.lock().unwrap_or_else(|e| e.into_inner()).clone())
     })
     .as_deref()
@@ -2068,7 +2068,7 @@ fn midlayer_keep_takes_a_whole_number_of_mb_only() {
 /// `kept_auto_cap = off`: no). Read once.
 fn auto_cap() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("LARP_KEPT_AUTO_CAP") {
+    *ON.get_or_init(|| match dilih_core::env::var("LARP_KEPT_AUTO_CAP") {
         Ok(v) => !matches!(v.trim(), "0" | "off"),
         Err(_) => !AUTO_OFF.load(Relaxed),
     })
@@ -2108,7 +2108,7 @@ fn kept_cap(setting: Option<&str>, auto: bool, target: Option<u64>) -> Option<u6
 fn midlayer_cap() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch_on("LARP_MIDLAYER_CAP");
+        let on = dilih_core::switch::on("LARP_MIDLAYER_CAP");
         if on {
             tracing::info!(
                 "mid-layer: the kept textures' cap grows into the card's unused room, a 12th of the target at most (LARP_MIDLAYER_CAP on by default (=0 turns it off))"
@@ -2344,7 +2344,7 @@ fn tex_ahead() -> bool {
 fn tex_ahead_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = tex_ahead_from(std::env::var_os("LARP_TEX_AHEAD").as_deref());
+        let on = tex_ahead_from(dilih_core::env::var_os("LARP_TEX_AHEAD").as_deref());
         if on {
             tracing::info!(
                 "mip handles: textures are made where their reads land, ahead of the submission (LARP_TEX_AHEAD, on by \
@@ -2380,7 +2380,7 @@ fn kept_check() -> bool {
     #[cfg(feature = "diagnostics")]
     {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("LARP_KEPT_CHECK").is_some_and(|v| v == "1"))
+        *ON.get_or_init(|| dilih_core::switch::on("LARP_KEPT_CHECK"))
     }
     #[cfg(not(feature = "diagnostics"))]
     false

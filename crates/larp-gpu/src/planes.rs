@@ -40,6 +40,8 @@ cbuffer Params : register(b0) {
     float exposure_mul;
     float paper_white_nits;
     uint flags;
+    float map_u;
+    float stage_half;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -104,6 +106,46 @@ float4 texel(Corner c) : SV_Target {
     }
     return col;
 }
+// (`LARP_WIDE_BARS`) The 16:9 interface plane blended over an output wider than 16:9, drawn
+// over the whole width. `map_u` takes the output's u to the plane's and `stage_half` is half
+// the width, in the plane's u, of the part the title draws its interface in (the stage: all
+// of the plane, or its middle with the radar at the screen's edge). Beside the stage a row
+// takes the black the stage has at both of its ends in that row, by the lower of the two
+// alphas: a cutscene's bars, a fade and a menu's dimming reach the screen's edges, and a row
+// that is not black at both ends (the radar, a prompt) adds nothing there.
+float4 texel_bars(Corner c) : SV_Target {
+    float2 uv = float2((c.uv.x - 0.5) * map_u + 0.5, c.uv.y);
+    float4 col = fetch(plane, uv);
+    float w, h;
+    plane.GetDimensions(w, h);
+    // A texel and a half inside the stage: past a column its edge only partly covers.
+    float inset = stage_half - 1.5 / w;
+    float4 l = fetch(plane, float2(0.5 - inset, uv.y));
+    float4 r = fetch(plane, float2(0.5 + inset, uv.y));
+    if (abs(uv.x - 0.5) > stage_half) {
+        // Nothing of the plane's own beside a stage that is all of it.
+        if (stage_half >= 0.5) {
+            col = float4(0.0, 0.0, 0.0, 0.0);
+        }
+        float lit = max(max(l.r, max(l.g, l.b)), max(r.r, max(r.g, r.b)));
+        float bar = lit <= 0.03 ? min(l.a, r.a) : 0.0;
+        // Black by `bar` under what is there (colours are weighted by their alpha).
+        col.a += bar * (1.0 - col.a);
+    }
+    if ((flags & 2u) != 0u) {
+        float alpha = saturate(col.a);
+        float3 straight = col.rgb / max(alpha, 1e-4);
+        float3 lin709 = pow(saturate(straight), 2.2);
+        float3 lin2020 = float3(
+            0.6274039 * lin709.r + 0.3292830 * lin709.g + 0.0433131 * lin709.b,
+            0.0690973 * lin709.r + 0.9195404 * lin709.g + 0.0113623 * lin709.b,
+            0.0163914 * lin709.r + 0.0880133 * lin709.g + 0.8955953 * lin709.b
+        );
+        col.rgb = linear_to_pq(lin2020 * paper_white_nits) * alpha;
+        col.a = alpha;
+    }
+    return col;
+}
 // (`LARP_FUSED_COMPOSITE`) An SDR base plane as `texel` draws it, and one interface plane blended over it.
 float4 composite(Corner c) : SV_Target {
     float4 col = fetch(plane, c.uv);
@@ -136,7 +178,7 @@ pub fn exposure_ev() -> f32 {
 pub(crate) fn area_filter() -> u32 {
     static ON: OnceLock<bool> = OnceLock::new();
     let on = *ON.get_or_init(|| {
-        let on = crate::switch_on("LARP_PLANE_FILTER");
+        let on = dilih_core::switch::on("LARP_PLANE_FILTER");
         if !on {
             tracing::info!("present planes: one bilinear tap for a plane larger than the picture (LARP_PLANE_FILTER=0)");
         }
@@ -178,12 +220,14 @@ struct Pass {
     made: Mutex<Vec<(i32, Mode, Option<ID3D12PipelineState>)>>,
 }
 
-/// How a plane is drawn: in place of what is there, blended over it, or a
-/// base and an interface plane in one draw ([`fused`]).
+/// How a plane is drawn: in place of what is there, blended over it, blended
+/// over a wider output with its black rows carried to the sides ([`wide_bars`]),
+/// or a base and an interface plane in one draw ([`fused`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     Copy,
     Blend,
+    Bars,
     Fused,
 }
 
@@ -228,7 +272,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 3,
+                        Num32BitValues: 5,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -299,9 +343,13 @@ impl Pass {
 
     fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, mode: Mode) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let blend = mode == Mode::Blend;
+        let blend = matches!(mode, Mode::Blend | Mode::Bars);
         let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-        let entry = if mode == Mode::Fused { s!("composite") } else { s!("texel") };
+        let entry = match mode {
+            Mode::Fused => s!("composite"),
+            Mode::Bars => s!("texel_bars"),
+            Mode::Copy | Mode::Blend => s!("texel"),
+        };
         let ps = crate::host::compile(SOURCE, entry, s!("ps_5_1"))?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
@@ -386,7 +434,7 @@ fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
 
 pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     static STRETCH: OnceLock<bool> = OnceLock::new();
-    if *STRETCH.get_or_init(|| std::env::var("LARP_STRETCH").is_ok_and(|v| v.trim() == "1")) {
+    if *STRETCH.get_or_init(|| dilih_core::switch::on("LARP_STRETCH")) {
         return None;
     }
     let win = crate::host::shown_client_size()?;
@@ -410,6 +458,56 @@ fn ui_viewport(mut vp: D3D12_VIEWPORT, size: [u32; 2]) -> D3D12_VIEWPORT {
     vp
 }
 
+/// `LARP_WIDE_BARS` (on unless `0`): on a native output wider than 16:9 the black the
+/// interface plane has across its whole stage (a cutscene's bars, a fade, a menu's dimming)
+/// goes on to the screen's edges ([`wide_bars`]). `0`: it ends at the 16:9 stage, as before.
+fn wide_bars_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = dilih_core::switch::on("LARP_WIDE_BARS");
+        if !on {
+            tracing::info!("present planes: the interface's black bars end at its 16:9 stage on a wider output (LARP_WIDE_BARS=0)");
+        }
+        on
+    })
+}
+
+/// How a 16:9 interface plane (`plane`, its size) is drawn over all of a native output of
+/// `size` that is wider than 16:9, for the pass's `texel_bars`: `(map_u, stage_half)`, the
+/// factor from the output's u to the plane's (about the middle) and half the width, in the
+/// plane's u, of the stage the title draws its interface in.
+///
+/// - The plane in its centred 16:9 place (`hud_layout` off): the plane is the stage
+///   (`stage_half` 0.5) and the output is `map_u` times as wide (3440x1440: 1.34375,
+///   5120x1440: 2), so the interface is where [`ui_viewport`] puts it.
+/// - The plane over the whole output, the title's draws squeezed into its middle
+///   (`hud_layout`: the radar at the screen's edge or scaled): `map_u` 1, the stage the
+///   middle `1 / ratio` of the plane.
+///
+/// `None` (the plane drawn as before) for an output that is 16:9, narrower, or within 1% of
+/// it (1600x896, a 16:9 size rounded to the title's multiples of 8), a plane that is not
+/// 16:9, or an empty size.
+fn wide_bars(size: [u32; 2], plane: [u64; 2], hud_layout: bool) -> Option<(f32, f32)> {
+    let (w9, h16) = (u64::from(size[0]) * 9, u64::from(size[1]) * 16);
+    if h16 == 0 || w9 <= h16 || plane[1] == 0 || plane[0] * 9 != plane[1] * 16 {
+        return None;
+    }
+    let ratio = w9 as f32 / h16 as f32;
+    if ratio < 1.01 {
+        return None;
+    }
+    Some(if hud_layout { (1.0, 0.5 / ratio) } else { (ratio, 0.5) })
+}
+
+/// What `texel_bars` makes of one row of an interface plane, for the tests: the left and
+/// right ends of the stage (`l`, `r`: colours weighted by alpha, then alpha) give the
+/// alpha of the black drawn beside the stage.
+#[cfg(test)]
+fn bar_alpha(l: [f32; 4], r: [f32; 4]) -> f32 {
+    let lit = l[..3].iter().chain(&r[..3]).fold(0f32, |m, &c| m.max(c));
+    if lit <= 0.03 { l[3].min(r[3]) } else { 0.0 }
+}
+
 #[allow(clippy::too_many_arguments)] // the recording's state, passed as the caller has it
 pub(crate) fn record(
     host: &crate::host::Host,
@@ -421,7 +519,32 @@ pub(crate) fn record(
     viewed: DXGI_FORMAT,
     blend: bool,
 ) -> bool {
-    draw(&host.device, list, host.rtv(0, Some(back), None), size, format, plane, viewed, blend)
+    // The interface plane on a native output of another shape: its own 16:9 place, or
+    // (wider outputs, `LARP_WIDE_BARS`) all of the output with its black rows carried on.
+    let mut place = Place::Whole;
+    if blend && larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) {
+        let hud_layout = crate::hud_layout::active();
+        // SAFETY: a plain query of a live texture.
+        let source = unsafe { plane.GetDesc() };
+        let of = [source.Width, u64::from(source.Height)];
+        place = match wide_bars(size, of, hud_layout).filter(|_| wide_bars_on()) {
+            Some((map_u, stage_half)) => Place::Bars { map_u, stage_half },
+            None if !hud_layout && of[1] > 0 && of[0] * 9 == of[1] * 16 => Place::Stage,
+            None => Place::Whole,
+        };
+    }
+    draw(&host.device, list, host.rtv(0, Some(back), None), size, format, plane, viewed, blend, place)
+}
+
+/// Where a plane goes in the picture ([`draw`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    /// Over all of it.
+    Whole,
+    /// A 16:9 interface plane in its own 16:9 place ([`ui_viewport`]).
+    Stage,
+    /// A 16:9 interface plane over all of a wider picture, mapped as [`wide_bars`] says.
+    Bars { map_u: f32, stage_half: f32 },
 }
 
 /// [`record`] into the render target view `target`.
@@ -435,9 +558,14 @@ fn draw(
     plane: &ID3D12Resource,
     viewed: DXGI_FORMAT,
     blend: bool,
+    place: Place,
 ) -> bool {
     let Some(pass) = pass(device) else { return false };
-    let mode = if blend { Mode::Blend } else { Mode::Copy };
+    let (mode, map_u, stage_half) = match place {
+        Place::Bars { map_u, stage_half } if blend => (Mode::Bars, map_u, stage_half),
+        _ if blend => (Mode::Blend, 0.0, 0.0),
+        _ => (Mode::Copy, 0.0, 0.0),
+    };
     let Some(pipeline) = pass.pipeline(device, format, mode) else { return false };
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % (VIEWS / 2) * 2;
     let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -470,7 +598,7 @@ fn draw(
             } else {
                 0
             };
-        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags];
+        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags, map_u.to_bits(), stage_half.to_bits()];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         let window_viewport = aspect_viewport(size);
         let mut vp = window_viewport.unwrap_or(D3D12_VIEWPORT {
@@ -481,12 +609,8 @@ fn draw(
             MinDepth: 0.0,
             MaxDepth: 1.0,
         });
-        if blend && !crate::hud_layout::active()
-            && larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) {
-            let source = plane.GetDesc();
-            if source.Height > 0 && source.Width * 9 == u64::from(source.Height) * 16 {
-                vp = ui_viewport(vp, size);
-            }
+        if blend && place == Place::Stage {
+            vp = ui_viewport(vp, size);
         }
         if !blend && window_viewport.is_some() {
             list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
@@ -522,12 +646,15 @@ pub(crate) fn fused(
     }
     // SAFETY: a plain query of a live texture.
     let source = unsafe { plane.0.GetDesc() };
+    let native = larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1]));
     let own_place = !crate::hud_layout::active()
-        && larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1]))
+        && native
         && source.Height > 0
         && source.Width * 9 == u64::from(source.Height) * 16
         && u64::from(size[0]) * 9 != u64::from(size[1]) * 16;
-    if own_place {
+    // Or its black rows are carried to a wider output's sides (`LARP_WIDE_BARS`).
+    let bars = native && wide_bars(size, [source.Width, u64::from(source.Height)], crate::hud_layout::active()).is_some() && wide_bars_on();
+    if own_place || bars {
         return false;
     }
     let Some(pass) = pass(&host.device) else { return false };
@@ -599,9 +726,137 @@ mod tests {
         assert!((uw.Width - 2857.67).abs() < 1.0);
     }
 
+    /// The outputs of the brief: wider than 16:9 the 16:9 interface plane is drawn over all
+    /// of the output, its stage where the centred 16:9 place was; 16:9 and narrower outputs
+    /// are drawn as before.
+    #[test]
+    fn wide_outputs_map_the_interface_plane_and_others_are_unchanged() {
+        let ui = [3840u64, 2160];
+        assert_eq!(wide_bars([3440, 1440], ui, false), Some((1.34375, 0.5)));
+        assert_eq!(wide_bars([5120, 1440], ui, false), Some((2.0, 0.5)));
+        assert_eq!(wide_bars([3840, 1600], ui, false), Some((1.35, 0.5)));
+        let (map_u, half) = wide_bars([2560, 1080], ui, false).unwrap();
+        assert!((map_u - 4.0 / 3.0).abs() < 1e-6 && half == 0.5);
+        assert_eq!(wide_bars([5120, 2160], ui, false), wide_bars([2560, 1080], ui, false));
+        assert_eq!(wide_bars([7680, 2160], ui, false), Some((2.0, 0.5)));
+        // 16:9 (2560x1440 must be unchanged) and narrower: as before.
+        for size in [[2560, 1440], [1920, 1080], [3840, 2160], [3200, 1800], [1920, 1200], [2560, 1600], [1600, 896], [1360, 768]] {
+            assert_eq!(wide_bars(size, ui, false), None, "{size:?}");
+            assert_eq!(wide_bars(size, ui, true), None, "{size:?}");
+        }
+        // A plane that is not 16:9 (the title's own picture), or an empty size.
+        assert_eq!(wide_bars([3440, 1440], [3440, 1440], false), None);
+        assert_eq!(wide_bars([3440, 1440], [0, 0], false), None);
+        assert_eq!(wide_bars([0, 0], ui, false), None);
+        assert_eq!(wide_bars([3440, 0], ui, false), None);
+    }
+
+    /// The stage `wide_bars` names is the place the interface had before: the output's
+    /// pixels where the mapped u is 0 and 1 are [`ui_viewport`]'s edges (centred), and with
+    /// the radar at the screen's edge the stage is the part of the plane the title's draws
+    /// are squeezed into (`hud_layout::viewport`: from `1920 * (1 - 1 / ratio)`).
+    #[test]
+    fn the_stage_is_where_the_interface_was() {
+        let full = |w: u32, h: u32| D3D12_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: w as f32, Height: h as f32, MinDepth: 0.0, MaxDepth: 1.0 };
+        for (w, h, left, width) in [(3440, 1440, 440.0, 2560.0), (2560, 1080, 320.0, 1920.0), (5120, 1440, 1280.0, 2560.0), (3840, 1600, 498.0, 2844.0)] {
+            let (map_u, half) = wide_bars([w, h], [3840, 2160], false).unwrap();
+            // The output's x (pixels) where the plane's u is `u`.
+            let x = |u: f32| ((u - 0.5) / map_u + 0.5) * w as f32;
+            let old = ui_viewport(full(w, h), [w, h]);
+            assert!((x(0.5 - half) - old.TopLeftX).abs() < 0.01, "{w}x{h}: left {} was {}", x(0.5 - half), old.TopLeftX);
+            assert!((x(0.5 + half) - (old.TopLeftX + old.Width)).abs() < 0.01, "{w}x{h}");
+            assert!((old.TopLeftX - left).abs() < 0.5 && (old.Width - width).abs() < 0.5, "{w}x{h}: {} {}", old.TopLeftX, old.Width);
+            // The radar at the screen's edge: the plane over all of the output.
+            let (map_u, half) = wide_bars([w, h], [3840, 2160], true).unwrap();
+            let ratio = (h as f32 * 16.0) / (w as f32 * 9.0);
+            assert_eq!(map_u, 1.0);
+            assert!(((0.5 - half) * 3840.0 - 1920.0 * (1.0 - ratio)).abs() < 0.01, "{w}x{h}");
+            assert!((2.0 * half * 3840.0 - 3840.0 * ratio).abs() < 0.01, "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn only_black_at_both_ends_of_a_row_goes_on_to_the_sides() {
+        let (bar, none, half) = ([0.0, 0.0, 0.0, 1.0], [0.0; 4], [0.0, 0.0, 0.0, 0.5]);
+        assert_eq!(bar_alpha(bar, bar), 1.0, "a cutscene's bar");
+        assert_eq!(bar_alpha(half, half), 0.5, "a menu's dimming, a fade on its way");
+        assert_eq!(bar_alpha(bar, half), 0.5);
+        assert_eq!(bar_alpha(none, none), 0.0, "an empty row");
+        assert_eq!(bar_alpha(bar, none), 0.0, "black at one end only");
+        assert_eq!(bar_alpha([0.8, 0.8, 0.8, 1.0], bar), 0.0, "something lit at one end");
+        assert_eq!(bar_alpha([0.2, 0.0, 0.0, 0.4], [0.2, 0.0, 0.0, 0.4]), 0.0, "a red tint is not a bar");
+    }
+
+    /// A 16:9 plane (32x18) over a 32:9 target (64x18, red): the plane's picture in the
+    /// middle 32 columns as it was; beside it black only in the rows the plane has black at
+    /// both ends (two bar rows at the top, a half-dimmed row), red left alone elsewhere
+    /// (a row white at its left end, a row with something in its middle only).
+    #[test]
+    #[ignore = "needs a D3D12 hardware device: cargo test -p larp-gpu --lib -- --ignored planes --test-threads=1"]
+    fn black_rows_reach_the_sides_of_a_wider_target_on_a_real_device() {
+        let (sw, sh) = (32u32, 18u32);
+        let (none, bar, dim, white) = ([0u8; 4], [0, 0, 0, 255], [0, 0, 0, 128], [255u8; 4]);
+        let src: Vec<[u8; 4]> = (0..sw * sh)
+            .map(|i| match (i / sw, i % sw) {
+                (0..=1, _) => bar,
+                (5, _) => dim,
+                (8, 0..=3) => white,
+                (8, 28..=31) => bar,
+                (11, 14..=17) => white,
+                _ => none,
+            })
+            .collect();
+        let (map_u, half) = wide_bars([64, 18], [u64::from(sw), u64::from(sh)], false).unwrap();
+        let out = drawn_as(sw, sh, &src, 64, 18, Some((map_u, half)));
+        let at = |x: usize, y: usize| out[y * 64 + x];
+        let red = [255, 0, 0, 255];
+        for x in [0, 8, 15, 16, 40, 47, 48, 56, 63] {
+            assert_eq!(at(x, 0), [0, 0, 0, 255], "bar row, column {x}");
+            assert_eq!(at(x, 1), [0, 0, 0, 255], "bar row, column {x}");
+            let d = at(x, 5);
+            assert!((126..=129).contains(&d[0]) && d[1] == 0, "dimmed row, column {x}: {d:?}");
+            assert_eq!(at(x, 3), red, "empty row, column {x}");
+        }
+        for x in [0, 8, 15, 48, 56, 63] {
+            assert_eq!(at(x, 8), red, "a row lit at one end adds nothing beside the stage (column {x})");
+            assert_eq!(at(x, 11), red, "a row with its middle drawn only (column {x})");
+        }
+        // The stage itself: the plane's own texels, one each.
+        assert_eq!(at(16, 8), white);
+        assert_eq!(at(47, 8), [0, 0, 0, 255]);
+        assert_eq!(at(20, 8), red);
+        assert_eq!(at(30, 11), white);
+        assert_eq!(at(29, 11), red);
+        // With the plane over all of the target (the radar at the screen's edge): what it
+        // holds beside the stage stays, and the bars go on under it.
+        let wide: Vec<[u8; 4]> = (0..64u32 * 18)
+            .map(|i| match (i / 64, i % 64) {
+                (0..=1, 16..=47) => bar,
+                (0..=12, 2..=5) => white,
+                _ => none,
+            })
+            .collect();
+        let (map_u, half) = wide_bars([64, 18], [3840, 2160], true).unwrap();
+        assert_eq!((map_u, half), (1.0, 0.25));
+        let out = drawn_as(64, 18, &wide, 64, 18, Some((map_u, half)));
+        let at = |x: usize, y: usize| out[y * 64 + x];
+        assert_eq!(at(3, 0), white, "the plane's own beside the stage is kept");
+        assert_eq!(at(3, 10), white);
+        for x in [0, 10, 15, 16, 47, 48, 63] {
+            assert_eq!(at(x, 1), [0, 0, 0, 255], "bar row, column {x}");
+            assert_eq!(at(x, 6), red, "empty row, column {x}");
+        }
+    }
+
     /// `src` (`sw` x `sh`, RGBA8) drawn by [`draw`] over all of a `dw` x `dh` target on a real
     /// device: the target's pixels.
     fn drawn(sw: u32, sh: u32, src: &[[u8; 4]], dw: u32, dh: u32) -> Vec<[u8; 4]> {
+        drawn_as(sw, sh, src, dw, dh, None)
+    }
+
+    /// [`drawn`]; with `bars` (`map_u`, `stage_half`) the plane is blended over a red target
+    /// as the interface plane of a wider output is ([`Place::Bars`]).
+    fn drawn_as(sw: u32, sh: u32, src: &[[u8; 4]], dw: u32, dh: u32, bars: Option<(f32, f32)>) -> Vec<[u8; 4]> {
         use crate::host::transition;
         use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
         use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
@@ -683,7 +938,13 @@ mod tests {
                 .unwrap();
             let rtv = views.GetCPUDescriptorHandleForHeapStart();
             device.CreateRenderTargetView(&target, None, rtv);
-            assert!(draw(&device, &list, rtv, [dw, dh], format, &plane, format, false), "drawn");
+            match bars {
+                Some((map_u, stage_half)) => {
+                    list.ClearRenderTargetView(rtv, &[1.0, 0.0, 0.0, 1.0], None);
+                    assert!(draw(&device, &list, rtv, [dw, dh], format, &plane, format, true, Place::Bars { map_u, stage_half }), "drawn");
+                }
+                None => assert!(draw(&device, &list, rtv, [dw, dh], format, &plane, format, false, Place::Whole), "drawn"),
+            }
             list.ResourceBarrier(&[transition(&target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
             let readback = buffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, dh);
             list.CopyTextureRegion(&placed(&readback, dw, dh), 0, 0, 0, &whole(&target), None);
@@ -737,5 +998,6 @@ mod tests {
         assert!(crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).is_ok());
         assert!(crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).is_ok());
         assert!(crate::host::compile(SOURCE, s!("composite"), s!("ps_5_1")).is_ok());
+        assert!(crate::host::compile(SOURCE, s!("texel_bars"), s!("ps_5_1")).is_ok());
     }
 }

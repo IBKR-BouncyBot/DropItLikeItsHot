@@ -42,7 +42,7 @@ impl Module {
     /// run (by their number among them, not their lane number: a group smaller than the
     /// wave, or lanes a branch left, leave no record unread) and reads the first record
     /// also with a count of 0, as the `do` loop did.
-    pub(super) fn rewrite_interval_scan_loops(&mut self) -> bool {
+    pub(in crate::emit::bitcode) fn rewrite_interval_scan_loops(&mut self) -> bool {
         if self.blocks.len() < 5 || !self.funcs.iter().any(|f| f.name.starts_with("dx.op.rawBufferLoad.")) {
             return false;
         }

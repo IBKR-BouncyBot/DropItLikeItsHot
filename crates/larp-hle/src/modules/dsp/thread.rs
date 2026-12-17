@@ -1,18 +1,19 @@
-//! `LARP_DSP_THREAD=1` (off; A/B): the reverb's convolutions are computed by
+//! `LARP_DSP_THREAD` (on; `=0` off): the reverb's convolutions are computed by
 //! a thread of ours, as on the console a coprocessor computes them, not on
 //! the title's audio thread where they are submitted.
 //!
-//! Unset, a command is computed where it is submitted
+//! Off, a command is computed where it is submitted
 //! ([`super::XDspSubmitCommand`]). Dan measured the four reverb streams at
 //! 5.4 of the title's audio thread's 38.5 ms a 49 ms frame, with the thread
 //! at 78 % of a processor and late when many sounds played.
 //!
-//! Set, a convolution stream's submission copies the input block and hands
+//! On, a convolution stream's submission copies the input block and hands
 //! the command over; the thread writes the output, then the result, then
 //! the ticket (`completed`), in the order submitted. Every command of such a
 //! stream goes to the thread, so its tickets complete in order. A
 //! deactivation waits for the stream's commands on their way. Streams that
-//! do not convolve complete at once, as unset.
+//! do not convolve complete at once, as off. It is one thread on any
+//! processor: the work is the title's audio thread's, moved, not added.
 //!
 //! From Dan's Nerr fork (larp-dan/nerr-fork eb8337b, GPL-3.0-or-later),
 //! fitted to this layer's DSP (its `Submit` lock, which the thread takes for
@@ -25,16 +26,10 @@ use std::time::Instant;
 
 use super::{Command, S_OK, Stream, conv};
 
-/// Whether `LARP_DSP_THREAD=1` (asked once).
+/// Whether `LARP_DSP_THREAD` is on (asked once; the "audio switches" line says it).
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("LARP_DSP_THREAD").is_ok_and(|v| v.trim() == "1");
-        if on {
-            tracing::info!("LARP_DSP_THREAD=1: the reverb's convolutions are computed on a thread of ours");
-        }
-        on
-    })
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_DSP_THREAD"))
 }
 
 /// A convolution stream's command on its way to [`worker`].
@@ -76,7 +71,7 @@ fn queue() -> MutexGuard<'static, Queue> {
 /// computation, in microseconds.
 static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-/// [`COUNTS`] as text, reset; `None` unless `LARP_DSP_THREAD=1`.
+/// [`COUNTS`] as text, reset; `None` with `LARP_DSP_THREAD=0`.
 pub(crate) fn take_line() -> Option<String> {
     if !on() {
         return None;
@@ -171,5 +166,18 @@ fn worker() {
         // (Under the queue's lock: a deactivation waiting for it does not miss it.)
         stream.pending.fetch_sub(1, Ordering::Release);
         IDLE.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// On when unset, off at `0`.
+    #[test]
+    fn on_by_default() {
+        let entry = dilih_core::switch::find("LARP_DSP_THREAD").expect("in the registry");
+        assert!(entry.on_for(None), "unset");
+        assert!(entry.on_for(Some("1".as_ref())));
+        assert!(!entry.on_for(Some("0".as_ref())), "0, the way out");
+        assert!(!entry.on_for(Some("off".as_ref())));
     }
 }

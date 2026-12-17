@@ -40,13 +40,13 @@ fn load_library(_path: &Path) -> Result<(), u32> {
 }
 
 fn find_mfg_dll() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("LARP_MFG_UNLOCKER_DLL")
+    if let Some(explicit) = dilih_core::env::var_os("LARP_MFG_UNLOCKER_DLL")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
     {
         return Some(explicit);
     }
-    let enabled = std::env::var("LARP_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1");
+    let enabled = dilih_core::env::var("LARP_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1");
     if !enabled {
         return None;
     }
@@ -73,7 +73,7 @@ fn find_mfg_dll() -> Option<PathBuf> {
 /// Loads MFG Unlocker before D3D12 / Streamline initialization when requested.
 pub fn load_mfg() {
     let Some(dll) = find_mfg_dll() else {
-        if std::env::var("LARP_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1") {
+        if dilih_core::env::var("LARP_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1") {
             tracing::warn!(
                 "LARP_MFG_UNLOCKER=1 set, but winmm.dll was not found beside larp.exe, in bin\\mfg\\MFGUnlocker.dll, in mfg\\, %LOCALAPPDATA%\\larp\\mfg\\, or %LOCALAPPDATA%\\darner\\mfg\\"
             );
@@ -96,7 +96,7 @@ pub fn load_mfg() {
 
 /// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
 pub fn load_mods() {
-    if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+    if dilih_core::switch::on("LARP_NO_MODS") {
         return;
     }
     let mut dirs = Vec::new();
@@ -223,7 +223,7 @@ fn load_vise() {
         return;
     };
     let core = dir.join("vise_core.dll");
-    match vise_start(core.is_file(), std::env::var_os("LARP_VISE").as_deref()) {
+    match vise_start(core.is_file(), dilih_core::env::var_os("LARP_VISE").as_deref()) {
         ViseStart::NotThere => {
             tracing::info!("VISE not loaded: not there (no {}); the game goes on without it", core.display());
             println!("mods           VISE not loaded: no {}", core.display());
@@ -290,7 +290,7 @@ fn load_winmm(host_name: Option<&str>) {
     let system = String::from_utf16_lossy(&system[..n as usize]);
     // `LARP_MFG_UNLOCKER=0`: Windows' own by its full path, so that no later
     // load by name (a library that imports it) picks the one beside larp.exe.
-    let refused = beside.is_some() && std::env::var("LARP_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "0");
+    let refused = beside.is_some() && dilih_core::env::var("LARP_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "0");
     let beside = if refused { Some(PathBuf::from(&system).join("winmm.dll")) } else { beside };
     let system = system.to_ascii_lowercase();
     let name = wide("winmm.dll".as_ref());

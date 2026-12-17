@@ -38,7 +38,7 @@ pub(super) const MOST: usize = 16;
 pub(super) fn count_in_use() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
-        let asked = std::env::var("LARP_HEAPFEED_SHARDS").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+        let asked = dilih_core::switch::num::<usize>("LARP_HEAPFEED_SHARDS").unwrap_or(0);
         #[cfg(feature = "diagnostics")]
         if asked > 1 && super::check_on() {
             tracing::info!("LARP_HEAPFEED_SHARDS={asked}: not with LARP_HEAP_CHECK=1, the feed keeps its one lock");

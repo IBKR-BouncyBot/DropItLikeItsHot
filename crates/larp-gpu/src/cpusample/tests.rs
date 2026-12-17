@@ -531,7 +531,7 @@ fn busy_threads_are_found_while_others_allocate() {
     );
     assert_eq!(symbol_id(m.base).map(|s| s.len()), Some(40));
     let text = tally.text(&modules.all);
-    if let Some(file) = std::env::var_os("LARP_TEST_CPU_SAMPLE_FILE") {
+    if let Some(file) = dilih_core::env::var_os("LARP_TEST_CPU_SAMPLE_FILE") {
         std::fs::write(file, &text).unwrap();
     }
     assert!(text.contains("|larp-list-0\n"));

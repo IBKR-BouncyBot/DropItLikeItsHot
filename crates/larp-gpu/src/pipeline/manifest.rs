@@ -178,7 +178,7 @@ pub(crate) fn load() {
     if MANIFEST.get().is_some() {
         return;
     }
-    let mode = parse_mode(std::env::var_os("LARP_WARM_MANIFEST").as_deref());
+    let mode = parse_mode(dilih_core::env::var_os("LARP_WARM_MANIFEST").as_deref());
     if mode == Mode::Off {
         return;
     }
@@ -535,6 +535,11 @@ fn affects_blobs(key: &OsStr) -> bool {
 /// Those of `vars` that [`affects_blobs`], sorted by name and value.
 fn blob_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut env: Vec<_> = vars
+        // `DILIH_<ID>` is read for `LARP_<ID>` (`dilih_core::switch`), so it counts under that name.
+        .map(|(key, value)| match key.to_str().filter(|k| k.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("DILIH_"))) {
+            Some(k) => (OsString::from(format!("LARP_{}", &k[6..])), value),
+            None => (key, value),
+        })
         .filter(|(key, _)| affects_blobs(key))
         .map(|(key, value)| {
             (

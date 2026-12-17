@@ -34,7 +34,7 @@ pub fn on() -> bool {
         0 => false,
         1 => true,
         _ => {
-            let on = std::env::var("LARP_MOUSE_TRACE").is_ok_and(|v| v.trim() == "1");
+            let on = dilih_core::switch::on("LARP_MOUSE_TRACE");
             ON.store(u32::from(on), Relaxed);
             if on {
                 START.get_or_init(Instant::now);

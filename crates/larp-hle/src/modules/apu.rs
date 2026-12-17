@@ -140,11 +140,16 @@ pub struct Connection {
     process: u32,
     chunk: usize,
     state: Mutex<State>,
-    /// `LARP_APU_WORKERS=1`: the commands run on threads of ours ([`workers`]); `state` is then unused.
+    /// `LARP_APU_WORKERS`: the commands run on threads of ours ([`workers`]); `state` is then unused.
     pool: Option<workers::Pool>,
 }
 
 mod workers;
+
+/// Whether `LARP_APU_WORKERS` is on, for the "audio switches" line.
+pub(crate) fn workers_on() -> bool {
+    workers::on()
+}
 
 /// The decoder workers' line for the audio minute line (`LARP_APU_WORKERS`).
 pub(crate) fn workers_line() -> Option<String> {
@@ -823,7 +828,8 @@ mod tests {
         let input = ConnectInput { process, streams: 2, commands_per_stream: 4, memory: 0x4_0000, frames_per_output: chunk, options };
         let mut output = ConnectOutput { memory: std::ptr::null_mut(), result_event: std::ptr::null_mut() };
         let mut handle = std::ptr::null_mut();
-        assert_eq!(XApuConnect(&input, &mut output, &mut handle), S_OK);
+        // Without workers (as these tests were written; `connect_workers` for them).
+        assert_eq!(super::connect(&input, &mut output, &mut handle, false), S_OK);
         (handle, output.memory.cast())
     }
 

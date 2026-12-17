@@ -621,7 +621,7 @@ fn incompatible_float_alias((a, bytes_a): (&D3D12_RESOURCE_DESC, u64), (b, bytes
 fn overlap_limit() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_ALIAS_OVERLAP_LIMIT").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_ALIAS_OVERLAP_LIMIT");
         if on {
             tracing::info!("alias pool: members overlap by no more than the bytes the title has them share (LARP_ALIAS_OVERLAP_LIMIT=1)");
         }
@@ -635,7 +635,7 @@ fn overlap_limit() -> bool {
 fn shoreline_split() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_SHORELINE_ALIAS_SPLIT").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_SHORELINE_ALIAS_SPLIT");
         if on {
             tracing::info!("alias pool: the shoreline's float pair kept apart where the title overlaps it in part (LARP_SHORELINE_ALIAS_SPLIT=1)");
         }
@@ -705,7 +705,7 @@ pub(crate) fn report() {
 fn alias_residency_high() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("LARP_ALIAS_RESIDENCY").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high"))
+        dilih_core::env::var("LARP_ALIAS_RESIDENCY").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high"))
     })
 }
 

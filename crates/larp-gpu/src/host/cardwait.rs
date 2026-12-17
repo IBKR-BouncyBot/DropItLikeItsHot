@@ -23,7 +23,7 @@ use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 pub(super) fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let v = std::env::var("LARP_CARD_WAIT").unwrap_or_default();
+        let v = dilih_core::env::var("LARP_CARD_WAIT").unwrap_or_default();
         let m = match v.trim() {
             "" | "0" => 0,
             "report" => 1,
@@ -49,7 +49,7 @@ pub(super) fn mode() -> u8 {
 /// `LARP_CARD_WAIT_BOUND_S`: the longest a wait may take under `1`.
 fn bound() -> Option<Duration> {
     static BOUND: OnceLock<u64> = OnceLock::new();
-    let s = *BOUND.get_or_init(|| std::env::var("LARP_CARD_WAIT_BOUND_S").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(30));
+    let s = *BOUND.get_or_init(|| dilih_core::switch::num::<u64>("LARP_CARD_WAIT_BOUND_S").unwrap_or(30));
     (s > 0).then(|| Duration::from_secs(s))
 }
 

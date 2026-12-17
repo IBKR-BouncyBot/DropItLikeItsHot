@@ -91,7 +91,7 @@ static MODE: OnceLock<Mode> = OnceLock::new();
 
 fn mode() -> Mode {
     *MODE.get_or_init(|| {
-        let m = parse_mode(std::env::var("LARP_PIPELINES_RELEASE").ok().as_deref());
+        let m = parse_mode(dilih_core::env::var("LARP_PIPELINES_RELEASE").ok().as_deref());
         tracing::info!(
             mode = ?m,
             idle_s = IDLE_SECS,

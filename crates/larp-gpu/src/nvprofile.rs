@@ -233,7 +233,7 @@ enum Mode {
 }
 
 fn mode() -> Mode {
-    match std::env::var("LARP_NVPROFILE").as_deref().map(str::trim) {
+    match dilih_core::env::var("LARP_NVPROFILE").as_deref().map(str::trim) {
         Err(_) | Ok("") | Ok("1") => Mode::Write,
         Ok("report") => Mode::Report,
         Ok("0") => Mode::Skip,

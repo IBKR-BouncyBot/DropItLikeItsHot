@@ -34,7 +34,7 @@ use crate::shadow::Shadow;
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_FAST_HEAP_PASS").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_FAST_HEAP_PASS");
         if on {
             tracing::info!("LARP_FAST_HEAP_PASS=1: the heap's buffer view pass searches watched ranges by index and refreshes under one lock");
         }
@@ -47,7 +47,7 @@ pub(super) fn on() -> bool {
 pub(super) fn held_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = std::env::var("LARP_HEAP_HELD_SNAP").is_ok_and(|v| v.trim() == "1");
+        let asked = dilih_core::switch::on("LARP_HEAP_HELD_SNAP");
         let on = asked && on() && cfg!(not(feature = "diagnostics"));
         if on {
             tracing::info!(

@@ -53,7 +53,7 @@ use crate::shadow::Shadow;
 fn mode() -> u8 {
     static M: OnceLock<u8> = OnceLock::new();
     *M.get_or_init(|| {
-        let v = std::env::var("LARP_BUFFER_AHEAD").unwrap_or_default();
+        let v = dilih_core::env::var("LARP_BUFFER_AHEAD").unwrap_or_default();
         let m = match v.trim() {
             "0" | "off" => 0,
             "report" => 1,
@@ -103,24 +103,21 @@ pub(crate) fn on() -> bool {
     mode() != 0
 }
 
-fn env_u64(var: &str, default: u64) -> u64 {
-    std::env::var(var).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
-}
 fn lead_ms() -> u64 {
     static V: OnceLock<u64> = OnceLock::new();
-    *V.get_or_init(|| env_u64("LARP_BUFFER_AHEAD_LEAD_MS", 5))
+    *V.get_or_init(|| dilih_core::switch::num::<u64>("LARP_BUFFER_AHEAD_LEAD_MS").unwrap_or(5))
 }
 fn frame_mb() -> u64 {
     static V: OnceLock<u64> = OnceLock::new();
-    *V.get_or_init(|| env_u64("LARP_BUFFER_AHEAD_FRAME_MB", 32))
+    *V.get_or_init(|| dilih_core::switch::num::<u64>("LARP_BUFFER_AHEAD_FRAME_MB").unwrap_or(32))
 }
 fn frame_n() -> u64 {
     static V: OnceLock<u64> = OnceLock::new();
-    *V.get_or_init(|| env_u64("LARP_BUFFER_AHEAD_FRAME_N", 32))
+    *V.get_or_init(|| dilih_core::switch::num::<u64>("LARP_BUFFER_AHEAD_FRAME_N").unwrap_or(32))
 }
 fn idle_mb() -> u64 {
     static V: OnceLock<u64> = OnceLock::new();
-    *V.get_or_init(|| env_u64("LARP_BUFFER_AHEAD_IDLE_MB", 128))
+    *V.get_or_init(|| dilih_core::switch::num::<u64>("LARP_BUFFER_AHEAD_IDLE_MB").unwrap_or(128))
 }
 
 /// A range seen again after this long is handed over again (its copy may
@@ -229,7 +226,7 @@ fn rw_on() -> bool {
 fn rw_env() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = rw_from(std::env::var_os("LARP_COPYAHEAD_RW").as_deref());
+        let on = rw_from(dilih_core::env::var_os("LARP_COPYAHEAD_RW").as_deref());
         if on {
             tracing::info!(
                 "LARP_COPYAHEAD_RW (on by default, =0 turns it off): buffer-ahead notes read under a read lock, dead \

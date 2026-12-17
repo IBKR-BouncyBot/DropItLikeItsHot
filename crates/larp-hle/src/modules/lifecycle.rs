@@ -247,7 +247,7 @@ fn set_icon(hwnd: HWND) {
 fn detach_ime(hwnd: HWND) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let enabled = *ENABLED.get_or_init(|| {
-        std::env::var("LARP_IME_DETACH").ok().as_deref().map(str::trim) != Some("0")
+        dilih_core::switch::on("LARP_IME_DETACH")
     });
     if !enabled || hwnd.is_null() {
         return;
@@ -402,9 +402,9 @@ pub(crate) fn relaunch(args: Vec<std::ffi::OsString>) {
 pub fn wait_for_previous() {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
-    let Some(handle) = std::env::var(RELAUNCHED_FROM)
+    let Some(handle) = dilih_core::env::var(RELAUNCHED_FROM)
         .ok()
-        .and_then(|h| h.parse::<usize>().ok())
+        .and_then(|h| h.trim().parse::<usize>().ok())
     else {
         return;
     };

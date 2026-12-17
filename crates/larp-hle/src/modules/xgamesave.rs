@@ -326,7 +326,7 @@ struct Scan {
 /// they are instead of converted (issue #350).
 fn migrate_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("LARP_SAVE_MIGRATE").is_ok_and(|v| v.trim() == "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SAVE_MIGRATE"))
 }
 
 /// Says `line` once a run for folder `folder` (a warning or not): the scan runs at every quota

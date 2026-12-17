@@ -84,21 +84,17 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_HEAPL_KEEP").is_ok_and(|v| v.trim() == "1"))
-}
-
-fn number(name: &str, default: usize) -> usize {
-    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_HEAPL_KEEP"))
 }
 
 fn budget_pages() -> usize {
     static AT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *AT.get_or_init(|| number("LARP_HEAPL_KEEP_MB", 64).clamp(1, 1 << 16) * (1 << 20) / PAGE)
+    *AT.get_or_init(|| dilih_core::switch::num::<usize>("LARP_HEAPL_KEEP_MB").unwrap_or(64).clamp(1, 1 << 16) * (1 << 20) / PAGE)
 }
 
 fn regions_limit() -> usize {
     static AT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *AT.get_or_init(|| number("LARP_HEAPL_KEEP_REGIONS", 256).clamp(1, LISTED_DANGER))
+    *AT.get_or_init(|| dilih_core::switch::num::<usize>("LARP_HEAPL_KEEP_REGIONS").unwrap_or(256).clamp(1, LISTED_DANGER))
 }
 
 /// Site calls, releases run, empty pages kept now and at most, and the

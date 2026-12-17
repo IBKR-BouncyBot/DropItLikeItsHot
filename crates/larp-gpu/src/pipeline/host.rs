@@ -402,6 +402,25 @@ pub(crate) struct Stage {
     /// the host refused in this pipeline (`LARP_REPLACE_FALLBACK`,
     /// `Shader::unreplaced_translated`).
     pub(crate) fallback: bool,
+    /// The stage runs its program as without its native program, in the twin of a pipeline
+    /// made with it (`LARP_NATIVE_DRAWS_LIVE`, `Shader::unnative_translated`).
+    pub(crate) unnative: bool,
+    /// The stage runs its program as translated without `LARP_TABLE_WORDS`, in the twin of a
+    /// compute pipeline whose program has table words (`LARP_TABLE_WORDS_LIVE`,
+    /// `Shader::unworded_translated`).
+    pub(crate) unworded: bool,
+    /// The stage runs its mesh program as translated without `LARP_MESH_FOLD`, in the twin of
+    /// a pipeline whose mesh program folded (`LARP_MESH_FOLD_LIVE`,
+    /// `Shader::unfolded_translated`).
+    pub(crate) unfolded: bool,
+    /// The stage runs its compute program as translated without `LARP_TILED_CB_LOCAL`, in the
+    /// twin of a pipeline of one of its two programs (`LARP_TILED_CB_LOCAL_LIVE`,
+    /// `Shader::unlocal_translated`).
+    pub(crate) unlocal: bool,
+    /// The stage runs its program as translated without the `LARP_LMB_*` passes, in the twin
+    /// of a pipeline with a program those passes changed (`LARP_LMB_PASSES_LIVE`,
+    /// `Shader::unlmb_translated`).
+    pub(crate) unlmb: bool,
     /// The root parameter of the layer's constants (`crate::tonemap`), where
     /// its replacement binds them.
     pub(crate) layer_constants: Option<u32>,
@@ -414,6 +433,9 @@ pub(crate) struct Stage {
 pub(crate) struct Plan {
     /// It reads its view tables through lists (`t<SLOT_TABLES>`).
     pub(crate) lists: bool,
+    /// The program's binding plan as the host reads it: the table words it resolves at each
+    /// bind (`crate::descriptor::words`; none unless `LARP_TABLE_WORDS`).
+    pub(crate) binding: dilih_abi::binding::BindingPlan,
     /// It reads title memory by address (`t<SLOT_MEMORY>`); it traces a
     /// host structure (a structure view's root SRV).
     pub(crate) memory: bool,
@@ -540,6 +562,7 @@ impl Plan {
             .collect();
         Plan {
             lists: host.root_srvs.contains(&SLOT_TABLES),
+            binding: host.binding_plan(),
             memory: host.root_srvs.contains(&SLOT_MEMORY),
             structures: host.root_srvs.iter().any(|&s| sites::is_rtas_slot(s)),
             biased,
@@ -561,6 +584,16 @@ impl Stage {
             self.shader.quad_translated()
         } else if self.fallback {
             self.shader.unreplaced_translated()
+        } else if self.unnative {
+            self.shader.unnative_translated()
+        } else if self.unworded {
+            self.shader.unworded_translated()
+        } else if self.unfolded {
+            self.shader.unfolded_translated()
+        } else if self.unlocal {
+            self.shader.unlocal_translated()
+        } else if self.unlmb {
+            self.shader.unlmb_translated()
         } else {
             self.shader.translated()
         }
@@ -605,6 +638,57 @@ pub(crate) struct HostPipeline {
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
+    /// Its pass kind for `LARP_DRAW_STATS` (`crate::drawstats::kind`).
+    pub(crate) kind: u8,
+    /// Made with a native program (`LARP_NATIVE_DRAWS`): its twin, the same pipeline state
+    /// with the programs as without their native ones, which a bind takes instead while
+    /// `LARP_NATIVE_DRAWS_LIVE` is 0 ([`HostPipeline::arm`]).
+    pub(crate) twin: Option<Box<HostPipeline>>,
+    /// Of such a pair, for the count of pipeline sets by arm: the native one (true) or the
+    /// twin; true also for one made with a native program and no twin, where none are made
+    /// (`shader_replace::native_twins`). None for every other pipeline.
+    pub(crate) native_arm: Option<bool>,
+    /// Of a compute pipeline whose program has table words (`LARP_TABLE_WORDS`) and its twin
+    /// made as without them, for the count of dispatch binds by arm: the one with words
+    /// (true) or the twin. None for every other pipeline.
+    pub(crate) words_arm: Option<bool>,
+    /// Of a pipeline whose mesh program `LARP_MESH_FOLD` folded and its twin with the plain
+    /// program, for the count of pipeline sets by arm: the folded one (true) or the twin.
+    /// None for every other pipeline.
+    pub(crate) fold_arm: Option<bool>,
+    /// Of a pipeline of one of `LARP_TILED_CB_LOCAL`'s two programs and its twin with the plain
+    /// program, for the count of pipeline sets by arm: the local one (true) or the twin. None
+    /// for every other pipeline.
+    pub(crate) local_arm: Option<bool>,
+    /// Of a pipeline with a program the `LARP_LMB_*` passes changed and its twin with the
+    /// plain translations, for the count of pipeline sets by arm: the one with the passes
+    /// (true) or the twin. None for every other pipeline.
+    pub(crate) lmb_arm: Option<bool>,
+    /// Its root signature's serialized bytes, hashed: a pair's two are checked to be the same.
+    root_id: u64,
+}
+
+/// What the stages of a host pipeline run of their programs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Code {
+    /// What the run has for each: its translation, replacement or native program.
+    Run,
+    /// Their own translations for the replaced ones (`LARP_REPLACE_FALLBACK`).
+    Unreplaced,
+    /// For those with a native program, what the run has without it (`LARP_NATIVE_DRAWS_LIVE`).
+    Unnative,
+    /// For those with table words, their translation without `LARP_TABLE_WORDS`
+    /// (`LARP_TABLE_WORDS_LIVE`).
+    Unworded,
+    /// For those whose mesh program folded, its translation without `LARP_MESH_FOLD`
+    /// (`LARP_MESH_FOLD_LIVE`).
+    Unfolded,
+    /// For `LARP_TILED_CB_LOCAL`'s two programs, their translation without the switch
+    /// (`LARP_TILED_CB_LOCAL_LIVE`).
+    Unlocal,
+    /// For those the `LARP_LMB_*` passes changed, their translation without them
+    /// (`LARP_LMB_PASSES_LIVE`).
+    Unlmb,
 }
 
 /// `LARP_REFUSE_PIPELINES=<hash>[:all],...` (a test switch): the compute programs whose
@@ -614,7 +698,7 @@ pub(crate) struct HostPipeline {
 fn refusal_asked(hash: &str) -> Option<bool> {
     static LISTED: std::sync::OnceLock<Vec<(String, bool)>> = std::sync::OnceLock::new();
     LISTED
-        .get_or_init(|| refusals(&std::env::var("LARP_REFUSE_PIPELINES").unwrap_or_default()))
+        .get_or_init(|| refusals(&dilih_core::env::var("LARP_REFUSE_PIPELINES").unwrap_or_default()))
         .iter()
         .find(|(h, _)| h == hash)
         .map(|&(_, all)| all)
@@ -723,7 +807,7 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
 /// bias, the bias set on the list (`GraphicsState::host_raster`).
 pub(crate) fn dynamic_bias_wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_DYNAMIC_DEPTH_BIAS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_DYNAMIC_DEPTH_BIAS"))
 }
 
 /// Whether the host has dynamic depth bias
@@ -790,17 +874,159 @@ impl HostPipeline {
     /// variant of the graphics one (`super::quad_pipeline`).
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
         let dynamic = g.is_some_and(|g| g.host_raster(true).1.is_some()) && host()?.dynamic_depth_bias;
-        let made = Self::made(shaders, g, quad, dynamic, false);
-        // `LARP_REPLACE_FALLBACK=1`: refused with a shader replacement (a replacement folder made
-        // for another build, say): made again with the programs' own translations.
-        if made.is_none()
-            && replace_fallback()
-            && !super::blobs::passed_over()
-            && shaders.iter().any(|s| s.translated().is_some_and(|t| t.replaced))
-        {
-            return Self::made(shaders, g, quad, dynamic, true);
+        let run = || {
+            let made = Self::made(shaders, g, quad, dynamic, Code::Run);
+            // `LARP_REPLACE_FALLBACK=1`: refused with a shader replacement (a replacement folder made
+            // for another build, say): made again with the programs' own translations.
+            if made.is_none()
+                && replace_fallback()
+                && !super::blobs::passed_over()
+                && shaders.iter().any(|s| s.translated().is_some_and(|t| t.replaced))
+            {
+                return Self::made(shaders, g, quad, dynamic, Code::Unreplaced);
+            }
+            made
+        };
+        // A stage with a native program (`LARP_NATIVE_DRAWS`; a variant's pixel stage is not
+        // its program's): the pipeline is made twice, also as without the native programs, and
+        // each bind takes one of the two (`LARP_NATIVE_DRAWS_LIVE`, [`HostPipeline::arm`]).
+        // A compute program with table words (`LARP_TABLE_WORDS`): made twice likewise, also as
+        // a run without the switch makes it (the same translation and so the same root
+        // signature and blob), and each bind takes one of the two (`LARP_TABLE_WORDS_LIVE`).
+        // Each has its own root signature, stages and plan: only the one with words has
+        // words to fill.
+        // A twin is made only where something can run it (`larp_core::live::twins`): else the
+        // one pipeline, in the form in force, and [`HostPipeline::arm`] gives it to every bind.
+        if g.is_none() && crate::descriptor::words::twins() && shaders.iter().any(|s| s.translated().is_some_and(Translated::worded)) {
+            let (made, twin) = crate::descriptor::words::pair(|words| {
+                if words { run() } else { Self::made(shaders, g, quad, dynamic, Code::Unworded) }
+            });
+            let mut made = made?;
+            if let Some(mut twin) = twin {
+                made.words_arm = Some(true);
+                twin.words_arm = Some(false);
+                made.twin = Some(Box::new(twin));
+            }
+            return Some(made);
         }
-        made
+        // One of `LARP_TILED_CB_LOCAL`'s two compute programs: made twice likewise, also with the
+        // program as a run without the switch translates it, and each bind takes one of the two
+        // (`LARP_TILED_CB_LOCAL_LIVE`). The two differ in the program's code alone.
+        // shortcut: a pipeline that already has a table words pair keeps that pair alone (one
+        // twin a pipeline); give it both when the two live switches are benched together.
+        if g.is_none() && shaders.iter().any(|s| s.unlocal_translated().is_some()) {
+            let (made, twin) = crate::tiledcb::pair(|local| {
+                if local { run() } else { Self::made(shaders, g, quad, dynamic, Code::Unlocal) }
+            });
+            let mut made = made?;
+            if let Some(mut twin) = twin {
+                if twin.root_id != made.root_id {
+                    tracing::warn!(pipeline = %made.name, "tiled CB local: the plain twin has another root signature than the local pipeline");
+                }
+                made.local_arm = Some(true);
+                twin.local_arm = Some(false);
+                made.twin = Some(Box::new(twin));
+            }
+            return Some(made);
+        }
+        let native = shaders.iter().any(|s| !(quad && s.stage == "pixel") && s.translated().is_some_and(|t| t.native));
+        // A mesh program `LARP_MESH_FOLD` folded: made twice likewise, also with the program as
+        // a run without the switch translates it, and each bind takes one of the two
+        // (`LARP_MESH_FOLD_LIVE`). The two differ in the mesh stage's code alone.
+        // shortcut: a pipeline that also has a native program keeps the native pair alone (one
+        // twin a pipeline); give it both when LARP_NATIVE_DRAWS and LARP_MESH_FOLD run together.
+        if !native && shaders.iter().any(|s| s.unfolded_translated().is_some()) {
+            let (made, twin) = crate::meshfold::pair(|folded| {
+                if folded { run() } else { Self::made(shaders, g, quad, dynamic, Code::Unfolded) }
+            });
+            let mut made = made?;
+            if let Some(mut twin) = twin {
+                if twin.root_id != made.root_id {
+                    tracing::warn!(pipeline = %made.name, "mesh fold: the plain twin has another root signature than the folded pipeline");
+                }
+                made.fold_arm = Some(true);
+                twin.fold_arm = Some(false);
+                made.twin = Some(Box::new(twin));
+            }
+            return Some(made);
+        }
+        // A program the `LARP_LMB_*` passes changed (compute or graphics; a variant's pixel
+        // stage is not its program's): made twice likewise, also with each such program as a
+        // run without those switches translates it, and each bind takes one of the two
+        // (`LARP_LMB_PASSES_LIVE`). The two differ in the changed stages' code alone.
+        // shortcut: a pipeline that also has a native program keeps the native pair alone,
+        // a compute program with table words the words pair, one of LARP_TILED_CB_LOCAL's
+        // two programs the local pair and one with a folded mesh program the fold pair (one
+        // twin a pipeline); give it both when LARP_NATIVE_DRAWS, LARP_TABLE_WORDS,
+        // LARP_TILED_CB_LOCAL or LARP_MESH_FOLD's twins run together with the passes'.
+        if !native && shaders.iter().any(|s| !(quad && s.stage == "pixel") && s.unlmb_translated().is_some()) {
+            let (made, twin) = crate::lmbpasses::pair(|passes| {
+                if passes { run() } else { Self::made(shaders, g, quad, dynamic, Code::Unlmb) }
+            });
+            let mut made = made?;
+            if let Some(mut twin) = twin {
+                if twin.root_id != made.root_id {
+                    tracing::warn!(pipeline = %made.name, "lmb passes: the plain twin has another root signature than the pipeline with the passes");
+                }
+                made.lmb_arm = Some(true);
+                twin.lmb_arm = Some(false);
+                made.twin = Some(Box::new(twin));
+            }
+            return Some(made);
+        }
+        let (made, twin) = crate::shader_replace::native_pair(native && crate::shader_replace::native_twins(), |native| {
+            if native { run() } else { Self::made(shaders, g, quad, dynamic, Code::Unnative) }
+        });
+        let mut made = made?;
+        // (not where the fallback left the native programs out)
+        let has_native = made.stages.iter().any(|s| s.translated().native);
+        // No twins made: still the native arm to a draw with a quad mask, drawn whole as
+        // with a twin (`draw::quad_pipeline`).
+        if has_native && !crate::shader_replace::native_twins() {
+            made.native_arm = Some(true);
+        }
+        if let Some(mut twin) = twin.filter(|_| has_native) {
+            // Each has its own stages and plans, so nothing of one is read by a bind of the
+            // other. The interface check (`shader_replace::native::check`) makes their root
+            // signatures the same bytes, but where the native adds to the interface (its own
+            // zero dword where the translation has none, a replacement's layer constants):
+            // said, and right all the same (a bind sets the root signature of the pipeline it
+            // took).
+            if twin.root_id != made.root_id {
+                tracing::warn!(pipeline = %made.name, "native programs: the twin without them has another root signature than the pipeline with them");
+            }
+            made.native_arm = Some(true);
+            twin.native_arm = Some(false);
+            made.twin = Some(Box::new(twin));
+        }
+        Some(made)
+    }
+
+    /// The host pipeline a bind runs: this one, or with `native` false (`LARP_NATIVE_DRAWS_LIVE=0`
+    /// as the bind read it) its twin without the native programs, where it has one; of a
+    /// compute pipeline with table words, with `words` false (`LARP_TABLE_WORDS_LIVE=0`) its
+    /// twin without them; of one whose mesh program folded, with `folded` false
+    /// (`LARP_MESH_FOLD_LIVE=0`) its twin with the plain program; of one of
+    /// `LARP_TILED_CB_LOCAL`'s two programs, with `local` false (`LARP_TILED_CB_LOCAL_LIVE=0`)
+    /// its twin with the plain program; of one with a program the `LARP_LMB_*` passes changed,
+    /// with `lmb` false (`LARP_LMB_PASSES_LIVE=0`) its twin with the plain translations.
+    #[inline]
+    pub(crate) fn arm(&self, native: bool, words: bool, folded: bool, local: bool, lmb: bool) -> &HostPipeline {
+        let own = if self.words_arm.is_some() {
+            words
+        } else if self.fold_arm.is_some() {
+            folded
+        } else if self.local_arm.is_some() {
+            local
+        } else if self.lmb_arm.is_some() {
+            lmb
+        } else {
+            native
+        };
+        match &self.twin {
+            Some(twin) if !own => twin,
+            _ => self,
+        }
     }
 
     /// [`HostPipeline::build`], and where refused with dynamic depth bias, again with its own.
@@ -809,24 +1035,31 @@ impl HostPipeline {
         g: Option<&GraphicsState>,
         quad: bool,
         dynamic: bool,
-        unreplaced: bool,
+        which: Code,
     ) -> Option<HostPipeline> {
-        let made = Self::build(shaders, g, quad, dynamic, unreplaced);
+        super::meshprune::take_applied();
+        let mut made = Self::build(shaders, g, quad, dynamic, which);
+        if made.is_none() && !super::blobs::passed_over() && super::meshprune::take_applied() {
+            // (`LARP_MESH_PRUNE_OUTPUTS`: refused with a pruned pair, made with the plain programs)
+            tracing::warn!(?shaders, "mesh outputs pruned: the pipeline was refused so, made with the plain programs");
+            made = super::meshprune::without(|| Self::build(shaders, g, quad, dynamic, which));
+        }
         if dynamic && made.is_none() && !super::blobs::passed_over() {
             // Refused with dynamic depth bias: made again with its own.
-            return Self::build(shaders, g, quad, false, unreplaced);
+            return Self::build(shaders, g, quad, false, which);
         }
         made
     }
 
-    /// With `unreplaced`, the stages whose program has a shader replacement run its own
-    /// translation instead (`LARP_REPLACE_FALLBACK`).
+    /// With [`Code::Unreplaced`], the stages whose program has a shader replacement run its own
+    /// translation instead (`LARP_REPLACE_FALLBACK`); with [`Code::Unnative`], those with a
+    /// native program run what the run has without it.
     fn build(
         shaders: &[Arc<Shader>],
         g: Option<&GraphicsState>,
         quad: bool,
         dynamic: bool,
-        unreplaced: bool,
+        which: Code,
     ) -> Option<HostPipeline> {
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
@@ -873,24 +1106,47 @@ impl HostPipeline {
         if mesh.is_some() && !host()?.mesh_shaders() {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
-        fn translation(s: &Shader, quad: bool, unreplaced: bool) -> Option<&Translated> {
+        // `LARP_MESH_PRUNE_OUTPUTS`: the mesh program as translated for this pixel program,
+        // in every arm (it is one without a twin, `super::meshprune::for_pair`).
+        let pruned = mesh.and_then(|ms| super::meshprune::for_pair(ms, find("pixel").map(|p| &**p), quad));
+        fn translation<'a>(
+            s: &'a Shader,
+            quad: bool,
+            which: Code,
+            pruned: Option<super::meshprune::Pruned<'_>>,
+        ) -> Option<&'a Translated> {
+            if let Some(t) = pruned.and_then(|p| p.of(s))
+                && !quad
+            {
+                return Some(t);
+            }
             if quad {
                 s.quad_translated()
-            } else if unreplaced && s.translated().is_some_and(|t| t.replaced) {
+            } else if which == Code::Unreplaced && s.translated().is_some_and(|t| t.replaced) {
                 s.unreplaced_translated()
+            } else if which == Code::Unnative && s.translated().is_some_and(|t| t.native) {
+                s.unnative_translated()
+            } else if which == Code::Unworded && s.translated().is_some_and(Translated::worded) {
+                s.unworded_translated()
+            } else if which == Code::Unfolded && s.unfolded_translated().is_some() {
+                s.unfolded_translated()
+            } else if which == Code::Unlocal && s.unlocal_translated().is_some() {
+                s.unlocal_translated()
+            } else if which == Code::Unlmb && s.unlmb_translated().is_some() {
+                s.unlmb_translated()
             } else {
                 s.translated()
             }
         }
         for &(s, _, quad) in &stages {
-            translation(s, quad, unreplaced)?;
+            translation(s, quad, which, pruned)?;
         }
         let host = host()?;
         // What the card lacks (`crate::hostcaps`): said here once a reason, not left to the
         // driver's refusal of each pipeline.
         let caps = crate::hostcaps::of(&host.device);
         for &(s, _, quad) in &stages {
-            if let Some(why) = caps.lacks(crate::hostcaps::features(&translation(s, quad, unreplaced)?.host.dxil)) {
+            if let Some(why) = caps.lacks(crate::hostcaps::features(&translation(s, quad, which, pruned)?.host.dxil)) {
                 return refuse(why, shaders);
             }
         }
@@ -905,9 +1161,18 @@ impl HostPipeline {
         // Where the driver keeps the static samplers (`super::samplers`).
         let mut places = Vec::new();
         for &(shader, visibility, quad) in &stages {
-            let translated = translation(shader, quad, unreplaced)?;
+            let translated = translation(shader, quad, which, pruned)?;
             let t = &translated.host;
-            let fallback = unreplaced && !quad && shader.translated().is_some_and(|t| t.replaced);
+            let fallback = which == Code::Unreplaced && !quad && shader.translated().is_some_and(|t| t.replaced);
+            let unnative = which == Code::Unnative && !quad && shader.translated().is_some_and(|t| t.native);
+            // What a replacement asks for by its program's hash (heap structures, layer
+            // constants) is its translation's own stage's not, and a twin's only with a plain
+            // replacement.
+            // shortcut: a twin's plain replacement is given what the native program asked for
+            // too (one list by hash); keep the asks by file when a folder has a native program
+            // and a plain replacement of one program that differ in them.
+            let asks = !fallback && (!unnative || translated.replaced);
+            let unworded = which == Code::Unworded && !quad && shader.translated().is_some_and(Translated::worded);
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: None,
@@ -916,13 +1181,23 @@ impl HostPipeline {
                 root_uavs: Vec::new(),
                 walks_listed: !t.root_srvs.iter().any(|&s| larp_shader::emit::sites::is_rtas_slot(s))
                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
-                heap_structures: !fallback && crate::shader_replace::heap_structures(&shader.hash),
+                // (or the translation's own: a listed program whose translation in use traces
+                // structures it picks from the view heap, `sites::heap_views`)
+                heap_structures: asks && crate::shader_replace::heap_structures(&shader.hash)
+                    || !translated.replaced
+                        && t.root_srvs.iter().any(|&s| larp_shader::emit::sites::is_rtas_slot(s))
+                        && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::heap_views),
                 quad,
                 fallback,
+                unnative,
+                unworded,
+                unfolded: which == Code::Unfolded && !quad && shader.unfolded_translated().is_some(),
+                unlocal: which == Code::Unlocal && shader.unlocal_translated().is_some(),
+                unlmb: which == Code::Unlmb && !quad && shader.unlmb_translated().is_some(),
                 layer_constants: None,
                 plan: Plan::of(translated),
             };
-            if !fallback && crate::shader_replace::layer_constants(&shader.hash) {
+            if asks && crate::shader_replace::layer_constants(&shader.hash) {
                 stage.layer_constants = Some(params.len() as u32);
                 params.push(D3D12_ROOT_PARAMETER1 {
                     ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -937,6 +1212,7 @@ impl HostPipeline {
                 });
             }
             let dwords = t.user_data_dwords();
+            crate::descriptor::words::pipeline_stage(&shader.hash, t, dwords);
             if dwords > 0 {
                 stage.user_data = Some((params.len() as u32, dwords));
                 params.push(D3D12_ROOT_PARAMETER1 {
@@ -982,6 +1258,7 @@ impl HostPipeline {
                     let tabled = if uav {
                         !(slot == larp_shader::emit::SLOT_FAULTS
                             || slot == larp_shader::emit::SLOT_NAN_COUNTS
+                            || slot == larp_shader::emit::binding::SLOT_WORD_COUNTS
                             || slot == larp_shader::emit::sites::SLOT_RT_COUNTS
                             || crate::rt::is_positions_slot(slot))
                     } else {
@@ -1057,6 +1334,7 @@ impl HostPipeline {
                 return None;
             }
         };
+        let root_id = u64::from_le_bytes(blake3::hash(&root_sig).as_bytes()[..8].try_into().expect("8 bytes"));
         // Made only once the pipeline is known not to be passed over
         // (`super::blobs::pass_over_if_on_disk`).
         // (`LARP_ROOT_SIG_DEDUP`: one object for the same bytes, `super::rootsigs`)
@@ -1076,7 +1354,7 @@ impl HostPipeline {
         let mut root_blob = root_sig.clone();
         root_blob.extend(places);
         let code = |i: usize| {
-            stages.get(i).and_then(|&(s, _, quad)| translation(s, quad, unreplaced)).map_or(
+            stages.get(i).and_then(|&(s, _, quad)| translation(s, quad, which, pruned)).map_or(
                 D3D12_SHADER_BYTECODE::default(),
                 |t| D3D12_SHADER_BYTECODE {
                     pShaderBytecode: t.host.dxil.as_ptr().cast(),
@@ -1112,6 +1390,10 @@ impl HostPipeline {
             };
             let pso = match made {
                 Ok(pso) => pso,
+                // shortcut: a refused twin gets no conservative retry (its program then runs with
+                // words, or with the `LARP_LMB_*` passes, in both arms, counted `twinless`); give
+                // the retry the twin's translation if a run ever counts one.
+                Err(_) if which == Code::Unworded || which == Code::Unlmb => return None,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                     host.log_messages();
@@ -1123,6 +1405,7 @@ impl HostPipeline {
             return Some(HostPipeline {
                 depth_bias: None,
                 _shared_shadow: None,
+                kind: crate::drawstats::OTHER,
                 compute: true,
                 mesh: false,
                 pso,
@@ -1137,6 +1420,13 @@ impl HostPipeline {
                 sample_mask: u32::MAX,
                 quad_stage: false,
                 card_name: std::sync::OnceLock::new(),
+                twin: None,
+                native_arm: None,
+                words_arm: None,
+                fold_arm: None,
+                local_arm: None,
+                lmb_arm: None,
+                root_id,
             });
         }
         let Some(g) = g else {
@@ -1204,6 +1494,7 @@ impl HostPipeline {
             return Some(HostPipeline {
                 depth_bias,
                 _shared_shadow: shared,
+                kind: crate::drawstats::kind(&g.blend, g.targets.NumRenderTargets, &g.depth, depth_bounds),
                 compute: false,
                 mesh: true,
                 pso,
@@ -1218,6 +1509,13 @@ impl HostPipeline {
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
                 card_name: std::sync::OnceLock::new(),
+                twin: None,
+                native_arm: None,
+                words_arm: None,
+                fold_arm: None,
+                local_arm: None,
+                lmb_arm: None,
+                root_id,
             });
         }
 
@@ -1227,8 +1525,8 @@ impl HostPipeline {
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad, unreplaced));
-            let vs = &translation(stages[0].0, stages[0].2, unreplaced)?.host.dxil;
+            let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad, which, pruned));
+            let vs = &translation(stages[0].0, stages[0].2, which, pruned)?.host.dxil;
             match larp_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "rectangle geometry stage: not made, the draws fall back"),
@@ -1351,6 +1649,7 @@ impl HostPipeline {
         Some(HostPipeline {
             depth_bias,
             _shared_shadow: shared,
+            kind: crate::drawstats::kind(&g.blend, g.targets.NumRenderTargets, &g.depth, depth_bounds),
             compute: false,
             mesh: false,
             pso,
@@ -1364,6 +1663,13 @@ impl HostPipeline {
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
             card_name: std::sync::OnceLock::new(),
+            twin: None,
+            native_arm: None,
+            words_arm: None,
+            fold_arm: None,
+            local_arm: None,
+            lmb_arm: None,
+            root_id,
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
@@ -1734,13 +2040,13 @@ mod tests {
 
 /// `LARP_REPLACE_FALLBACK=1` (off; after vodka 490597c): a pipeline the host refuses (its root
 /// signature or its pipeline state) where a stage's program has a shader replacement is made again
-/// with those programs' own translations, so a replacement folder made for another build (the
-/// loader also looks two folders up for `shader-replace`) costs its pipelines' replacements, not
+/// with those programs' own translations, so a replacement folder made for another build
+/// (`LARP_SHADER_REPLACE`) costs its pipelines' replacements, not
 /// their draws. Without it such a pipeline is lost. Read once.
 fn replace_fallback() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_REPLACE_FALLBACK").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_REPLACE_FALLBACK");
         if on {
             tracing::info!("LARP_REPLACE_FALLBACK=1: a pipeline refused with a shader replacement is made again without it");
         }

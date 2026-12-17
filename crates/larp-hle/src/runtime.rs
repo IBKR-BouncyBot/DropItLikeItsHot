@@ -202,7 +202,7 @@ pub fn use_console_timers() {
         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
         ProcessPowerThrottling, SetProcessInformation,
     };
-    let high = std::env::var("LARP_QOS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high"));
+    let high = dilih_core::env::var("LARP_QOS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high"));
     if high {
         tracing::info!("process: High quality of service, execution speed never throttled (LARP_QOS=high)");
     }

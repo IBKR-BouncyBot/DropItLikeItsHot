@@ -264,7 +264,7 @@ fn small_cards_by_their_memory_or_the_launch_budget() {
 /// a small card's. The bench harness sets switches as environment
 /// variables, not run options, hence the second name. Read once.
 fn vram_budget_switch() -> Option<u64> {
-    let v = std::env::var("LARP_VRAM_BUDGET_MB").unwrap_or_default();
+    let v = dilih_core::env::var("LARP_VRAM_BUDGET_MB").unwrap_or_default();
     let mb = parse_vram_budget_mb(&v);
     if mb.is_none() && !matches!(v.trim(), "" | "0" | "off") {
         tracing::warn!("LARP_VRAM_BUDGET_MB: {v:?} is not a number of MB; off");
@@ -325,7 +325,7 @@ impl Figures {
 fn reserve_switch() -> Option<u64> {
     static SET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *SET.get_or_init(|| {
-        let v = std::env::var("LARP_CARD_RESERVE_MB").unwrap_or_default();
+        let v = dilih_core::env::var("LARP_CARD_RESERVE_MB").unwrap_or_default();
         let mb = parse_reserve_mb(&v);
         match mb {
             Some(mb) => tracing::info!("LARP_CARD_RESERVE_MB={mb}: the texture heaps' reserve near the target is {mb} MB"),
@@ -485,7 +485,7 @@ const HOLD_MS: u64 = 60_000;
 pub(crate) fn spike_give_back() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_SPIKE_GIVE_BACK").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_SPIKE_GIVE_BACK");
         if on {
             tracing::info!(
                 "LARP_SPIKE_GIVE_BACK=1: after a burst of card memory (past the budget, or up a tenth of it within {} s), \
@@ -906,7 +906,7 @@ fn upscaler_on() -> bool {
 fn dlss_reserve() -> u64 {
     static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *SET.get_or_init(|| {
-        let v = std::env::var("LARP_DLSS_VRAM_RESERVE_MB").unwrap_or_default();
+        let v = dilih_core::env::var("LARP_DLSS_VRAM_RESERVE_MB").unwrap_or_default();
         let mb = parse_dlss_reserve_mb(&v);
         match mb {
             Some(mb) => tracing::info!(
@@ -932,7 +932,7 @@ fn parse_dlss_reserve_mb(v: &str) -> Option<u64> {
 /// count and together go past four fifths of the budget.
 fn place_atomic() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_PLACE_ATOMIC").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_PLACE_ATOMIC"))
 }
 
 /// With [`place_atomic`]: whether `bytes` more stay within `limit` with `used`
@@ -950,7 +950,7 @@ fn place_counted(used: u64, limit: u64, bytes: u64) -> bool {
 /// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
 pub(crate) fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
+        std::sync::LazyLock::new(|| match dilih_core::env::var("LARP_ALIAS_SHARE").as_deref().map(str::trim) {
             Ok("1") => Some(true),
             Ok("0") => Some(false),
             _ => None,

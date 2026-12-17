@@ -14,7 +14,8 @@
 //! without the MFG Unlocker, GTX) is that default's too ([`pick`]). The only
 //! limits on the count are the hardware's: DLSS 2x on RTX 20/30 (with the
 //! unlocker), 3x and 4x where NGX or Streamline say so (RTX 50, RTX 40
-//! unlocked), FSR 2x; and the safety net of [`small_card`]. Either
+//! unlocked), FSR 2x. What is asked past 2x where it is known to be risky (a card under 10 GB, DLSS
+//! on RTX 20/30) runs as asked, with one warning ([`past_2x_risk`]). Either
 //! generator works with either of the layer's upscalers: both answer the
 //! title's upscaler dispatch, which gives frame generation its inputs.
 //!
@@ -273,7 +274,8 @@ fn most_now(generator: Generator, offered: u32) -> u32 {
     let most = if crate::mfg_unlock::lifts(generator) { MOST_GENERATED } else { most_of(generator, offered, DLSS_MOST.load(Relaxed)) };
     let turing_or_ampere = crate::vendor::turing_or_ampere(crate::vendor::vendor(), crate::vendor::device());
     let most = rtx_40_cap(generator, most, crate::vendor::rtx_40_card(), unlock_cap());
-    small_card(rtx_20_30(generator, most, turing_or_ampere), crate::vendor::own_mb())
+    warn_past_2x(generator, most, turing_or_ampere, crate::vendor::own_mb());
+    most
 }
 
 /// `LARP_FG_UNLOCK_CAP=2` (off): DLSS frame generation on an RTX 40 card held to its own 2x, the MFG
@@ -281,7 +283,7 @@ fn most_now(generator: Generator, offered: u32) -> u32 {
 fn unlock_cap() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_FG_UNLOCK_CAP").is_ok_and(|v| v.trim() == "2");
+        let on = dilih_core::env::var("LARP_FG_UNLOCK_CAP").is_ok_and(|v| v.trim() == "2");
         if on {
             tracing::info!("frame generation: DLSS held to 2x on RTX 40 cards (LARP_FG_UNLOCK_CAP=2)");
         }
@@ -324,24 +326,66 @@ fn warn_past_card(generator: Generator, count: u32) {
     }
 }
 
-/// `most` held to one generated frame (2x) for DLSS frame generation (the layer's or Skodar's) on an
-/// RTX 20/30 card (`turing_or_ampere`): DLSS frame generation runs there only through the MFG Unlocker
-/// (NGX then says it is available), and at most 2x (owner, 1.4: "RTX 20/30 with the unlocker, then at
-/// most 2x"), whatever the unlocked model reports. The layer's other generators keep their own most.
-fn rtx_20_30(generator: Generator, most: u32, turing_or_ampere: bool) -> u32 {
-    if turing_or_ampere && matches!(generator, Generator::Dlss | Generator::Skodar) { most.min(1) } else { most }
+/// What is known of more than one generated frame (3x, 4x) here, where the count asked (`asked`) and
+/// what the generator makes (`most`) are both past 2x. Neither is held back (the rework, owner
+/// 12-15: "remove all settings blockers"; until then both were held to 2x): each is said once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Past2x {
+    /// A card with less than [`SMALL_CARD_MB`] of its own memory (`own_mb`, 0: not known yet): 3x and 4x
+    /// keep more full-size frames on the card, and a card that reports 8 GB filled its memory with them
+    /// (and Ray Reconstruction) and was reset by the driver every few minutes (a player's three logs,
+    /// 1.2.4.2; #322 and #323 too).
+    SmallCard,
+    /// DLSS frame generation (the layer's or Skodar's) on an RTX 20/30 card: it runs there only through
+    /// the MFG Unlocker, whose model may report 3x or 4x; NVIDIA's own has none on these cards.
+    Rtx2030,
 }
 
-/// Why `generator` makes at most `most` (fewer than asked) on this card, in one line for the menu.
-fn why_most(generator: Generator, most: u32) -> &'static str {
+/// The risks of [`Past2x`] that hold for `generator` asked `asked` generated frames where it makes up
+/// to `most`, on a card of `own_mb` MB that is an RTX 20/30 (`turing_or_ampere`) or not: the small
+/// card's, then the RTX 20/30's.
+fn past_2x_risk(generator: Generator, asked: u32, most: u32, turing_or_ampere: bool, own_mb: u32) -> [Option<Past2x>; 2] {
+    if asked.min(most) <= 1 {
+        return [None, None];
+    }
+    [
+        (own_mb != 0 && own_mb < SMALL_CARD_MB).then_some(Past2x::SmallCard),
+        (turing_or_ampere && matches!(generator, Generator::Dlss | Generator::Skodar)).then_some(Past2x::Rtx2030),
+    ]
+}
+
+/// [`past_2x_risk`]'s warnings for what is asked now, each once a run. `LARP_FG_SMALL_CARD_ANY=1`
+/// (which lifted the small cards' hold while there was one) keeps the small card's unsaid.
+fn warn_past_2x(generator: Generator, most: u32, turing_or_ampere: bool, own_mb: u32) {
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    let asked = ASKED.load(Relaxed);
+    for risk in past_2x_risk(generator, asked, most, turing_or_ampere, own_mb).into_iter().flatten() {
+        let bit = 1 << (risk as u32);
+        if SAID.fetch_or(bit, Relaxed) & bit != 0 {
+            continue;
+        }
+        match risk {
+            Past2x::SmallCard if small_card_noted() => {}
+            Past2x::SmallCard => tracing::warn!(
+                "frame generation at {}x on a card with {own_mb} MB of its own memory: past 2x the card's memory can fill \
+                 until the driver resets the card; 2x is the safe choice here (it runs as chosen)",
+                asked.min(most) + 1
+            ),
+            Past2x::Rtx2030 => tracing::warn!(
+                "{} frame generation at {}x on an RTX 20/30 card: past 2x is unsupported by NVIDIA there and may not \
+                 hold; 2x is the safe choice here (it runs as chosen)",
+                generator.name(),
+                asked.min(most) + 1
+            ),
+        }
+    }
+}
+
+/// Why `generator` makes fewer than asked on this card, in one line for the menu.
+fn why_most(generator: Generator) -> &'static str {
     let (vendor, device) = (crate::vendor::vendor(), crate::vendor::device());
-    let own_mb = crate::vendor::own_mb();
     match generator {
         Generator::Fsr | Generator::Ditto => "FSR frame generation makes one picture to each frame (MVFG makes up to 4x)",
-        _ if most <= 1 && own_mb != 0 && own_mb < SMALL_CARD_MB && !small_card_lifted() => {
-            "cards under 10 GB are held to 2x (3x and 4x filled 8 GB cards until the driver reset them; \
-             LARP_FG_SMALL_CARD_ANY=1 lifts it)"
-        }
         Generator::Dlss | Generator::Skodar if crate::vendor::turing_or_ampere(vendor, device) => {
             "DLSS frame generation makes 2x on RTX 20/30 cards (MVFG makes up to 4x)"
         }
@@ -353,35 +397,14 @@ fn why_most(generator: Generator, most: u32) -> &'static str {
     }
 }
 
-/// Below this much of the card's own memory frame generation shows at most 2x.
+/// Below this much of the card's own memory frame generation past 2x is warned about ([`Past2x::SmallCard`]).
 pub(crate) const SMALL_CARD_MB: u32 = 10 * 1024;
 
-/// `most` held to one generated frame (2x) on a card with less than [`SMALL_CARD_MB`] of its own
-/// memory (`own_mb`, 0: not known yet), said once: 3x and 4x keep more full-size frames on the card,
-/// and a card that reports 8 GB filled its memory with them (and Ray Reconstruction) and was reset
-/// by the driver every few minutes (a player's three logs, 1.2.4.2). The owner's rule: no setting
-/// may break the game. Kept in 1.4, when the other limits on frame generation went, as a safety net
-/// against that device removal (#322 and #323 too: DLSS frame generation on cards at their memory
-/// budget). `LARP_FG_SMALL_CARD_ANY=1` lifts it (testing).
-fn small_card(most: u32, own_mb: u32) -> u32 {
-    if most <= 1 || own_mb == 0 || own_mb >= SMALL_CARD_MB || small_card_lifted() {
-        return most;
-    }
-    if ASKED.load(Relaxed) > 1 {
-        larp_core::sense::fixed(
-            "frame_generation",
-            format!("{}x", ASKED.load(Relaxed) + 1),
-            &format!("the card has {own_mb} MB of its own memory: past 2x it fills and the driver resets the card"),
-            "2x",
-        );
-    }
-    1
-}
-
-/// `LARP_FG_SMALL_CARD_ANY=1`: [`small_card`] holds nothing back (testing).
-fn small_card_lifted() -> bool {
-    static LIFTED: OnceLock<bool> = OnceLock::new();
-    *LIFTED.get_or_init(|| larp_core::switch::on("LARP_FG_SMALL_CARD_ANY"))
+/// `LARP_FG_SMALL_CARD_ANY=1`: the small card's warning is not said (the switch lifted the hold to 2x
+/// while there was one; nothing is held now).
+fn small_card_noted() -> bool {
+    static NOTED: OnceLock<bool> = OnceLock::new();
+    *NOTED.get_or_init(|| larp_core::switch::on("LARP_FG_SMALL_CARD_ANY"))
 }
 
 /// [`most_now`] with what Streamline said (`said`, 0: nothing).
@@ -406,7 +429,7 @@ fn buffers_for(most: u32) -> u32 {
 /// at least `LARP_SWAP_BUFFERS`. A resize keeps the count it was made with.
 pub(crate) fn swap_chain_buffers() -> u32 {
     static AT_LEAST: OnceLock<u32> = OnceLock::new();
-    let at_least = *AT_LEAST.get_or_init(|| at_least_buffers(std::env::var("LARP_SWAP_BUFFERS").ok().as_deref()));
+    let at_least = *AT_LEAST.get_or_init(|| at_least_buffers(dilih_core::env::var("LARP_SWAP_BUFFERS").ok().as_deref()));
     // Skodar: three, as the larp-framegen build gave Streamline's swap
     // chain (its two and one more), where Streamline is in.
     let needed = if skodar_asked() && crate::skodar::reflex_ready() {
@@ -589,7 +612,7 @@ pub fn status() -> String {
         }
     };
     if asked > most {
-        said.push_str(&format!(" Its most here is {}x: {}.", most + 1, why_most(generator, most)));
+        said.push_str(&format!(" Its most here is {}x: {}.", most + 1, why_most(generator)));
     }
     if past_card(generator, count, crate::vendor::rtx_40_card()) {
         said.push_str(&format!(" {PAST_CARD}."));
@@ -1053,7 +1076,7 @@ fn copies_free_only() -> bool {
 fn copies_free_only_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_FG_COPIES_FREE_ONLY").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_FG_COPIES_FREE_ONLY");
         if on {
             tracing::info!(
                 "LARP_FG_COPIES_FREE_ONLY=1: frame generation's input copies are written again only when no list or present still holds them (up to {COPY_SETS_MOST} pairs)"
@@ -1201,7 +1224,7 @@ fn slfg_flag(which: usize, default: u8) -> u8 {
     static READ: OnceLock<[Option<u8>; 3]> = OnceLock::new();
     let read = READ.get_or_init(|| {
         ["LARP_SLFG_CAMERA", "LARP_SLFG_DILATED", "LARP_SLFG_JITTERED"].map(|name| {
-            let v = std::env::var(name).ok().and_then(|v| v.trim().parse::<u8>().ok()).map(|v| v.min(1));
+            let v = dilih_core::switch::num::<u8>(name).map(|v| v.min(1));
             if let Some(v) = v {
                 tracing::info!("frame generation: {name}={v} (DLSS-G motion flag set by hand)");
             }
@@ -1211,9 +1234,25 @@ fn slfg_flag(which: usize, default: u8) -> u8 {
     read[which].unwrap_or(default)
 }
 
-type M4 = [[f64; 4]; 4];
+pub(crate) type M4 = [[f64; 4]; 4];
 
-fn mul(a: &M4, b: &M4) -> M4 {
+/// The title's camera read now for the layer's own denoiser (`crate::denoise`), which runs in
+/// the middle of the frame, before any upscaler dispatch names planes: its space to the world,
+/// the world to it, and it to clip space without jitter (`depth_inverted`: depth 1 at the near
+/// plane, as the title draws). Row vectors, as [`View`].
+pub(crate) struct Spaces {
+    pub to_world: M4,
+    pub from_world: M4,
+    pub to_clip: M4,
+}
+
+pub(crate) fn camera_spaces(depth_inverted: bool) -> Option<Spaces> {
+    let camera = camera_now()?;
+    let view = View::of(&camera, [camera.near, camera.far], camera.fov_degrees.to_radians(), depth_inverted)?;
+    Some(Spaces { to_world: view.to_world, from_world: view.from_world, to_clip: view.to_clip })
+}
+
+pub(crate) fn mul(a: &M4, b: &M4) -> M4 {
     let mut out = [[0.0; 4]; 4];
     for (i, row) in out.iter_mut().enumerate() {
         for (j, v) in row.iter_mut().enumerate() {
@@ -1505,16 +1544,26 @@ fn dlss_frame_generation_named_where_it_is_not_there_is_automatics() {
 
 #[cfg(test)]
 #[test]
-fn dlss_frame_generation_on_rtx_20_30_is_2x_at_most() {
+fn frame_generation_past_2x_is_warned_about_and_never_held() {
     use Generator::*;
-    // The MFG Unlocker's model may say 3x or 4x: an RTX 20/30 card is held to 2x.
-    assert_eq!(rtx_20_30(Dlss, 3, true), 1);
-    assert_eq!(rtx_20_30(Skodar, 3, true), 1);
-    assert_eq!(rtx_20_30(Dlss, 1, true), 1);
-    // The other generators keep theirs; RTX 40/50 keep DLSS's.
-    assert_eq!(rtx_20_30(Mvfg, 3, true), 3);
-    assert_eq!(rtx_20_30(Fsr, 1, true), 1);
-    assert_eq!(rtx_20_30(Dlss, 3, false), 3);
+    const NONE: [Option<Past2x>; 2] = [None, None];
+    let (small, old) = (Some(Past2x::SmallCard), Some(Past2x::Rtx2030));
+    // A removed cap each: nothing here gives a count, so nothing can lower one (`most_now` returns what
+    // the generator makes); the risks are only named.
+    // RTX 20/30 with the MFG Unlocker's model saying 3x or 4x: DLSS and Skodar are warned about.
+    assert_eq!(past_2x_risk(Dlss, 3, 3, true, 12288), [None, old]);
+    assert_eq!(past_2x_risk(Skodar, 2, 3, true, 12288), [None, old]);
+    assert_eq!(past_2x_risk(Dlss, 1, 3, true, 12288), NONE, "2x asked");
+    assert_eq!(past_2x_risk(Dlss, 3, 1, true, 12288), NONE, "the model makes 2x");
+    assert_eq!(past_2x_risk(Mvfg, 3, 3, true, 12288), NONE, "the other generators");
+    assert_eq!(past_2x_risk(Dlss, 3, 3, false, 16303), NONE, "RTX 40/50");
+    // A card under 10 GB: any generator past 2x.
+    assert_eq!(past_2x_risk(Mvfg, 3, 3, false, 8018), [small, None]);
+    assert_eq!(past_2x_risk(Dlss, 2, 3, true, 8018), [small, old]);
+    assert_eq!(past_2x_risk(Mvfg, 1, 3, false, 8018), NONE, "2x");
+    assert_eq!(past_2x_risk(Mvfg, 0, 3, false, 8018), NONE, "off");
+    assert_eq!(past_2x_risk(Mvfg, 3, 3, false, 0), NONE, "card not known yet");
+    assert_eq!(past_2x_risk(Mvfg, 3, 3, false, 10240), NONE, "10 GB");
 }
 
 #[cfg(test)]
@@ -3263,7 +3312,7 @@ pub(crate) fn before_resize() {
 /// title's present, as before.
 fn pace_from_made() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_FG_PACE_MADE"))
 }
 
 /// The thread that shows the pictures that wait, each at its time.
@@ -3380,17 +3429,17 @@ pub(crate) fn report(frames: f64) {
 }
 
 #[cfg(test)]
-mod small_card_tests {
-    use super::small_card;
+mod uncapped_tests {
+    use super::*;
 
     #[test]
-    fn under_10_gb_frame_generation_shows_at_most_2x() {
-        assert_eq!(small_card(3, 8018), 1); // the player's "8 GB" card: 4x/3x -> 2x
-        assert_eq!(small_card(2, 6144), 1);
-        assert_eq!(small_card(1, 8018), 1); // 2x stays
-        assert_eq!(small_card(0, 8018), 0); // off stays
-        assert_eq!(small_card(3, 0), 3); // card not known yet: nothing held
-        assert_eq!(small_card(3, 16303), 3); // 16 GB
-        assert_eq!(small_card(3, 10240), 3); // 10 GB
+    fn what_the_generator_makes_is_what_the_cap_of_the_rtx_40_switch_alone_can_lower() {
+        // `most_now`'s only cut is the player's own opt-in switch (LARP_FG_UNLOCK_CAP=2); without it 3x
+        // and 4x pass, on any card size.
+        for most in 0..=MOST_GENERATED {
+            assert_eq!(rtx_40_cap(Generator::Dlss, most, true, false), most);
+            assert_eq!(rtx_40_cap(Generator::Mvfg, most, false, false), most);
+        }
+        assert_eq!(rtx_40_cap(Generator::Dlss, 3, true, true), 1, "the switch, when asked for");
     }
 }

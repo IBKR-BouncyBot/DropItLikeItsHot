@@ -34,7 +34,7 @@ use super::View;
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_VIEW_SHAPES").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_VIEW_SHAPES");
         tracing::info!(
             on,
             "views: placed buffer views of per-frame memory named by a ring of up to {RING} views (a slot taken \
@@ -204,9 +204,7 @@ static SEEN: [AtomicU64; 1 << SEEN_BITS] = [const { AtomicU64::new(0) }; 1 << SE
 fn frames_to_number() -> u64 {
     static K: OnceLock<u64> = OnceLock::new();
     *K.get_or_init(|| {
-        std::env::var("LARP_VIEW_SHAPES_FRAMES")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
+        dilih_core::switch::num::<u64>("LARP_VIEW_SHAPES_FRAMES")
             .filter(|&k| k >= 2)
             .map_or(8, |k| k.min(255))
     })

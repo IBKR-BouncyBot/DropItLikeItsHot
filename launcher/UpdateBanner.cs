@@ -1,4 +1,4 @@
-﻿// The update banner at the top of the Play tab (1.4 test, owner 12-12, as vodka's): when the start's check (on by
+﻿// The update banner at the top of the Play tab (1.4 test, owner 12-12): when the start's check (on by
 // default; the Check for updates at start row or LARP_LAUNCHER_NO_UPDATE_CHECK=1 turn it off) or the small Check for
 // updates link found a newer release: "dilih-stable X.Y is available", "Installed X · size · Checked against
 // SHA256SUMS before install", Update & Restart and Later (hidden until a newer version than the one put off, launcher.ini

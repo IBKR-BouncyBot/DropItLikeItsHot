@@ -60,6 +60,7 @@ pub(super) fn fingerprint(bytes: &[u8]) -> [u64; 4] {
 }
 
 /// The fingerprints of `bytes`, a whole copy's, per [`PAGE`].
+#[cfg_attr(feature = "diagnostics", allow(dead_code))]
 pub(super) fn prints_of(bytes: &[u8]) -> Vec<[u64; 4]> {
     bytes.chunks(PAGE).map(fingerprint).collect()
 }

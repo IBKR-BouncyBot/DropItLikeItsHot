@@ -34,6 +34,14 @@ use super::make::Pending;
 
 mod eta;
 use eta::{Eta, Learned, Sample, Work};
+pub mod validate;
+
+/// `larp precompile --mesh-prune-count <pipelines folder>`: what `LARP_MESH_PRUNE_OUTPUTS`
+/// would bring under D3D12's 32 KiB of mesh outputs, counted from a run's pipeline list
+/// (`super::meshprune::count`).
+pub fn mesh_prune_count(dir: &std::path::Path) -> Result<String, String> {
+    super::meshprune::count(dir)
+}
 
 /// Beside the list: what the last whole precompile was made for.
 pub(super) const STAMP: &str = "precompiled.txt";
@@ -260,7 +268,9 @@ pub fn pipelines(
         && super::listkey::trim()
         && super::listkey::used_first(old.as_deref(), record.as_deref(), &key, !list.is_empty());
     let used_only = used_only || trimmed;
-    let stamp = stamp(&key, &larp_build(), files, &folder, [list.len(), used.len(), with_variant.len()], used_only);
+    // (`LARP_MESH_PRUNE_OUTPUTS` makes other mesh pipelines from the same translations: a stamp of its own)
+    let stamp_key = if super::meshprune::on() { format!("{key} mesh-prune") } else { key.clone() };
+    let stamp = stamp(&stamp_key, &larp_build(), files, &folder, [list.len(), used.len(), with_variant.len()], used_only);
     eprintln!("precompile: translation key {key}\nprecompile: blobs into {}", dir.join(&folder).display());
     let need = need(old.as_deref(), &stamp, if_needed);
     if need == Need::Nothing {
@@ -378,6 +388,13 @@ pub fn pipelines(
         finished.store(true, Relaxed);
     });
     super::blobs::flush();
+    if larp_shader::emit::binding::table_words().is_some() {
+        crate::descriptor::words::line("the end of a precompile");
+        crate::descriptor::words::report();
+    }
+    crate::meshfold::report();
+    crate::tiledcb::report();
+    crate::lmbpasses::report();
     let [made, loaded, passed] = counts();
     if let Err(e) = std::fs::write(dir.join(STAMP), stamp) {
         eprintln!("precompile: {STAMP} not written: {e}");

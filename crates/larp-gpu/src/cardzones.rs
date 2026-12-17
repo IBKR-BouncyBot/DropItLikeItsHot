@@ -106,7 +106,7 @@ pub(crate) const START: &str = "list start, before a draw or dispatch";
 /// set and not 0).
 pub fn times() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_CARD_TIMES"))
 }
 
 /// The GPU profiler (`LARP_GPU_PROF` set and not 0, `crate::gpuprof`): the
@@ -115,13 +115,14 @@ pub fn times() -> bool {
 /// every ten seconds. Without `LARP_CARD_TIMES`' other reports.
 pub(crate) fn prof() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_GPU_PROF").is_ok_and(|value| !value.is_empty() && value != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_GPU_PROF"))
 }
 
-/// Whether the card's time is summed: by `LARP_CARD_TIMES` or the profiler.
+/// Whether the card's time is summed: by `LARP_CARD_TIMES`, the profiler
+/// or the stamp (`LARP_CARD_STAMP`, `crate::cardstamp`).
 #[inline(always)]
 fn summed() -> bool {
-    times() || prof()
+    times() || prof() || crate::cardstamp::on()
 }
 
 /// Whether lists take timestamps at all in this run.
@@ -133,7 +134,7 @@ fn on() -> bool {
 /// Whether a draw is marked by its pipeline and not by its targets.
 #[inline(always)]
 pub(crate) fn draws_by_pipeline() -> bool {
-    summed()
+    times() || prof() || crate::cardstamp::level() == 2
 }
 
 /// Marks a list keeps: one timestamp each and one at the close. By
@@ -196,12 +197,15 @@ struct Stamps {
 struct Mark {
     scope: Option<&'static str>,
     name: Cow<'static, str>,
-    /// With the profiler: the marked calls in its stretch (draws, dispatches,
-    /// copies), the thread groups its direct dispatches ran and the first
-    /// one's dimensions.
+    /// With the profiler or the stamp: the marked calls in its stretch
+    /// (draws, dispatches, copies). With the profiler: the thread groups
+    /// its direct dispatches ran and the first one's dimensions.
     calls: u32,
     groups: u64,
     dims: [u32; 3],
+    /// With the stamp, a draw's pass: its set of targets
+    /// (`crate::cardstamp::pass`).
+    pass: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -304,8 +308,28 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if list.zones.key.load(Ordering::Relaxed) != key {
-        marked(&list.list, &list.zones, key, scope, name());
-    } else if prof() {
+        marked(&list.list, &list.zones, key, scope, name(), None);
+    } else if prof() || crate::cardstamp::on() {
+        list.zones.calls.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// With the stamp (`LARP_CARD_STAMP`), before a draw is recorded into
+/// `list`: [`mark`] for its pass, the set of targets of key `targets`
+/// (named by `text` the first time), and at the stamp's level of rows for
+/// its pipeline `p` in that pass.
+#[inline(always)]
+pub(crate) fn mark_draw(list: &HostList, p: &crate::pipeline::host::HostPipeline, targets: u64, text: impl FnOnce() -> String) {
+    let scope = SCOPE.get();
+    let rows = crate::cardstamp::level() == 2;
+    let what = if rows { p.pso.as_raw() as u64 ^ targets.rotate_left(29) } else { targets | 2 };
+    let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
+    if list.zones.key.load(Ordering::Relaxed) != key {
+        let pass = crate::cardstamp::pass(targets, text);
+        let name = if rows { pipeline(p) } else { Cow::Borrowed(pass) };
+        marked(&list.list, &list.zones, key, scope, name, Some(pass));
+    } else {
+        // The draws of a stretch: what its time is set against (`cardstamp row`'s calls).
         list.zones.calls.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -338,16 +362,23 @@ pub(crate) fn own(list: &HostList, name: &'static str) {
 /// it found a 3 ms stretch to be the title's own barriers, not a draw).
 #[inline(always)]
 pub(crate) fn title(list: &HostList, name: &'static str) {
-    if times() {
+    if title_marks() {
         own(list, name);
     }
+}
+
+/// Whether the title's own non-draw work is marked ([`title`]): with the
+/// sums, and at the stamp's level of rows.
+#[inline(always)]
+pub(crate) fn title_marks() -> bool {
+    times() || crate::cardstamp::level() == 2
 }
 
 /// `LARP_CARD_SPLIT=<hash>,<hash>` (read once).
 fn split_hashes() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        std::env::var("LARP_CARD_SPLIT")
+        dilih_core::env::var("LARP_CARD_SPLIT")
             .unwrap_or_default()
             .split(',')
             .map(|h| h.trim().to_ascii_lowercase())
@@ -394,6 +425,7 @@ fn marked(
     key: u64,
     scope: Option<&'static str>,
     name: Cow<'static, str>,
+    pass: Option<&'static str>,
 ) {
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
@@ -421,7 +453,7 @@ fn marked(
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
     }
-    m.marks.push(Mark { scope, name, calls: 0, groups: 0, dims: [0; 3] });
+    m.marks.push(Mark { scope, name, calls: 0, groups: 0, dims: [0; 3], pass });
 }
 
 /// At the close of `list`, behind everything recorded into it: the last
@@ -531,7 +563,7 @@ pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'stati
     layer.zones.reset();
     (layer.list, layer.queue, layer.ahead, layer.at) = (list.as_raw() as usize, crate::queues::GRAPHICS, ahead, None);
     layer.sent = Sending::default();
-    marked(list, &layer.zones, name.as_ptr() as u64 | 1, None, Cow::Borrowed(name));
+    marked(list, &layer.zones, name.as_ptr() as u64 | 1, None, Cow::Borrowed(name), None);
     LAYERS.with(|l| l.borrow_mut().push(layer));
 }
 
@@ -861,6 +893,13 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
     let mut sums = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
     add_marks(sums.get_or_insert_with(Default::default), marks, t);
     drop(sums);
+    if crate::cardstamp::on() {
+        // A pass is the title's phase where one is named, else the draws' targets.
+        let mut table = crate::cardstamp::table(queue);
+        for (k, mark) in marks.iter().enumerate() {
+            table.add(mark.scope.or(mark.pass), &mark.name, t[k + 1].saturating_sub(t[k]), mark.calls);
+        }
+    }
     if !split_hashes().is_empty() {
         split_ends(queue, marks, t);
     }
@@ -1065,9 +1104,13 @@ pub(crate) fn report() {
     let mut last_stage: std::collections::HashMap<String, f64> = Default::default();
     // Per queue, by the waits put on it: how its submissions stood.
     let mut stood: Vec<String> = Vec::new();
+    // For the stamp: each queue's clock, and the ms a frame between lists on both.
+    let (mut clocks, mut stamp_between) = ([None; 2], 0.0);
     for queue in 0..2 {
         let hz = crate::host::host().and_then(|h| h.queue_clock(queue)).map(|(_, hz)| hz).filter(|&hz| hz != 0);
         let gaps = between(queue, hz.map_or(0, |hz| hz * SENT_LATE_MS / 1000));
+        clocks[queue] = hz;
+        stamp_between += hz.map_or(0.0, |hz| gaps.all.ticks as f64 * 1e3 / hz as f64 / frames);
         let Some(sums) = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner()).take() else {
             continue;
         };
@@ -1160,6 +1203,9 @@ pub(crate) fn report() {
     if let Some(Some(secs)) = window {
         crate::gpuprof::log(frames, secs, rows, between_ms, full);
     }
+    if crate::cardstamp::on() {
+        crate::cardstamp::report(clocks, frames, stamp_between, full);
+    }
     if !times() {
         return;
     }
@@ -1210,7 +1256,8 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
             (false, true) => "draws".to_owned(),
             (false, false) => format!("{DRAWS}{}", programs.join(" + ")),
         };
-        let text = if prof() { profiled(text, p) } else { text };
+        // (The stamp's rows are compared between runs with and without a replacement: no tag for those.)
+        let text = if prof() || crate::cardstamp::on() { profiled(text, p, prof()) } else { text };
         Box::leak(text.into_boxed_str())
     }))
 }
@@ -1218,12 +1265,12 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
 /// With the profiler, a pipeline's name ([`pipeline`]): its dispatches
 /// named as such, and tagged where a stage traces rays (ray queries on a
 /// structure) or runs a replacement's code (`crate::shader_replace`).
-fn profiled(text: String, p: &crate::pipeline::host::HostPipeline) -> String {
+fn profiled(text: String, p: &crate::pipeline::host::HostPipeline, replaced: bool) -> String {
     let mut text = if p.compute && !text.starts_with("dispatches") { format!("dispatches: {text}") } else { text };
     if p.stages.iter().any(|s| s.plan.structures || s.walks_listed || s.heap_structures) {
         text += " [traces]";
     }
-    if p.stages.iter().any(|s| s.shader.translated().is_some_and(|t| t.replaced)) {
+    if replaced && p.stages.iter().any(|s| s.translated().replaced) {
         text += " [replaced]";
     }
     text
@@ -1263,7 +1310,7 @@ pub(crate) fn copies(list: &HostList) {
 pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
     static NAMES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
     let names = NAMES.get_or_init(|| {
-        let text = std::env::var_os("LARP_SHADER_NAMES").and_then(|path| std::fs::read_to_string(path).ok());
+        let text = dilih_core::env::var_os("LARP_SHADER_NAMES").and_then(|path| std::fs::read_to_string(path).ok());
         text.iter()
             .flat_map(|t| t.lines())
             .filter_map(|line| {
@@ -1285,7 +1332,7 @@ mod tests {
     use super::*;
 
     fn mark(name: &'static str, calls: u32, groups: u64, dims: [u32; 3]) -> Mark {
-        Mark { scope: None, name: Cow::Borrowed(name), calls, groups, dims }
+        Mark { scope: None, name: Cow::Borrowed(name), calls, groups, dims, pass: None }
     }
 
     #[test]

@@ -25,14 +25,14 @@ pub(crate) const HOLD_FRAMES: u32 = 30;
 /// Whether the hold is on (by default).
 pub(crate) fn hold_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_RR_HOLD").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_RR_HOLD"))
 }
 
 /// How many replaced features a context keeps: one, none on a small card or
 /// with `LARP_DLSS_KEEP=0`.
 pub(crate) fn keep_cap() -> usize {
     static ON: OnceLock<bool> = OnceLock::new();
-    let on = *ON.get_or_init(|| std::env::var("LARP_DLSS_KEEP").map_or(true, |v| v.trim() != "0"));
+    let on = *ON.get_or_init(|| dilih_core::switch::on("LARP_DLSS_KEEP"));
     cap(on, crate::vendor::own_mb())
 }
 

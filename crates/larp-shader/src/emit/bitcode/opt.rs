@@ -38,7 +38,8 @@
 //!   graphics heap, where its constants are).
 //!
 //! Which passes run is `emit::shader_opt()` (`LARP_SHADER_OPT`), part of
-//! the translation and so of the shader cache's key.
+//! the translation and so of the shader cache's key; their order and rounds
+//! are `super::passes`' table.
 
 use std::hash::{Hash, Hasher};
 
@@ -168,11 +169,21 @@ pub const MODULE: u32 =
     DEAD | FOLD | REUSE | FACTS | LOADS | FIXED | DXIL_OPT | EXACT | APART | VODKA;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST;
+/// `LARP_MERGE_TABLE_LOADS=1` ([`table_loads`]): reads of one read-only raw buffer view a few
+/// bytes apart, in blocks one above the other with no write between them, are one read. Not a
+/// bit of `LARP_SHADER_OPT` (outside [`ALL`]): the switch adds it to the selection
+/// (`passes::Selection::from_switches`), a test by this bit.
+pub const TABLE_LOADS: u32 = 1 << 30;
 /// The passes when `LARP_SHADER_OPT` is unset: all but [`DXIL_OPT`]'s, [`EXACT`], [`APART`]
 /// and [`VODKA`]'s.
 pub const DEFAULT: u32 = ALL & !DXIL_OPT & !EXACT & !APART & !VODKA;
 
+pub(crate) mod mesh_fold;
+pub(crate) mod lmb;
+mod table_loads;
 mod vodka;
+#[cfg(test)]
+pub(crate) use vodka::tests::{every_pass_shader, random_program, run as run_program};
 
 /// Structural metadata supplied by `Shader::finish` to D2 module passes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -418,7 +429,7 @@ impl InstSet {
     }
 }
 
-/// Precomputed per-function flags for [`Module::merge`]'s [`FIXED`] pass so
+/// Precomputed per-function flags for [`Module::merge_regions`]'s [`FIXED`] pass so
 /// instruction loops compare integer IDs instead of matching `dx.op.` strings.
 struct FixedFuncs {
     buf_load: Vec<bool>,
@@ -610,74 +621,12 @@ impl Module {
         self.optimise_full(passes, false, ctx);
     }
 
-    /// [`Self::optimise`] of a program: a compute program that requires waves of 32 lanes
-    /// (`wave32`), which [`SCAN`] asks for, and what the shader is (`ctx`), which the D2 passes
-    /// (`LARP_SHADER_D2`, on by default, after the others) read.
+    /// [`Self::optimise`] of a program by its pass bits, as a test gives them: the pipeline
+    /// of [`super::passes`] (`Module::run_passes`, which `Shader::finish` calls with the
+    /// switches' selection).
+    #[cfg(test)]
     pub(crate) fn optimise_full(&mut self, passes: u32, wave32: bool, ctx: &OptContext) {
-        // vodka's passes that join the rounds below.
-        let in_rounds = passes & (SELECT_TREES | CFG | WIDE | HEAP_HOIST | WAVE_UNIFORM | WATERFALL | SCAN);
-        let rounds = |m: &mut Self| {
-            if passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 || in_rounds != 0 {
-                // Values merged in one round can make two joins the same in
-                // the next (a loop's registers that only go round), and a
-                // branch that goes one way leaves blocks with one way in.
-                for _ in 0..4 {
-                    let mut changed = m.merge(passes);
-                    if passes & FOLD != 0 {
-                        changed |= m.prune();
-                    }
-                    if in_rounds != 0 {
-                        changed |= m.vodka_round(in_rounds, wave32);
-                    }
-                    if !changed {
-                        break;
-                    }
-                }
-            }
-        };
-        rounds(self);
-        // What left its loops merged with what was already above them.
-        if passes & LICM != 0 && self.hoist_loop_invariants() {
-            rounds(self);
-        }
-        if passes & (DIAMONDS | LINEAR) != 0 {
-            self.vodka_blocks(passes);
-        }
-        // (a test names the D2 passes by their bits; the switch, on by default, is not read)
-        #[cfg(test)]
-        let d2 = passes & D2_TEST != 0;
-        #[cfg(not(test))]
-        let d2 = super::super::shader_d2();
-        if d2 {
-            let mut d2_changed = false;
-            d2_changed |= self.pass_wavesplit(ctx);
-            d2_changed |= self.pass_ldsrange(ctx);
-            d2_changed |= self.pass_deschoist(ctx);
-            d2_changed |= self.pass_barrier(ctx);
-            d2_changed |= self.pass_memfence(ctx);
-            if d2_changed && passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0 {
-                for _ in 0..4 {
-                    let mut changed = self.merge(passes);
-                    if passes & FOLD != 0 {
-                        changed |= self.prune();
-                    }
-                    if !changed {
-                        break;
-                    }
-                }
-            }
-        }
-        if passes & DEAD != 0 {
-            self.drop_dead();
-        }
-        if passes & (NARROW | BARRIERS) != 0 {
-            self.vodka_last(passes);
-        }
-        // A pass of vodka's can take the last call of a function away; its declaration, left,
-        // is refused by the validator.
-        if passes & VODKA != 0 && passes & DEAD == 0 {
-            self.drop_unused_functions();
-        }
+        self.run_passes(&super::passes::Selection::of_bits(passes), wave32, ctx);
     }
 
     /// Per function: what a call of it does.
@@ -1787,7 +1736,7 @@ impl Module {
     /// back to) with one block outside that enters it, by a plain branch,
     /// the arithmetic made of values from outside the loop is moved to the
     /// end of that block. Inner loops first. Returns whether any moved.
-    fn hoist_loop_invariants(&mut self) -> bool {
+    pub(in crate::emit::bitcode) fn hoist_loop_invariants(&mut self) -> bool {
         if self.blocks.is_empty() {
             return false;
         }
@@ -1924,7 +1873,10 @@ impl Module {
         kinds
     }
 
-    fn merge(&mut self, passes: u32) -> bool {
+    /// With `dom_loads` ([`lmb::DOM_LOADS`]) a read through a view the program cannot write
+    /// through also gives the result of the same read in a block above it in the same
+    /// memory region ([`Self::memory_regions`]).
+    pub(in crate::emit::bitcode) fn merge_regions(&mut self, passes: u32, dom_loads: bool) -> bool {
         if self.blocks.is_empty() {
             return false;
         }
@@ -1946,6 +1898,10 @@ impl Module {
         let effects = self.effects();
         let tree = self.dominator_tree();
         let fixed = (passes & FIXED != 0).then(|| (!self.stores_to_buffers(), self.fixed_funcs()));
+        // [`lmb::DOM_LOADS`]: the regions, and the reads of the blocks above by region.
+        let regions = dom_loads.then(|| self.memory_regions(&tree, &effects));
+        let mut region_reads: FxHashMap<(usize, u32, Vec<V>), V> = FxHashMap::default();
+        let mut region_undo: Vec<(usize, u32, Vec<V>)> = Vec::new();
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut changed = false;
         // Joins of one value: until none is left (one gone can leave
@@ -1995,15 +1951,18 @@ impl Module {
         let (yes, no) = (self.bool(true), self.bool(false));
         enum Step {
             Enter(usize),
-            Leave(usize, usize, usize),
+            Leave(usize, usize, usize, usize),
         }
         let mut steps = vec![Step::Enter(0)];
         while let Some(step) = steps.pop() {
             let b = match step {
                 Step::Enter(b) => b,
-                Step::Leave(known_mark, bits_mark, cmp_mark) => {
+                Step::Leave(known_mark, bits_mark, cmp_mark, region_mark) => {
                     for (hash, idx) in known_undo.drain(known_mark..) {
                         known.remove(hash, idx);
+                    }
+                    for key in region_undo.drain(region_mark..) {
+                        region_reads.remove(&key);
                     }
                     for idx in facts.bits_undo.drain(bits_mark..) {
                         facts.bits[idx as usize] = 0;
@@ -2017,6 +1976,8 @@ impl Module {
             let known_mark = known_undo.len();
             let bits_mark = facts.bits_undo.len();
             let cmp_mark = facts.compares_undo.len();
+            let region_mark = region_undo.len();
+            let mut region = regions.as_ref().map_or(0, |r| r[b]);
             // Reached from one block alone, by one side of its branch: the
             // condition is that side's, here and in every block below.
             if passes & FACTS != 0
@@ -2114,6 +2075,24 @@ impl Module {
                         Lookup::Hit(_) | Lookup::Unkeyable => {}
                         Lookup::Inserted(hash) => known_undo.push((hash, i)),
                     }
+                } else if regions.is_some()
+                    && class == Effect::Reads
+                    && self.region_read(i)
+                    && let Op::Call(f, args) = &self.insts[i as usize].op
+                {
+                    let key = (region, *f, args.clone());
+                    match region_reads.get(&key) {
+                        Some(&first) if !kept_apart(&mut index_kinds, i, first) => {
+                            repl[i as usize] = Some(first);
+                            changed = true;
+                            continue;
+                        }
+                        Some(_) => {}
+                        None => {
+                            region_reads.insert(key.clone(), V::Inst(i));
+                            region_undo.push(key);
+                        }
+                    }
                 }
                 // Reads of memory, and wave operations (the same lanes run
                 // the whole block): the block's own earlier one.
@@ -2128,6 +2107,7 @@ impl Module {
                 }
                 if class == Effect::Writes {
                     read.clear();
+                    region = self.blocks.len() + i as usize;
                 }
                 kept.push(i);
             }
@@ -2137,7 +2117,7 @@ impl Module {
                 let c = if has_bits { known_bit(&facts.bits, c) } else { c };
                 self.blocks[b].term = Some(Term::CondBr(c, t, f));
             }
-            steps.push(Step::Leave(known_mark, bits_mark, cmp_mark));
+            steps.push(Step::Leave(known_mark, bits_mark, cmp_mark, region_mark));
             for &c in tree.children[b].iter().rev() {
                 steps.push(Step::Enter(c));
             }
@@ -2166,7 +2146,7 @@ impl Module {
     /// loses the branching block's values at its joins, and so do the joins
     /// of blocks that nothing reaches any more. Returns whether a branch
     /// changed.
-    fn prune(&mut self) -> bool {
+    pub(in crate::emit::bitcode) fn prune(&mut self) -> bool {
         let mut changed = false;
         for b in 0..self.blocks.len() {
             let Some(Term::CondBr(c, t, f)) = self.blocks[b].term else {
@@ -2216,7 +2196,7 @@ impl Module {
     /// [`DEAD`]: keeps the instructions with an effect, the branch
     /// conditions, and what they read, transitively; the rest leave their
     /// blocks. Blocks no branch reaches are emptied (they are not written).
-    fn drop_dead(&mut self) {
+    pub(in crate::emit::bitcode) fn drop_dead(&mut self) {
         let effects = self.effects();
         let reached = self.reached();
         let mut live = vec![false; self.insts.len()];
@@ -2399,7 +2379,7 @@ impl Module {
     /// Declarations no remaining call names leave the module (the validator
     /// refuses an external function nothing uses); the others keep their
     /// order, so `main` stays function 0.
-    fn drop_unused_functions(&mut self) {
+    pub(in crate::emit::bitcode) fn drop_unused_functions(&mut self) {
         let mut used: Vec<bool> = self.funcs.iter().map(|f| f.body).collect();
         for blk in &self.blocks {
             for &i in blk.phis.iter().chain(&blk.body) {
@@ -2670,7 +2650,7 @@ impl Module {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
 
     use super::*;
@@ -2794,7 +2774,7 @@ mod tests {
         assert!(ref_map.is_empty());
     }
 
-    pub(super) fn build_random_module(seed: u64) -> Module {
+    pub(crate) fn build_random_module(seed: u64) -> Module {
         let mut rng = seed ^ 0x517c_c1b7_2722_0a95;
         let mut next = || {
             rng ^= rng << 13;

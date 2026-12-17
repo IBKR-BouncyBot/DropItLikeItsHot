@@ -115,7 +115,7 @@ fn folder() -> Option<&'static PathBuf> {
     static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOLDER
         .get_or_init(|| {
-            let folder = std::env::var_os("LARP_AFTERMATH").filter(|v| !v.is_empty())?;
+            let folder = dilih_core::env::var_os("LARP_AFTERMATH").filter(|v| !v.is_empty())?;
             if crate::host::on_wine() {
                 tracing::warn!("Aftermath (LARP_AFTERMATH): not under Wine; off");
                 return None;
@@ -163,7 +163,7 @@ pub(crate) fn enable() {
         tracing::warn!(folder = %folder.display(), %error, "Aftermath: the dumps' folder cannot be made; off");
         return;
     }
-    let path = match std::env::var_os("LARP_AFTERMATH_PATH").filter(|v| !v.is_empty()) {
+    let path = match dilih_core::env::var_os("LARP_AFTERMATH_PATH").filter(|v| !v.is_empty()) {
         Some(dir) => PathBuf::from(dir).join(DLL),
         None => PathBuf::from(DLL),
     };
@@ -197,6 +197,8 @@ pub(crate) fn enable() {
     // `GFSDK_Aftermath_EnableGpuCrashDumps(version, watched APIs, flags,
     // dump callback, debug information callback, description callback,
     // marker callback, user pointer)`.
+    // (the transmutes take the type the binding or field declares)
+    #[allow(clippy::missing_transmute_annotations)]
     let enable: unsafe extern "C" fn(
         u32,
         u32,
@@ -207,6 +209,7 @@ pub(crate) fn enable() {
         *const c_void,
         *mut c_void,
     ) -> u32 = export!("GFSDK_Aftermath_EnableGpuCrashDumps");
+    #[allow(clippy::missing_transmute_annotations)]
     let lib = Lib {
         folder: folder.clone(),
         initialize: export!("GFSDK_Aftermath_DX12_Initialize"),

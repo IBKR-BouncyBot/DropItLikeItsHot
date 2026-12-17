@@ -24,7 +24,7 @@ use crate::host::FastMap;
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("LARP_BIND_FAST").is_some_and(|v| v == "1");
+        let on = dilih_core::switch::on("LARP_BIND_FAST");
         if on {
             tracing::info!("draw: a list's notes of a pipeline it had already skipped (LARP_BIND_FAST=1)");
         }

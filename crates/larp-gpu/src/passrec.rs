@@ -98,17 +98,13 @@ struct Config {
     session_cap: u64,
 }
 
-fn var<T: std::str::FromStr>(name: &str, default: T) -> T {
-    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
-}
-
 fn config() -> Option<&'static Config> {
     static CONFIG: OnceLock<Option<Config>> = OnceLock::new();
     CONFIG.get_or_init(read_config).as_ref()
 }
 
 fn read_config() -> Option<Config> {
-    let list = std::env::var("LARP_RECORD").ok()?;
+    let list = dilih_core::env::var("LARP_RECORD").ok()?;
     let mut watch = Vec::new();
     for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let (hash, mode) = entry.split_once(':').unwrap_or((entry, ""));
@@ -124,7 +120,7 @@ fn read_config() -> Option<Config> {
         tracing::warn!("LARP_RECORD: names no program, the pass recorder is off");
         return None;
     }
-    let crop = std::env::var("LARP_RECORD_CROP").ok().and_then(|v| {
+    let crop = dilih_core::env::var("LARP_RECORD_CROP").ok().and_then(|v| {
         let f: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
         let ok = f.len() == 4
             && f.iter().all(|x| (0.0..=1.0).contains(x))
@@ -137,20 +133,19 @@ fn read_config() -> Option<Config> {
         }
         ok.then(|| [f[0], f[1], f[2], f[3]])
     });
-    let mb = |name: &str, default: u64| var(name, default).max(1) << 20;
     let c = Config {
         watch,
-        first: var("LARP_RECORD_FIRST", 4u32).max(1),
-        copies: var("LARP_RECORD_COPIES", 64u32),
-        consts: var("LARP_RECORD_CONSTANTS", 512u32),
-        ring: mb("LARP_RECORD_RING_MB", 2048),
-        flash: std::env::var_os("LARP_RECORD_FLASH").is_some_and(|v| v == "1"),
+        first: dilih_core::switch::num::<u32>("LARP_RECORD_FIRST").unwrap_or(4).max(1),
+        copies: dilih_core::switch::num::<u32>("LARP_RECORD_COPIES").unwrap_or(64),
+        consts: dilih_core::switch::num::<u32>("LARP_RECORD_CONSTANTS").unwrap_or(512),
+        ring: dilih_core::switch::num::<u64>("LARP_RECORD_RING_MB").unwrap_or(2048).max(1) << 20,
+        flash: dilih_core::switch::on("LARP_RECORD_FLASH"),
         crop,
-        depth: var("LARP_RECORD_DEPTH", 1u32) != 0,
-        pool: mb("LARP_RECORD_POOL_MB", 1024),
-        chunk: mb("LARP_RECORD_CHUNK_MB", 128),
-        backlog: mb("LARP_RECORD_BACKLOG_MB", 1536),
-        session_cap: var("LARP_RECORD_TOGGLE_GB", 40u64).max(1) << 30,
+        depth: dilih_core::switch::num::<u32>("LARP_RECORD_DEPTH").unwrap_or(1) != 0,
+        pool: dilih_core::switch::num::<u64>("LARP_RECORD_POOL_MB").unwrap_or(1024).max(1) << 20,
+        chunk: dilih_core::switch::num::<u64>("LARP_RECORD_CHUNK_MB").unwrap_or(128).max(1) << 20,
+        backlog: dilih_core::switch::num::<u64>("LARP_RECORD_BACKLOG_MB").unwrap_or(1536).max(1) << 20,
+        session_cap: dilih_core::switch::num::<u64>("LARP_RECORD_TOGGLE_GB").unwrap_or(40).max(1) << 30,
     };
     let watched: Vec<String> =
         c.watch.iter().map(|w| format!("{}{}", w.prefix, if w.textures { "" } else { ":c" })).collect();
@@ -1205,7 +1200,7 @@ fn trigger(frame: u64, why: String, named: u64) {
 fn base() -> PathBuf {
     crate::capture::folder()
         .cloned()
-        .or_else(|| std::env::var_os("LARP_DATA_DIR").map(PathBuf::from))
+        .or_else(|| dilih_core::env::var_os("LARP_DATA_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 

@@ -42,7 +42,7 @@ generation, Reflex and the driver profile are used where the driver and the mode
   user-data read of a graphics program adds a dword the host sets to 0 to its row. NVIDIA drivers (RTX 20 to 50,
   drivers 566 to 621) gave pixel programs of mesh-shader pipelines an older draw's values at rows the code names:
   objects black, grey or flashing, more over a session. Compute programs and other cards are translated as before.
-  larpcity/larp#2811 by cafeoh.
+  upstream #2811 by cafeoh.
 
 ### AMD
 
@@ -59,7 +59,7 @@ generation, Reflex and the driver profile are used where the driver and the mode
   lane masks read as data) is tried again without its early-outs and skips. One that still does
   not translate is translated with the 32-lane forms and declares `WaveSize(32)`, which RDNA also
   runs. Before this, such programs were dropped on AMD. Every program that translated before is
-  unchanged (iceboerg00/larp-amd@750aabb, by larp-amd-fix). The replacement shaders, made on NVIDIA, run in
+  unchanged (an AMD community fork's 750aabb, by larp-amd-fix). The replacement shaders, made on NVIDIA, run in
   waves of 32 on AMD too: the build pins `[WaveSize(32)]` on each compute replacement that declares
   no wave size (750aabb pinned four in the sources, which are not in this repository).
 - **View heap.** The replacement shaders are built for the 1,000,000-view heap: null slot 999,999,
@@ -77,8 +77,8 @@ generation, Reflex and the driver profile are used where the driver and the mode
   | `LARP_MAD64_CARRY_DWORDS` | The `v_mad_u64_u32` carry is compared dword by dword. AMD's compiler got the 64-bit compare wrong in 124 of 324 cases on an RX 7900 XT. Exact everywhere. | DILIH 79c0c93f9 |
   | `LARP_I64_COMPARE_DWORDS` | Every 64-bit integer compare (`v_cmp_*_u64`/`_i64`) is made dword by dword, high first. AMD's compiler orders 64-bit integers as if their dwords were swapped when the operands share a dword (RX 9070, gfx1036, R9700). Exact everywhere. | tomasoft/larp 1c7f13e89 (Tom Stefanou, after Victory-Nvidia-optimized) |
   | `LARP_BVH_FENCES` | A device memory fence before each atomic in the console's BVH builder programs. | Belobug's AMD fork 72e748ea, Darner `builder_fences`, homie amd-test 63a8adf4b |
-  | `LARP_HEAP_FIRST_LANE` | In pixel programs, a uniform descriptor heap index that is not a constant is read from the first lane before the heap clamp. AMD's compiler could turn the per-lane form into a view-heap address out of bounds (0x887A0006 about five minutes in, RX 9070 XT, #345). | larpcity/larp e63f5f1 (#151, #636; weidana678, after iceboerg00/larp-amd 5d7f95f), ported by simo292a in #345 |
-  | `LARP_NO_LIVE_QUADS` | Pixel programs whose killed lanes would go on with their quad are translated with them leaving at the kill. The first form removed the device on AMD's Windows driver (0x887A0006, page fault inside no allocation; #286, RX 7800 XT drawing some weapons). Also takes a comma list of 16-digit shader hashes. | larpcity/larp #353, #430 (`release/amd-v1.2.4`), ported in #286 by jacklmfa0 |
+  | `LARP_HEAP_FIRST_LANE` | In pixel programs, a uniform descriptor heap index that is not a constant is read from the first lane before the heap clamp. AMD's compiler could turn the per-lane form into a view-heap address out of bounds (0x887A0006 about five minutes in, RX 9070 XT, #345). | upstream e63f5f1 (#151, #636; weidana678, after an AMD community fork), ported by simo292a in #345 |
+  | `LARP_NO_LIVE_QUADS` | Pixel programs whose killed lanes would go on with their quad are translated with them leaving at the kill. The first form removed the device on AMD's Windows driver (0x887A0006, page fault inside no allocation; #286, RX 7800 XT drawing some weapons). Also takes a comma list of 16-digit shader hashes. | upstream #353, #430 (`release/amd-v1.2.4`), ported in #286 by jacklmfa0 |
 
 - **FSR switches** (any card, off unless set): `LARP_FSR_VERSION=3` (or `3.1`, `4.0.2`, ...) takes
   that upscaler from AMD's runtime instead of the newest. `LARP_FSR_AUTO_EXPOSURE=0` makes the

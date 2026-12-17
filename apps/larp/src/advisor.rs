@@ -8,7 +8,7 @@
 /// Says so, once, at the start, where the memory runs below its rated speed.
 #[cfg(windows)]
 pub fn check() {
-    if std::env::var("LARP_NO_ADVISOR").is_ok_and(|v| v.trim() == "1") {
+    if dilih_core::switch::on("LARP_NO_ADVISOR") {
         return;
     }
     if let Some((configured, rated)) = check_ram_below_rated() {

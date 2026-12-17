@@ -309,7 +309,7 @@ pub(crate) fn probe_view_limit() {
         // asks for the larger heap where the card takes it and every
         // replacement has its variant built for it (`heap-2097152`, iws322112
         // 9c0d435c6); else the run keeps this heap.
-        let uncapped = std::env::var("LARP_VIEW_HEAP").is_ok_and(|v| v.trim().eq_ignore_ascii_case("uncapped"));
+        let uncapped = dilih_core::env::var("LARP_VIEW_HEAP").is_ok_and(|v| v.trim().eq_ignore_ascii_case("uncapped"));
         let missing_wide_variants = if uncapped { crate::shader_replace::missing_wide_variants() } else { 0 };
         let views = if uncapped && missing_wide_variants == 0 && fits(UNCAPPED_VIEWS) {
             UNCAPPED_VIEWS
@@ -523,7 +523,7 @@ impl HostHeap {
         let slots_end = if sampler { count } else { dynamic_base + SINGLES + STAGED };
         // The dynamic slots that are never handed out.
         let fixed = if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() { 2 } else { 1 };
-        let mode = std::env::var("LARP_DESCRIPTOR_STRIPES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let mode = dilih_core::switch::num::<u8>("LARP_DESCRIPTOR_STRIPES").unwrap_or(0);
         let stripes = Stripes::new(count as usize, mode);
         let h = HostHeap {
             heap,
@@ -1871,6 +1871,11 @@ impl HostHeap {
             return None;
         };
         if !again && prev_made == key {
+            // A title copy of the same placed buffer record is still a
+            // write. Revisit it even if the heap pass deferred the slot.
+            if by == By::Write && matches!(&view, View::Placed(_, r, _) if r[0] == 1) && crate::regions::taken_view_guard() {
+                self.changed.lock().unwrap_or_else(|e| e.into_inner()).insert(index);
+            }
             // The title wrote back the view the slot shows: a hold of the
             // slot for another record is over.
             if !for_draw {
@@ -2373,10 +2378,7 @@ pub(crate) fn buffer_copy_watched(
         return None;
     }
     let extent = buffer_extent(view);
-    let end = address.saturating_add(len);
-    let watch = extent.map_or((address, end), |(base, width)| {
-        (base.min(address), base.saturating_add(width.max(1)).max(end))
-    });
+    let watch = buffer_watch(address, len, extent);
     if let Some((base, width)) = extent
         // (The console is lax: a view may begin past its buffer's end.)
         && address >= base
@@ -2387,6 +2389,24 @@ pub(crate) fn buffer_copy_watched(
     }
     let found = crate::shadow::found(address, len).map(|shadow| ((shadow, address, len), (address, len)));
     Some((found, watch))
+}
+
+/// The union of the bytes read and the extent used for the lookup.
+pub(crate) fn buffer_watch(address: u64, len: u64, extent: Option<(u64, u64)>) -> (u64, u64) {
+    let end = address.saturating_add(len);
+    extent.map_or((address, end), |(base, width)| {
+        (base.min(address), base.saturating_add(width.max(1)).max(end))
+    })
+}
+
+#[test]
+fn a_buffer_watch_covers_the_view_and_its_buffer() {
+    assert_eq!(buffer_watch(0x1000, 124, None), (0x1000, 0x107c));
+    // Inside its buffer: the buffer's bytes.
+    assert_eq!(buffer_watch(0x10c0, 124, Some((0x1000, 0x108))), (0x1000, 0x113c));
+    // Past its buffer's end (the console is lax), and a zero width: still the view's own bytes.
+    assert_eq!(buffer_watch(0x2000, 16, Some((0x1000, 0x100))), (0x1000, 0x2010));
+    assert_eq!(buffer_watch(0x1000, 16, Some((0x1000, 0))), (0x1000, 0x1010));
 }
 
 /// [`buffer_range`] of an unordered access view of memory at `base`.
@@ -2562,7 +2582,7 @@ fn buffer_view_ok(format: DXGI_FORMAT, first: u64, count: u32, stride: u32, raw:
 fn view_slack() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_VIEW_SLACK").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_VIEW_SLACK");
         if on {
             tracing::info!("LARP_VIEW_SLACK=1: typed and structured buffer views reach 4096 bytes past their count, within their copy");
         }
@@ -2743,21 +2763,12 @@ fn typeless_as_float(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
-fn parse_copy_memo(raw: Option<&str>) -> bool {
-    raw.map(str::trim).is_some_and(|v| {
-        v.eq_ignore_ascii_case("1")
-            || v.eq_ignore_ascii_case("on")
-            || v.eq_ignore_ascii_case("true")
-            || v.eq_ignore_ascii_case("yes")
-    })
-}
-
 /// Whether opt-in per-list thread-local buffer copy memoization (`find_in_list`)
 /// is enabled (`LARP_COPY_MEMO`, default off / `0`; `1`/`on`/`true`/`yes` enables).
 pub(crate) fn copy_memo() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = parse_copy_memo(std::env::var("LARP_COPY_MEMO").ok().as_deref());
+        let on = dilih_core::switch::on("LARP_COPY_MEMO");
         if on {
             tracing::info!("descriptor: LARP_COPY_MEMO=1, per-list weak shadow copy memo enabled");
         }
@@ -3748,13 +3759,18 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
             let mut desc = desc.as_ref().map(uav_desc);
             // A depth texture's unordered access is its colour twin's: the
             // host gives a depth texture none.
+            // (which twin the view is of: `Twin::asked`, marked only for the one that takes it)
             let twin = crate::resource::twin_resource(resource)
-                .and_then(|twin| Some((twin, twin_uav(twin, desc.as_ref())?)))
+                .and_then(|twin| Some((twin, twin_uav(twin, desc.as_ref())?, false)))
                 // A view of the depth plane of a texture with a stencil
                 // plane: of that plane's own twin.
                 .or_else(|| {
                     let twin = crate::resource::twin_plane_resource(resource)?;
-                    Some((twin, twin_uav(twin, desc.as_ref())?))
+                    Some((twin, twin_uav(twin, desc.as_ref())?, true))
+                })
+                .map(|(twin, view, plane)| {
+                    crate::resource::twin_asked(resource, plane);
+                    (twin, view)
                 });
             let texture = match twin {
                 Some((twin, view)) => {
@@ -4505,22 +4521,6 @@ mod tests {
             readback.Unmap(0, None);
             assert_eq!(texel, [0x80; 4]);
         }
-    }
-
-    #[test]
-    fn copy_memo_defaults_off_and_honors_enable_values() {
-        assert!(!parse_copy_memo(None));
-        assert!(!parse_copy_memo(Some("")));
-        assert!(!parse_copy_memo(Some("0")));
-        assert!(!parse_copy_memo(Some("off")));
-        assert!(!parse_copy_memo(Some("FALSE")));
-        assert!(!parse_copy_memo(Some(" no ")));
-        assert!(!parse_copy_memo(Some("invalid")));
-
-        assert!(parse_copy_memo(Some("1")));
-        assert!(parse_copy_memo(Some("on")));
-        assert!(parse_copy_memo(Some("TRUE")));
-        assert!(parse_copy_memo(Some(" yes ")));
     }
 
     #[test]

@@ -66,7 +66,7 @@ pub fn wanted() -> bool {
 /// The folder of Streamline's files.
 fn folder() -> PathBuf {
     for name in ["LARP_SKODAR_PATH", "LARP_STREAMLINE_PATH", "LARP_STREAMLINE_DIR"] {
-        if let Some(dir) = std::env::var_os(name).filter(|v| !v.is_empty()) {
+        if let Some(dir) = dilih_core::env::var_os(name).filter(|v| !v.is_empty()) {
             return PathBuf::from(dir);
         }
     }
@@ -264,7 +264,7 @@ fn rtx_40_or_50() -> bool {
 /// it), Skodar is chosen at the start; anything else stays as before. `LARP_SKODAR_AUTO=0` keeps the
 /// layer's own DLSS frame generation for Automatic.
 fn choose_automatically() {
-    if std::env::var_os("LARP_SKODAR_AUTO").is_some_and(|v| v == "0")
+    if !dilih_core::switch::on("LARP_SKODAR_AUTO")
         || !crate::dlssfg::automatic_with_frames()
         || crate::streamline::asked()
         || !folder().join(INTERPOSER).is_file()
@@ -310,9 +310,9 @@ fn load_and_init() -> Result<(), String> {
     };
     let dir_wide = wide(&dir);
     // Its own folder first, then DLSS's (the module's comment).
-    let dlss_wide = std::env::var_os("LARP_DLSS_PATH").filter(|p| !p.is_empty()).map(|p| wide(Path::new(&p)));
+    let dlss_wide = dilih_core::env::var_os("LARP_DLSS_PATH").filter(|p| !p.to_string_lossy().trim().is_empty()).map(|p| wide(Path::new(&p)));
     let paths: Vec<*const u16> = std::iter::once(dir_wide.as_ptr()).chain(dlss_wide.as_ref().map(|w| w.as_ptr())).collect();
-    let log_dir = std::env::var_os("LARP_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
+    let log_dir = dilih_core::env::var_os("LARP_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
     let log_wide = log_dir.as_deref().map(wide);
     let features = [abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX, abi::FEATURE_PCL];
     let preferences = abi::Preferences {

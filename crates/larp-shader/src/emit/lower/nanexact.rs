@@ -23,13 +23,13 @@ use super::*;
 /// `LARP_NAN_EXACT=1` (read once; in `crate::SWITCHES`).
 pub(super) fn nan_exact() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_NAN_EXACT").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_NAN_EXACT"))
 }
 
 /// `LARP_CVT_SATURATE=1` (read once; in `crate::SWITCHES`).
 pub(super) fn cvt_saturate() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_CVT_SATURATE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_CVT_SATURATE"))
 }
 
 /// The float range a conversion to 32-bit integers keeps: the lowest and highest floats

@@ -27,8 +27,11 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("dilih-stable")]
 [assembly: AssemblyDescription("Settings and start for larp")]
 [assembly: AssemblyCopyright("GPL-3.0-or-later")]
-[assembly: AssemblyVersion("1.4.2.0")]
-[assembly: AssemblyFileVersion("1.4.2.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
+// The release's label as players read it (the Play page, F10's header through larp.exe, the package's name and
+// BUILD.txt): the version and, for a playtest, its RC. scripts\package-testers.ps1 reads it and builds it into larp.exe.
+[assembly: AssemblyInformationalVersion("1.5 RC1")]
 
 namespace Larp
 {
@@ -204,13 +207,16 @@ namespace Larp
 
         // The rules, for a card (null: none found) with `vram` GB, `ram` GB, `threads` and a monitor `height` lines tall.
         // 1.4 (owner: one rule for defaults, the console's): nothing by tier any more (no Series S, upscaler quality,
-        // texture detail or 30 fps by the card's memory or the RAM); only what this PC's parts decide: the monitor's
-        // size (1080p under 1440 lines, else larp's 1440p; never 4K) and the upscaler the card runs (DLSS on RTX, else FSR).
+        // texture detail or 30 fps by the card's memory or the RAM); only what this PC's parts decide: the upscaler the
+        // card runs (DLSS on RTX, else FSR). The Resolution is the row's default, Auto: the monitor's own size, whatever
+        // its shape (owner 12-15; before, 1080p under 1440 lines and else 2560x1440, which gave ultrawide and 16:10
+        // monitors side bars). It is still picked here, so a value this picked before (auto_values) and nobody changed
+        // becomes Auto when the PC's parts change; a size the player chose is kept.
         public static List<KeyValuePair<string, string>> For(string card, double vram, double ram, int threads, int height)
         {
             List<KeyValuePair<string, string>> picks = new List<KeyValuePair<string, string>>();
             Action<string, string> pick = delegate(string k, string v) { picks.Add(new KeyValuePair<string, string>(k, v)); };
-            pick("resolution", height > 0 && height < 1440 ? "1920x1080" : "2560x1440");
+            pick("resolution", "auto");
             // Ray Reconstruction is left at its row's default, off, as in 1.2.4 (1.4: the 1.2.4 quality defaults).
             if (card != null) pick("upscaler", Coherent.Dlss(card) ? "dlss" : "fsr");
             return picks;
@@ -267,11 +273,45 @@ namespace Larp
 
 
     // LARP_RT_POSITION_FETCH (crates/larp-gpu/src/posfetch.rs, shader_replace.rs), by larp's own rules.
+    // The HDR tone mapper (larp-gpu tonemap.rs) needs its replacement files, which no package has since the rule of
+    // 2026-12-15 (no shader files made from the game's programs): it comes back as larp's own in a later version.
+    // Until then its row is greyed out with Later, unless the launcher's own environment names a replacement folder
+    // (LARP_SHADER_REPLACE, research) that has the tone mapping's files, as larp itself decides.
+    // shortcut: variables given in Further switches are not looked at, only the launcher's own environment (as PosFetch).
+    static class ToneMapper
+    {
+        public const string Later = "Not available in this version: the HDR tone mapper is coming back in a later version. HDR output itself works (the HDR row).";
+
+        public static bool Available()
+        {
+            string replace = Environment.GetEnvironmentVariable("LARP_SHADER_REPLACE");
+            if (string.IsNullOrEmpty(replace) || replace.Trim() == "0" || replace.Trim() == "off" || replace.Trim() == "none") return false;
+            return FilesIn(replace);
+        }
+
+        // Whether folder dir has a tone mapping replacement (<hash>.<stage>.hdr.dxil, or its .fast twin).
+        public static bool FilesIn(string dir)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) return false;
+                foreach (string f in Directory.GetFiles(dir))
+                {
+                    string n = Path.GetFileName(f).ToLowerInvariant();
+                    if (n.EndsWith(".hdr.dxil") || n.EndsWith(".hdr.fast.dxil")) return true;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return false;
+        }
+    }
+
     static class PosFetch
     {
         // The preview runtime in D3D12-sm610\ beside larp.exe, or where larp copies it from (LARP_SM610_SDK, else
         // %LOCALAPPDATA%\dilih\sm610-preview\...), and the 6.10 replacement shaders: the replacement folder's
-        // name with -610 (LARP_SHADER_REPLACE, else shader-replace beside larp.exe or two folders up).
+        // name with -610 (the folder LARP_SHADER_REPLACE names; with none named larp reads no replacements).
         // shortcut: variables given in Further switches are not looked at, only the launcher's own environment.
         public static bool Present(string larp)
         {
@@ -286,14 +326,7 @@ namespace Larp
                     && (string.IsNullOrEmpty(sdk) || !File.Exists(Path.Combine(sdk, dll))))
                     return false;
             string replace = Environment.GetEnvironmentVariable("LARP_SHADER_REPLACE");
-            if (replace == "0" || replace == "off" || replace == "none") return false;
-            if (string.IsNullOrEmpty(replace))
-            {
-                replace = Path.Combine(bin, "shader-replace");
-                string up = Path.GetDirectoryName(bin);
-                up = up == null ? null : Path.GetDirectoryName(up);
-                if (!Directory.Exists(replace) && up != null) replace = Path.Combine(up, "shader-replace");
-            }
+            if (string.IsNullOrEmpty(replace) || replace == "0" || replace == "off" || replace == "none") return false;
             return Directory.Exists(replace.TrimEnd(Path.DirectorySeparatorChar, '/') + "-610");
         }
 
@@ -381,6 +414,33 @@ namespace Larp
             }
             catch (IOException e) { return e.Message; }
             catch (UnauthorizedAccessException e) { return e.Message; }
+        }
+
+        // The key's lines taken out of the file, each with the comment lines right above it (its own) and the blank
+        // line before those; every other line stays. True: the file was changed.
+        public static bool Drop(string file, string key)
+        {
+            try
+            {
+                if (!File.Exists(file)) return false;
+                List<string> lines = new List<string>(File.ReadAllLines(file));
+                bool changed = false;
+                for (int n = lines.Count - 1; n >= 0; n--)
+                {
+                    string[] e = Entry(lines[n]);
+                    if (e == null || e[0] != key) continue;
+                    int from = n;
+                    while (from > 0 && (lines[from - 1].TrimStart().StartsWith(";") || lines[from - 1].TrimStart().StartsWith("#"))) from--;
+                    if (from > 0 && lines[from - 1].Trim().Length == 0) from--;
+                    lines.RemoveRange(from, n - from + 1);
+                    n = from;
+                    changed = true;
+                }
+                if (changed) File.WriteAllLines(file, lines.ToArray(), new UTF8Encoding(false));
+                return changed;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
     }
 
@@ -608,8 +668,8 @@ namespace Larp
             List<Opt> list = new List<Opt>();
 
             // ---- the rows, each on its page (Group). This order is the order of settings.ini's lines: keep it ----
-            Opt resolution = new Opt(Group.Display, "resolution", "Resolution", "2560x1440", sizes.ToArray(), sizeNames.ToArray(),
-                "The game's output size: its window and everything sized from it. Auto is the main display's size. Any size from 1280x720 to 8K works (Custom: type one); odd sides are rounded down to a multiple of 8, and a 4:3 or 5:4 size is shown as 16:9 with bars. The game takes it at its start: a change (here or in F10) is used at the next Play. A 21:9 or 32:9 size is for an ultrawide monitor with Borderless fullscreen; the HUD stays a centered 16:9 (the HUD rows below move the radar). Above 4K the game renders at most 4K's pixels and the upscaler fills the rest." + f10)
+            Opt resolution = new Opt(Group.Display, "resolution", "Resolution", "auto", sizes.ToArray(), sizeNames.ToArray(),
+                "The game's output size: its window and everything sized from it. Auto, the default, is the main display's size. Any size from 1280x720 to 8K works (Custom: type one); odd sides are rounded down to a multiple of 8, and a 4:3 or 5:4 size is shown as 16:9 with bars. The game takes it at its start: a change (here or in F10) is used at the next Play. A 21:9 or 32:9 size is for an ultrawide monitor with Borderless fullscreen; the HUD stays a centered 16:9 (the HUD rows below move the radar). Above 4K the game renders at most 4K's pixels and the upscaler fills the rest." + f10)
                 { Ini = "resolution", Takes = v => v != null && FitSize(v) == v, Custom = AskSize,
                   Tags = sizes.ConvertAll(v => v == "auto" || v == "custom" ? null : v != own ? Shape(v) : Shape(v) == null ? "this display" : Shape(v) + ", this display").ToArray() };
             resolution.NamesFor = s => { string[] n = (string[])sizeNames.ToArray(); if (Array.IndexOf(sizes.ToArray(), resolution.Of(s)) < 0) n[n.Length - 1] = "Custom: " + resolution.Of(s); return n; };
@@ -617,7 +677,7 @@ namespace Larp
             list.Add(new Opt(Group.Display, "window", "Display mode", "borderless",
                 new string[] { "borderless", "window" },
                 new string[] { "Borderless fullscreen", "Windowed" },
-                "Borderless fullscreen: about 3 seconds after the game's window appears the launcher gives it Alt+Enter, which makes it a borderless window over its display. Alt+Enter in the game switches back and forth at any time. larp has no exclusive fullscreen."));
+                "Borderless fullscreen: the game makes its window borderless over its display as it starts (the launcher also gives it Alt+Enter about 3 seconds after the window appears, for a window moved to another display). Alt+Enter in the game switches back and forth at any time. larp has no exclusive fullscreen."));
             // Only with a second display: once the game's window appears, it is moved there.
             if (all.Length > 1)
                 list.Add(new Opt(Group.Display, "display", "Display", Screen.PrimaryScreen.DeviceName, screens.ToArray(), screenNames.ToArray(),
@@ -626,12 +686,14 @@ namespace Larp
                 new string[] { "off", "on" },
                 new string[] { "Off (SDR)", "HDR10" },
                 "HDR10 output: with Windows' HDR on for the display, the game renders HDR and larp shows it in HDR10 at the display's own brightness; with Windows' HDR off it stays SDR. The HUD's white: HDR_PAPER_WHITE (80 to 500 nits, 150) in Further switches; the peak: HDR_MAX_NITS.") { Env = "LARP_HDR", Sets = new string[] { null, "1" } });
-            // F10's hdr_tonemap (larp-gpu tonemap.rs), only with HDR on. In no tier: off stays the default.
+            // F10's hdr_tonemap (larp-gpu tonemap.rs), only with HDR on. In no tier: off stays the default. Greyed out
+            // (ToneMapper.Later) in a build without its files: it comes back in a later version.
             list.Add(new Opt(Group.Display, "hdr_tonemap", "HDR tone mapper", "off",
                 new string[] { "off", "game", "renodrt", "aces", "dice", "reinhard" },
                 new string[] { "Off", "Game's curve", "RenoDRT", "ACES", "DICE", "Reinhard" },
                 "Tone mapping and grading of the game's HDR picture before its HUD, built in. Only with HDR on (the row above). RenoDRT is the reference; Game's curve keeps the game's own curve with the grading; Off leaves the game's picture untouched. The peak and the grading are rows of the game's F10 menu (Display page). Its shaders are read when the game starts: turned on in F10 while it was off, it takes effect at the next start." + f10)
-                { Ini = "hdr_tonemap", Notes = new string[] { "The game's own HDR picture, untouched.", "The game's own curve, with F10's grading.", "The reference.", null, null, null } });
+                { Ini = "hdr_tonemap", Notes = new string[] { "The game's own HDR picture, untouched.", "The game's own curve, with F10's grading.", "The reference.", null, null, null },
+                  Disabled = ToneMapper.Available() ? null : ToneMapper.Later });
             list.Add(new Opt(Group.Upscaling, "upscaler", "Upscaler", "dlss",
                 new string[] { "dlss", "fsr", "dittosr", "off" },
                 new string[] { "NVIDIA DLSS", "AMD FSR", "DittoSR", "Off" },
@@ -682,18 +744,18 @@ namespace Larp
             list.Add(new Opt(Group.Picture, "raytracing", "Ray tracing", "auto",
                 new string[] { "auto", "ultra", "high", "medium", "low", "custom" },
                 new string[] { "Auto", "Ultra", "High", "Medium", "Low", "Custom (set in F10)" },
-                "The game's ray-traced shadows: the sun's, the lamps' and those of moving things and distant lights, and the detail of the structures the rays are traced through. Auto is the game's own for the console chosen (Low structures on Series S, High on Series X), the default. Ultra, High and Medium set values the consoles don't use (structures or distant-light shadows) and ask first, as F10 marks such values beside them. Every preset keeps sun and lamp shadows at Low, the consoles' own and held there (above Low: hair casts no shadow in the sun; black 16 x 16 blocks in lamp shadows, #244). A mix set in F10 shows as Custom and Play leaves it alone.")
+                "The game's ray-traced shadows: the sun's, the lamps' and those of moving things and distant lights, and the detail of the structures the rays are traced through. Auto is the game's own for the console chosen (Low structures on Series S, High on Series X), the default. Ultra, High and Medium set values the consoles don't use (structures or distant-light shadows) and ask first, as F10 marks such values beside them. Every preset keeps sun and lamp shadows at Low, the consoles' own; higher levels of them are heavier and have known issues (hair casts no shadow in the sun; black 16 x 16 blocks in lamp shadows, #244), and are chosen in F10 (Ray tracing page) or settings.ini. Any mix set there shows as Custom and Play leaves it alone.")
                 {
                     // Auto writes `default` for each key, which runs the title's own for the console chosen (larp-game
-                    // settings.rs CONSOLE_DEFAULTS). larp holds sun and lamp shadows at Low in a player's run (settings.rs
-                    // HELD_BACK), which every preset keeps; since 1.4 the structures are not held (owner 12-12: "use high
-                    // bvh default"), so every preset is a player's (1.3.1 to 1.3.3 offered Auto, Low and Custom alone).
+                    // settings.rs CONSOLE_DEFAULTS). Every preset keeps sun and lamp shadows at Low, the consoles' own;
+                    // larp no longer holds them there (the rework, owner 12-15): F10 and settings.ini take every level,
+                    // which reads here as Custom and is left alone.
                     Inis = new string[] { "rt_directional_shadows", "rt_local_shadows", "bvh_quality", "rt_dynamic_shadows", "rt_lod_light_shadows" },
                     Presets = new string[][] {
                         new string[] { "default", "default", "default", "default", "default" },
-                        // Sun and lamp shadows Low only in every preset (owner 2026-12-09: the sun's Low lets hair cast
-                        // its shadow, "just keep sun shadow low, force it, and no one can change it"; from Medium up, black
-                        // 16 x 16 blocks in lamp shadows until fixed; larp holds both at Low whatever is written).
+                        // Sun and lamp shadows Low in every preset (owner 2026-12-09: the sun's Low lets hair cast its
+                        // shadow; from Medium up, black 16 x 16 blocks in lamp shadows until fixed). A preset's choice,
+                        // not a lock.
                         new string[] { "low", "low", "ultra", "on", "on" },
                         new string[] { "low", "low", "high", "on", "on" },
                         new string[] { "low", "low", "medium", "default", "default" },
@@ -704,13 +766,6 @@ namespace Larp
                     Notes = new string[] { "The game's own for the console chosen (Series S or Series X).", "The most detailed ray-tracing structures (sun and lamp shadows stay Low).", "More detailed structures than Medium.", "Between Low and High.",
                         "Less detailed structures, no distant-light shadows; sun and lamp shadows stay Low.", "A mix chosen in the F10 menu: Play leaves it as it is." }
                 });
-            // The denoisers' clarity: off by default since 1.4.1, crisp a choice (owner); rr_passthrough stays for Developer
-            // mode in F10 only.
-            list.Add(new Opt(Group.Picture, "rt_clarity", "RT denoiser clarity", "off",
-                new string[] { "crisp", "off" },
-                new string[] { "Crisp", "Off (the game's own)" },
-                "Tunes the game's reflection and global illumination denoisers. Crisp: a light two-pass reflection filter, shorter reflection and GI history, 1.5x reflection range and GI probes updated a little more often, for DLSS and DLSS Ray Reconstruction alike. Off: the game's own denoisers." + f10)
-                { Ini = "rt_clarity", Notes = new string[] { "Sharper reflections and bounce light.", "The game's own denoisers." } });
             list.Add(new Opt(Group.Game, "console", "Console", "series-x",
                 new string[] { "series-x", "series-s" },
                 new string[] { "Xbox Series X", "Xbox Series S (lighter)" },
@@ -722,11 +777,13 @@ namespace Larp
                 "The view from the character's eyes, on foot and driving (game build 1.0.2.1). F7 in the game switches it at any time." + f10) { Ini = "first_person" });
 
             // ---- Picture, with the sharpening rows on Upscaling ----
-            // On by default, as the game ships (1.3); Off is LARP_NO_VIGNETTE=1.
+            // On by default, as the game ships (1.3). Off is settings.ini's vignette = off, which larp reads before it
+            // translates the game's shaders and F10's Display page changes too (before the rework the row set
+            // LARP_NO_VIGNETTE=1, which F10 could not change; a stored Off is written to settings.ini at Play).
             list.Add(new Opt(Group.Picture, "vignette", "Vignette", "on",
                 new string[] { "off", "on" },
                 new string[] { "Off", "On" },
-                "The game's darkening toward the screen's edges, on as the game ships it. Off takes it out; nothing else in the picture changes.") { Env = "LARP_NO_VIGNETTE", Sets = new string[] { "1", null } });
+                "The game's darkening toward the screen's edges, on as the game ships it. Off takes it out; nothing else in the picture changes. Takes effect at the next start." + f10) { Ini = "vignette" });
             // The game's own effects: Off leaves one out (LARP_NO_...=1).
             string[] effects = {
                 "gradient", "Screen gradient", "LARP_NO_SCREEN_GRADIENT", "The game's dark screen edges: the colour gradients down and across the screen that darken the top, bottom and sides, most at night.",
@@ -735,13 +792,14 @@ namespace Larp
                 "dof", "Depth of field", "LARP_NO_DOF", "The blur of what is nearer or farther than the focus. Off: everything in focus." };
             for (int n = 0; n < effects.Length; n += 4)
             {
-                // #203: Off gave some players blocks in the sky around the sun; held On (larp ignores the switch too).
-                bool held = effects[n] == "gradient";
+                // #203: Off gave some players blocks in the sky around the sun. A known issue the row's Off names; the row
+                // is a player's to choose (held On from 1.3 until the rework, owner 12-15).
+                bool known = effects[n] == "gradient";
                 list.Add(new Opt(Group.Picture, effects[n], effects[n + 1], "on",
-                    held ? new string[] { "on" } : new string[] { "off", "on" },
-                    held ? new string[] { "On (held: #203)" } : new string[] { "Off", "On" }, effects[n + 3])
-                    { Env = effects[n + 2], Sets = held ? new string[] { null } : new string[] { "1", null },
-                      Disabled = held ? "Held On for now: Off broke the sky around the sun for some players (#203)." : null });
+                    new string[] { "off", "on" },
+                    new string[] { "Off", "On" }, effects[n + 3] + (known ? " Known issue with Off: blocks in the sky around the sun for some players (#203)." : ""))
+                    { Env = effects[n + 2], Sets = new string[] { "1", null },
+                      Notes = known ? new string[] { "Known issue: blocks in the sky around the sun for some players (#203).", null } : null });
             }
             list.Add(new Opt(Group.Upscaling, "sharpening", "Sharpening", "off",
                 new string[] { "off", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1" },
@@ -813,8 +871,10 @@ namespace Larp
             list.Add(new Opt(Group.Controls, "prompts", "Button prompts", "auto",
                 new string[] { "auto", "xbox", "playstation", "keys" },
                 new string[] { "Automatic", "Xbox", "PlayStation", "Keyboard key caps" },
-                "The button pictures in the game's prompts, set at the start.")
-                { Env = "LARP_PROMPTS", Sets = new string[] { null, "xbox", "playstation", "keys" },
+                "The button pictures in the game's prompts, set at the start." + f10)
+                // settings.ini's button_prompts, as F10's Button prompts (the rework, owner 12-15: until then the row was
+                // LARP_PROMPTS, which fixed F10's row for the run whenever it was not Automatic).
+                { Ini = "button_prompts",
                   Notes = new string[] { "Follows the device you use: keyboard keys with mouse and keyboard, the pad's buttons with a controller (PlayStation symbols for a DualSense or DS4, else Xbox's).", null, null, "The keys and mouse buttons bindings.ini binds." } });
             list.Add(new Opt(Group.Controls, "pad_rumble", "Rumble", "on",
                 new string[] { "on", "off" },
@@ -840,10 +900,10 @@ namespace Larp
                 new string[] { "On", "Off" },
                 "A DualSense connected by USB plays the PlayStation version's haptic effects on its actuators (through the controller's audio device); on Bluetooth the F10 menu's Haptics over Bluetooth (test, on) sends them in the pad's own reports. On by default since 1.3; without a DualSense nothing happens. Off: the motors only, as before." + f10) { Mode = Settings.PadMode, Ini = "ds_haptics" });
             list.Add(new Opt(Group.Controls, "ds_lightbar", "Light bar", "default",
-                new string[] { "default", "red", "amber", "white", "off" },
-                new string[] { "Game colours", "Red", "Amber", "White", "Off" },
+                new string[] { "default", "magenta", "red", "amber", "white", "off" },
+                new string[] { "Game colours", "Magenta", "Red", "Amber", "White", "Off" },
                 "The light bar of a DualSense or DualShock 4: the game's colours (the PlayStation version's magenta, police red and blue), a fixed colour, or off (left as the pad has it)." + f10)
-                { Mode = Settings.PadMode, Ini = "ds_lightbar", Notes = new string[] { "Magenta, and the colours the game sets.", null, null, null, null } });
+                { Mode = Settings.PadMode, Ini = "ds_lightbar", Notes = new string[] { "Magenta, and the colours the game sets.", "Magenta, fixed.", null, null, null, null } });
             // Mouse and keyboard (larp-frontier's): native, the game's own controls read the keys of bindings.ini.
             list.Add(new Opt(Group.Keyboard, "mnk", "Mouse and keyboard", "on",
                 new string[] { "on", "off" },
@@ -870,8 +930,8 @@ namespace Larp
                 "In a vehicle with the mouse: the camera stays where the mouse turned it and centres behind the vehicle once the mouse is still 1.5 s, stays there, or centres as the game does with a pad.")
                 { Env = "LARP_VEHICLE_AUTO_CENTER", Sets = new string[] { null, "off", "on" } });
             list.Add(new Opt(Group.Advanced, "vram_limit", "Video memory limit", "off",
-                new string[] { "off", "90%", "80%", "70%", "60%", "50%" },
-                new string[] { "Off", "90% of the card", "80% of the card", "70% of the card", "60% of the card", "50% of the card" },
+                new string[] { "off", "90%", "85%", "80%", "75%", "70%", "65%", "60%", "55%", "50%" },
+                new string[] { "Off", "90% of the card", "85% of the card", "80% of the card", "75% of the card", "70% of the card", "65% of the card", "60% of the card", "55% of the card", "50% of the card" },
                 "Keeps larp under a share of the card's own memory (its kept textures and pools), leaving room for OBS, a browser or a second program. Off: the budget Windows gives. The game's settings.ini keeps it, so the F10 menu shows and changes the same.") { Ini = "vram_limit" });
             list.Add(new Opt(Group.FrameGen, "framegen_by", "Frame generator", "default",
                 new string[] { "default", "dlss", "fsr", "mvfg", "ditto", "skodar" },
@@ -981,7 +1041,8 @@ namespace Larp
         public static string FirstMode(int pads) { return pads > 0 ? PadMode : "kbm"; }
 
         // Whether Further switches give the developer override (DEV=1 or LARP_DEV=1, a switch word that is on, as
-        // larp-core switch.rs reads it), which unlocks every setting in larp.exe and the held rows here.
+        // larp-core switch.rs reads it): larp.exe then lets the test switches known to break the game take effect
+        // (larp-core sense.rs BREAKING). No setting and no row here depends on it (the rework, owner 12-15).
         public static bool Dev(Store s)
         {
             return FurtherOn(s, "LARP_DEV") == true;
@@ -1058,14 +1119,7 @@ namespace Larp
         // Whether ticking or unticking the Developer mode box (from `was` to `now`) asks first: only turning it on.
         public static bool DevWarns(bool was, bool now) { return now && !was; }
 
-        public const string DevWarning = "Developer mode unlocks hidden test settings and switches, some of them known to break the picture or crash the game (untested switches, rows still held for safety). Use it only for testing. Bug reports from Developer mode may not be looked at. Turn it on?";
-
-        // The held rows (Opt.Held) greyed out with why in a player's run, offered again with DEV=1 in Further switches.
-        public static void Hold(Opt[] opts, Store s)
-        {
-            bool dev = Dev(s);
-            foreach (Opt o in opts) if (o.Held != null) o.Disabled = dev ? null : o.HeldWhy;
-        }
+        public const string DevWarning = "Developer mode lets test switches typed into Further switches take effect that are known to break the picture or crash the game. Every setting can be chosen without it. Use it only for testing. Bug reports from Developer mode may not be looked at. Turn it on?";
 
         // The value of the row `key` (null: this PC has no such row).
         // Frame generation's help, before the line about this card (Coherent.Notes) and F10's.
@@ -1114,13 +1168,34 @@ namespace Larp
 
         static bool OwnBindings(string set) { return set.Length > 0 && set != "controls.ini" && set != "simple"; }
 
+        // Whether the file is an older version's key file (1.3's controls.ini: a [section] line, or "keys | how" values).
+        // larp does not read that layout as a bindings.ini, and turned mouse and keyboard off for it (#414).
+        public static bool OldKeyLayout(string path)
+        {
+            try
+            {
+                foreach (string raw in File.ReadAllLines(path))
+                {
+                    string line = raw.Split(';', '#')[0].Trim();
+                    int eq = line.IndexOf('=');
+                    if ((line.StartsWith("[") && line.EndsWith("]")) || (eq >= 0 && line.IndexOf('|', eq) >= 0)) return true;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return false;
+        }
+
+        // A picked bindings.ini a run can be given: it is there and not of an older layout.
+        public static bool PickedBindings(string set) { return OwnBindings(set) && File.Exists(set) && !OldKeyLayout(set); }
+
         // The bindings.ini a run is given (LARP_MNK_BINDINGS), or null with mouse and keyboard off or no file there: a
         // picked file that is there, else the one beside larp.exe.
         public static string BindingsFile(Store s, Opt[] opts, string larp)
         {
             if (Value(s, opts, "mnk") == "off") return null;
             string set = s.Get("bindings", "");
-            if (OwnBindings(set) && File.Exists(set)) return set;
+            if (PickedBindings(set)) return set;
             return File.Exists(ShippedBindings(larp)) ? ShippedBindings(larp) : null;
         }
 
@@ -1128,7 +1203,7 @@ namespace Larp
         public static string BindingsShown(Store s, Opt[] opts, string larp)
         {
             string set = s.Get("bindings", "");
-            if (OwnBindings(set) && File.Exists(set)) return set;
+            if (PickedBindings(set)) return set;
             return "(default: bindings.ini beside larp.exe)" + (larp == null ? "" : " " + ShippedBindings(larp));
         }
 
@@ -1218,8 +1293,9 @@ namespace Larp
         }
 
         // settings.ini's values into the rows that have a key there (what the F10 menu saved). A value the
-        // row's list does not have ("default", a number typed by hand) leaves the row as it is.
-        // shortcut: such a value is replaced by the row's at the next Play; list it in the row to keep it.
+        // row's list does not have ("default", a number typed by hand) leaves the row as it is. Every row has every
+        // value F10 offers for its key (the launcher tests check), so a value chosen in F10 always shows here.
+        // shortcut: `default` (F10's Y) is replaced by the row's value at the next Play; give the rows a default entry to keep it.
         public static void Pull(Store s, Opt[] opts, string ini) { Pull(s, opts, ini, true); }
 
         // `write` false (--print-env, Nipeno's launcher 1.3.4 PR): the file is read only, never written.
@@ -1227,7 +1303,7 @@ namespace Larp
         {
             Dictionary<string, string> file = GameIni.Read(ini);
             CarryHapticsOn(s, file, write ? ini : null);
-            CarryClarityOff(s, file, write ? ini : null);
+            DropClarity(s, file, write ? ini : null);
             CarryPacingOff(s, file, write ? ini : null);
             // Once, after a launcher that gave these rows as variables (which fixed them in the F10 menu, so
             // the file never had them): what was chosen there stays, spelled as settings.ini spells it.
@@ -1290,30 +1366,21 @@ namespace Larp
             s.Set("haptics_on_13", "1");
         }
 
-        // Once (1.4.1): RT denoiser clarity is off by default since 1.4.1, and 1.4 wrote its default, crisp, into
-        // launcher.ini and settings.ini; that crisp becomes off, in the file too (so a later read does not take it
-        // back), with a launcher.log line. Set to crisp again afterwards, it stays crisp. `ini` null (--print-env):
-        // nothing written or logged.
-        public static void CarryClarityOff(Store s, Dictionary<string, string> file, string ini)
+        // Once: the RT denoiser clarity setting is gone, the game's own denoisers are always used. Its
+        // line is taken out of settings.ini with its comment (no other key is touched), with a launcher.log line.
+        // After that the file is left alone. `ini` null (--print-env): nothing written, logged or remembered.
+        public static void DropClarity(Store s, Dictionary<string, string> file, string ini)
         {
-            if (s.Get("clarity_off_141", "") == "1") return;
-            bool changed = false;
-            string clarity;
-            if (file.TryGetValue("rt_clarity", out clarity) && clarity == "crisp")
-            {
-                file["rt_clarity"] = "off";
-                if (ini != null) GameIni.Write(ini, new Dictionary<string, string> { { "rt_clarity", "off" } });
-                changed = true;
-            }
-            if (s.Get("rt_clarity", "") == "crisp") { s.Set("rt_clarity", "off"); changed = true; }
-            if (changed && ini != null)
-                Store.Note("RT denoiser clarity set to Off, the new default; Crisp is still in Settings > Graphics (Picture and ray tracing) and F10 > Ray tracing");
-            s.Set("clarity_off_141", "1");
+            if (ini == null || s.Get("clarity_removed", "") == "1") return;
+            file.Remove("rt_clarity");
+            if (GameIni.Drop(ini, "rt_clarity"))
+                Store.Note("RT denoiser clarity was removed: the game's own denoisers are always used (rt_clarity taken out of settings.ini)");
+            s.Set("clarity_removed", "1");
         }
 
         // Once (1.4.1): Frame pacing is off by default since 1.4.1, and 1.4 wrote its default, smooth, into
         // launcher.ini and settings.ini; that smooth becomes off, in the file too, with a launcher.log line, as
-        // CarryClarityOff. Cap (never a default, so the player's) is left alone; smooth set again afterwards stays.
+        // CarryHapticsOn. Cap (never a default, so the player's) is left alone; smooth set again afterwards stays.
         public static void CarryPacingOff(Store s, Dictionary<string, string> file, string ini)
         {
             if (s.Get("pacing_off_141", "") == "1") return;
@@ -1414,6 +1481,9 @@ namespace Larp
             // Play gives larp.exe none of the LARP_ variables the launcher was started with (Shell.cs Start): the extra
             // resolutions' switch is the one carried over, so F10 offers the sizes the launcher's rows do.
             if (WordOn(Environment.GetEnvironmentVariable(ExtraResolutionsSwitch))) env[ExtraResolutionsSwitch] = "1";
+            // Borderless fullscreen: larp makes its own window borderless at its start (the launcher's Alt+Enter, Shell.cs,
+            // missed a window that came late or without the focus, #415). Further switches below can still say otherwise.
+            if (Value(s, opts, "window") == "borderless") env["LARP_DISPLAY_MODE"] = "borderless";
             foreach (string item in ExtraItems(s.Get("extra", "")))
             {
                 int eq = item.IndexOf('=');
@@ -1482,9 +1552,10 @@ namespace Larp
         }
     }
 
-    // Safe settings (owner 2026-12-07: "never ever allow the game to run on settings that dont make sense"): rows
-    // that contradict each other, or need a card this PC does not have, put right before they are written. larp.exe
-    // holds the same rules (crates\larp-hle\src\settings\coherent.rs, larp-gpu's fallbacks); here the rows show it.
+    // Rows that contradict each other, or need a card this PC does not have: said, never changed (the rework, owner
+    // 12-15; "safe settings", owner 2026-12-07, put them right before they were written). larp.exe falls back where
+    // the card cannot run a choice (crates\larp-hle\src\settings\coherent.rs, larp-gpu's fallbacks); here the rows'
+    // notes say what this card runs.
     static class Coherent
     {
         // A card named `card` (null: none found, left as chosen) runs DLSS and Ray Reconstruction: an RTX card, as
@@ -1530,6 +1601,8 @@ namespace Larp
         public const string SkodarNote = "NVIDIA's DLSS frame generation through Streamline, which shows and paces the frames. RTX 40 and 50 cards; Streamline's files in the streamline folder. Taken at the next start.";
         // 3x and 4x on an RTX 40 card through the MFG Unlocker (#351: 4x hung an RTX 4080 every half hour).
         public const string Rtx40PastNote = "3x/4x on RTX 40 is unsupported by NVIDIA and can hang the card; 2x is the card's own maximum.";
+        // 3x and 4x on a card under 10 GB: chosen freely, with this note.
+        public const string SmallCardNote = "On a card under 10 GB this can fill the card's memory until the driver resets it; 2x is the safe choice.";
 
         // The open lists' notes and frame generation's help for this card (`card`, `vram` GB; null, 0: not known) with
         // the MFG Unlocker on and installed (`unlocker`): what it cannot run says so, Automatic says what it gives, and
@@ -1582,39 +1655,33 @@ namespace Larp
             by.Notes[Array.IndexOf(by.Values, "skodar")] = skodar;
             if (mfg.Notes == null) mfg.Notes = new string[mfg.Values.Length];
             mfg.Notes[Array.IndexOf(mfg.Values, "on")] = needs;
-            // 3x and 4x: from MVFG alone where DLSS stops at 2x (or has none); 2x on a card under 10 GB, larp.exe's
-            // safety net (3x and 4x filled 8 GB cards until the driver reset them; LARP_FG_SMALL_CARD_ANY=1 lifts it).
-            string tag = small ? "2x here" : most >= 3 ? null : "MVFG";
+            // 3x and 4x: from MVFG alone where DLSS stops at 2x (or has none). On a card under 10 GB they run as chosen
+            // with a warning (3x and 4x filled 8 GB cards until the driver reset them; held to 2x until the rework).
+            string tag = most >= 3 ? null : "MVFG";
             fg.Tags = tag == null ? null : new string[] { null, null, tag, tag };
             // DLSS 3x and 4x on RTX 40 come from the MFG Unlocker alone: NVIDIA's own most there is 2x (#351).
-            string past = family == "40" && unlocker && !small ? Rtx40PastNote : null;
+            string past = small ? SmallCardNote : family == "40" && unlocker ? Rtx40PastNote : null;
             if (fg.Notes == null) fg.Notes = new string[fg.Values.Length];
             fg.Notes[Array.IndexOf(fg.Values, "3x")] = past;
             fg.Notes[Array.IndexOf(fg.Values, "4x")] = past;
-            if (small) here = "under 10 GB, every generator is held to 2x (3x and 4x filled 8 GB cards until the driver reset them; LARP_FG_SMALL_CARD_ANY=1 in Further switches lifts it).";
+            if (small) here = (here ?? "") + (here == null ? "" : " ") + "Under 10 GB of card memory: 3x and 4x can fill it until the driver resets the card; 2x is the safe choice.";
             int f10 = fg.Hint.IndexOf(" Also in the game's F10 menu", StringComparison.Ordinal);
             string tail = f10 < 0 ? "" : fg.Hint.Substring(f10);
             fg.Hint = Settings.FrameGenHint + (here == null ? "" : " This card: " + here) + tail;
         }
 
-        // The rows put right in `s`; what changed, one sentence each ("" when nothing did). Frame generation keeps
-        // what was chosen wherever the card might run it (larp.exe asks NGX and Streamline, and runs Automatic's
-        // generator where the one named is not there): only DLSS and Skodar on a card with no RTX are put right.
-        public static string Fix(Store s, string card)
+        // What this card will run in place of what the rows of `s` ask, one sentence each ("" when it runs them as
+        // asked). Nothing is changed (the rework, owner 12-15: "remove all settings blockers"; before it the rows
+        // were rewritten): the choice stays in the row and in settings.ini, and larp.exe falls back by itself where
+        // the card cannot run it (larp-gpu's dlss.rs and dlssfg.rs, one log line each).
+        public static string Says(Store s, string card)
         {
             List<string> said = new List<string>();
-            Action<string, string, string> set = delegate(string key, string to, string why)
-            {
-                if (s.Get(key, "") == to) return;
-                s.Set(key, to);
-                said.Add(why);
-            };
-            if (!Dlss(card) && s.Get("upscaler", "dlss") == "dlss") set("upscaler", "fsr", "DLSS needs an NVIDIA RTX card: AMD FSR upscales.");
+            if (!Dlss(card) && s.Get("upscaler", "dlss") == "dlss") said.Add("DLSS needs an NVIDIA RTX card: on this card AMD FSR upscales in its place.");
             string by = s.Get("framegen_by", "");
             if (!Dlss(card) && (by == "dlss" || by == "skodar"))
-                set("framegen_by", "default", "DLSS frame generation needs an NVIDIA RTX card: the frame generator is Automatic (FSR frame generation).");
-            if (s.Get("rr", "") == "on" && s.Get("upscaler", "dlss") != "dlss") set("rr", "off", "Ray Reconstruction works only with NVIDIA DLSS: off.");
-            // Frame generation runs with Upscaler off too (1.3: from the game's own anti-aliasing): nothing to put right.
+                said.Add("DLSS frame generation needs an NVIDIA RTX card: on this card the Automatic generator's (FSR frame generation) runs in its place.");
+            if (s.Get("rr", "") == "on" && s.Get("upscaler", "dlss") != "dlss") said.Add("Ray Reconstruction works only with NVIDIA DLSS: it does nothing with this upscaler.");
             return string.Join(" ", said.ToArray());
         }
     }

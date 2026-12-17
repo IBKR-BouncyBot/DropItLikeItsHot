@@ -75,7 +75,7 @@ const DEFAULT_GAIN_DB: f32 = 8.0;
 /// late). The ring keeps this and two mixer frames more waiting.
 fn latency_frames() -> u32 {
     static MS: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
-        std::env::var("LARP_HAPTICS_MS").ok().and_then(|v| v.trim().parse::<u32>().ok()).map_or(10, |v| v.clamp(4, 40))
+        dilih_core::switch::num::<u32>("LARP_HAPTICS_MS").map_or(10, |v| v.clamp(4, 40))
     });
     RATE / 1000 * *MS
 }
@@ -479,9 +479,7 @@ fn interleave(frames: &[[f32; 2]], gain: f32, channels: usize, out: &mut [f32]) 
 }
 
 fn gain_from_env() -> f32 {
-    let db = std::env::var("LARP_HAPTICS_GAIN_DB")
-        .ok()
-        .and_then(|v| v.trim().parse::<f32>().ok())
+    let db = dilih_core::switch::num::<f32>("LARP_HAPTICS_GAIN_DB")
         .filter(|db| db.is_finite())
         .unwrap_or(DEFAULT_GAIN_DB);
     10f32.powf(db / 20.0)
@@ -640,7 +638,7 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualProtect,
     };
-    let given = std::env::var("LARP_DS_HAPTICS")
+    let given = dilih_core::env::var("LARP_DS_HAPTICS")
         .ok()
         .or_else(|| crate::settings::chosen("ds_haptics").map(str::to_owned));
     if !haptics_on(given.as_deref()) {
@@ -648,7 +646,7 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         return;
     }
     LOG.store(
-        std::env::var("LARP_HAPTICS_LOG").is_ok_and(|v| v.trim() == "1"),
+        dilih_core::switch::on("LARP_HAPTICS_LOG"),
         Ordering::Relaxed,
     );
     if OUTPUT_STEP + OUTPUT_PROLOGUE.len() > size {

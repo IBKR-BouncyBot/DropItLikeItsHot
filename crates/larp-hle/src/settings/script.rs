@@ -40,7 +40,7 @@ fn steps(text: &str) -> Result<Vec<(Duration, String, String)>, String> {
 /// Starts the script `LARP_SETTINGS_SCRIPT` names, if any. Call after
 /// [`super::load`].
 pub(super) fn start() {
-    let Some(path) = std::env::var_os("LARP_SETTINGS_SCRIPT").filter(|p| !p.is_empty()) else { return };
+    let Some(path) = dilih_core::env::var_os("LARP_SETTINGS_SCRIPT").filter(|p| !p.is_empty()) else { return };
     let path = std::path::PathBuf::from(path);
     let steps = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| steps(&t)) {
         Ok(steps) => steps,
@@ -50,7 +50,7 @@ pub(super) fn start() {
         }
     };
     tracing::info!(path = %path.display(), steps = steps.len(), "settings script: played");
-    let after = std::env::var_os("LARP_SETTINGS_SCRIPT_AFTER").filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
+    let after = dilih_core::env::var_os("LARP_SETTINGS_SCRIPT_AFTER").filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
     let _ = std::thread::Builder::new().name("larp-settings-script".into()).spawn(move || {
         if let Some(flag) = after {
             while !flag.exists() {

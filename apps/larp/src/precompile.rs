@@ -17,7 +17,12 @@ pub fn run(paths: Vec<PathBuf>, used_only: bool, if_needed: bool, jobs: Option<u
     precompile::PROGRESS_LINES.store(progress, std::sync::atomic::Ordering::Relaxed);
     let cfg = larp_core::Config::load()?;
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
-    // As the game does: the replaced programs' blobs are of our code.
+    // settings.ini's `vignette`, as the run reads it (`run.rs`): Vignette Off is a rule of the
+    // translation, so what is prepared here is what the game will ask for.
+    if let Some(settings) = settings_file(&cfg.data_dir, &paths) {
+        larp_hle::settings::early_vignette(&settings);
+    }
+    // As the game does: with a replacement folder named, the replaced programs' blobs are of its code.
     shader_replace::open().map_err(anyhow::Error::msg)?;
     let jobs = precompile::jobs(jobs);
     let done = precompile::pipelines(used_only, if_needed, jobs, &files_stamp(&paths), || containers(&paths))
@@ -34,7 +39,22 @@ pub fn run(paths: Vec<PathBuf>, used_only: bool, if_needed: bool, jobs: Option<u
             done.cached
         );
     }
+    if let Some(validated) = precompile::validate::summary() {
+        println!("{validated}");
+    }
     Ok(())
+}
+
+/// The title's settings file in the data folder `data` (`larp_hle::runtime::Title::settings_file`,
+/// as the run finds it): the title's id from the `MicrosoftGame.config` of the first of `paths`
+/// (a folder, or a file's folder) that has one. `None` without a manifest that names an id.
+fn settings_file(data: &std::path::Path, paths: &[PathBuf]) -> Option<PathBuf> {
+    paths.iter().find_map(|path| {
+        let dir = if path.is_dir() { path.as_path() } else { path.parent()? };
+        let manifest = std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok()?;
+        let id = larp_hle::runtime::Title::from_manifest(&manifest).id;
+        (id != 0).then(|| data.join(format!("{id:08X}")).join("settings.ini"))
+    })
 }
 
 /// The files under `paths` the containers are read from, by name, size and
@@ -96,6 +116,28 @@ mod tests {
         std::fs::write(&f, b"three").unwrap();
         assert_ne!(files_stamp(&paths), first);
         assert_ne!(files_stamp(&[]), first);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod settings_file_tests {
+    use super::settings_file;
+
+    /// The settings file is the run's: `<data>\<title id>\settings.ini`, the id from the manifest
+    /// beside the game's files, whichever of them the launcher names.
+    #[test]
+    fn the_settings_file_is_found_from_the_games_files() {
+        let dir = std::env::temp_dir().join(format!("larp-precompile-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = std::path::Path::new("data");
+        let file = dir.join("shaders.rpf");
+        assert_eq!(settings_file(data, std::slice::from_ref(&file)), None, "no manifest");
+        std::fs::write(dir.join("MicrosoftGame.config"), "<Game><TitleId>7952987A</TitleId></Game>").unwrap();
+        let expected = Some(data.join("7952987A").join("settings.ini"));
+        assert_eq!(settings_file(data, std::slice::from_ref(&file)), expected, "a file's folder");
+        assert_eq!(settings_file(data, std::slice::from_ref(&dir)), expected, "the folder itself");
+        assert_eq!(settings_file(data, &[]), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

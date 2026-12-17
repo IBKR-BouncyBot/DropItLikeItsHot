@@ -102,7 +102,7 @@ namespace Larp
             Same("seed: the install and the user folder the same", Seed.Data(empty, empty, null).Lines.Count.ToString(), "0");
             // The launcher has the package's default settings.ini built in.
             string builtIn = Seed.BuiltInIni();
-            Same("seed: built-in settings.ini", (builtIn != null && builtIn.Contains("[picture]") && builtIn.Contains("rt_clarity")).ToString(), "True");
+            Same("seed: built-in settings.ini", (builtIn != null && builtIn.Contains("[picture]") && builtIn.Contains("frame_rate") && !builtIn.Contains("rt_clarity")).ToString(), "True");
         }
 
         // 1.4.0's data and cache in the user folder brought back into the install (owner 12-12): asked once, only when

@@ -622,9 +622,7 @@ const GREW_TWICE_MS: u64 = 60_000;
 fn upload_bound() -> u64 {
     static B: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *B.get_or_init(|| {
-        std::env::var("LARP_HEAP_AHEAD_UPLOAD_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
+        dilih_core::switch::num::<u64>("LARP_HEAP_AHEAD_UPLOAD_MB")
             .unwrap_or(1024)
             .clamp(256, 8192)
             << 20
@@ -636,7 +634,7 @@ fn upload_bound() -> u64 {
 fn upload_stock() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("LARP_HEAP_AHEAD_UPLOAD_HEAPS").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(4).min(64)
+        dilih_core::switch::num::<usize>("LARP_HEAP_AHEAD_UPLOAD_HEAPS").unwrap_or(4).min(64)
     })
 }
 
@@ -772,7 +770,7 @@ fn making_turn(kind: Kind) -> Option<MakingGuard> {
 fn ahead_mode() -> u8 {
     static M: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *M.get_or_init(|| {
-        let m = match std::env::var("LARP_HEAP_AHEAD").as_deref().map(str::trim) {
+        let m = match dilih_core::env::var("LARP_HEAP_AHEAD").as_deref().map(str::trim) {
             // On by default since 1.2.4: it won both interleaved pairs on the porch bench
             // (PERF-HA-*: 32.2 vs 31.2 and 34.4 vs 32.2 fps, 1.0/1.2 vs 2.8/1.8 long frames a minute).
             Ok("0") => 0,
@@ -1205,7 +1203,7 @@ const GRACE_MS: u64 = 10_000;
 fn give_back() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_HEAPS_GIVE_BACK").is_ok_and(|v| v.trim() == "0");
+        let on = dilih_core::switch::on("LARP_HEAPS_GIVE_BACK");
         tracing::info!(
             "LARP_HEAPS_GIVE_BACK={}: {}",
             u8::from(on),
@@ -1449,7 +1447,7 @@ const FR_FLUSH_MS: u64 = 5_000;
 fn free_ranges() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_HEAPS_FREE_RANGES").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_HEAPS_FREE_RANGES");
         if on {
             tracing::info!(
                 "LARP_HEAPS_FREE_RANGES=1: at {FR_PCT}% of the card's budget or more (and {} s after the memory watch's \
@@ -1575,7 +1573,7 @@ const BUD_FLUSH_MS: u64 = 2_000;
 fn heaps_budget() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_HEAPS_BUDGET").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_HEAPS_BUDGET");
         if on {
             tracing::info!(
                 "LARP_HEAPS_BUDGET=1: a card heap of placed buffers (geometry, ray tracing) made on demand past the card's \

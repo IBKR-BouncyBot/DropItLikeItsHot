@@ -84,65 +84,151 @@ pub(crate) fn translator_key() -> [u8; 32] {
 /// `LARP_` switch a translation reads, `larp_shader::SWITCHES`).
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
-    BUILD.get_or_init(|| {
-        let limit = larp_shader::emit::loop_limit();
-        if limit != larp_shader::emit::DEFAULT_LOOP_LIMIT {
-            tracing::info!(
-                limit,
-                "LARP_SHADER_LOOP_LIMIT: translated loops stop sooner"
-            );
+    BUILD.get_or_init(|| build_key(&[]))
+}
+
+/// [`build`] of the same run without `LARP_MESH_FOLD`: the key of a folded mesh program's
+/// plain twin ([`host_shader_unfolded`]), whose cache entries are those of a run with the
+/// switch unset.
+fn build_unfolded() -> &'static [u8; 32] {
+    static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
+    BUILD.get_or_init(|| build_key(&["LARP_MESH_FOLD"]))
+}
+
+/// [`build`] of the same run without the `LARP_LMB_*` pass switches: the key of a program's
+/// plain twin ([`host_shader_unlmb`]), whose cache entries are those of a run with the
+/// switches off (the ones on by default set to `0`, [`key_value`]).
+fn build_unlmb() -> &'static [u8; 32] {
+    static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
+    BUILD.get_or_init(|| build_key(&larp_shader::emit::LMB_SWITCHES))
+}
+
+/// [`build`] of the same run without `LARP_TILED_CB_LOCAL`: the key of the plain twin of one of
+/// its two programs ([`host_shader_unlocal`]), whose cache entries are those of a run with the
+/// switch off (`=0`, [`key_value`]).
+fn build_unlocal() -> &'static [u8; 32] {
+    static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
+    BUILD.get_or_init(|| build_key(&["LARP_TILED_CB_LOCAL"]))
+}
+
+/// [`build`] of the same run without `LARP_TABLE_WORDS`: the key of a program's plain twin
+/// ([`host_shader_unworded`]), whose cache entries are those of a run with the switch unset.
+fn build_unworded() -> &'static [u8; 32] {
+    static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
+    BUILD.get_or_init(|| build_key(&["LARP_TABLE_WORDS"]))
+}
+
+/// [`build`]'s key, with the switches of `unset` taken as unset.
+fn build_key(unset: &[&str]) -> [u8; 32] {
+    let limit = larp_shader::emit::loop_limit();
+    if limit != larp_shader::emit::DEFAULT_LOOP_LIMIT {
+        tracing::info!(
+            limit,
+            "LARP_SHADER_LOOP_LIMIT: translated loops stop sooner"
+        );
+    }
+    let mut hash = blake3::Hasher::new();
+    for source in larp_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
+        hash.update(&(source.len() as u64).to_le_bytes());
+        hash.update(source.as_bytes());
+    }
+    hash.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hash.update(&limit.to_le_bytes());
+    // So are the view heap's null slot (it differs by host GPU) and the
+    // null slot that ends the title's slots there (it follows from the
+    // host's own regions, `descriptor/host.rs`): a translation cached
+    // with another clamp must not be served.
+    crate::descriptor::host::probe_view_limit();
+    hash.update(&larp_shader::emit::view_heap_limit().to_le_bytes());
+    hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
+    // And whether the host runs waves of 32 (wave64 programs are made
+    // for them then), and the switches whose default is not what the
+    // environment says (the AMD switches, `LARP_LOOP_EXIT` and
+    // `LARP_JOIN_EDGES` as this host takes them): their names in
+    // `SWITCHES` below see only what the environment says. Also
+    // whether the host is NVIDIA's, whose graphics stages add the host's
+    // zero to their user-data rows (`larp_shader::emit::USER_ZERO`).
+    hash.update(&[
+        u8::from(larp_shader::emit::host_uses_wave32()),
+        u8::from(larp_shader::emit::nv_user_zero()),
+        u8::from(larp_shader::emit::bvh_fences()),
+        u8::from(larp_shader::emit::heap_first_lane()),
+        u8::from(larp_shader::emit::loop_exit()),
+        u8::from(larp_shader::emit::join_edges()),
+        u8::from(larp_shader::emit::mad64_carry_dwords()),
+        u8::from(larp_shader::emit::i64_compare_dwords()),
+    ]);
+    // And `LARP_NO_LIVE_QUADS` as this host takes it (on by default on AMD under Windows).
+    key_no_live_quads(&mut hash, larp_shader::emit::no_live_quads_key().as_deref());
+    // And whether its waves are all of one size, where the conservative translation
+    // leaves the wave-size pin out (`host_shader_conservative`).
+    hash.update(&[u8::from(larp_shader::emit::pin_droppable(32)), u8::from(larp_shader::emit::pin_droppable(64))]);
+    // So are the switches a translation reads: without them here a
+    // run with a translator switch set is served the translations an
+    // earlier run of the same executable cached with the switch unset.
+    let fold = larp_shader::emit::mesh_fold();
+    key_switches(&mut hash, &larp_shader::SWITCHES, |name| value_but(unset, name, |n| key_value(n, fold, |n| dilih_core::env::var_os(n))));
+    // And which clean-up passes ran over the translated code.
+    hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
+    *hash.finalize().as_bytes()
+}
+
+/// `value(name)`, but nothing for a switch of `unset`: a plain twin's key. Nothing is what
+/// [`key_value`] gives a switch that is off, also one that is on by default.
+fn value_but(unset: &[&str], name: &str, value: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    if unset.contains(&name) { None } else { value(name) }
+}
+
+/// What the key holds for switch `name`: what `value` gives (the environment), but for
+/// `LARP_MESH_FOLD` the form in force on this host (`fold`, `larp_shader::emit::mesh_fold`:
+/// its default is the host vendor's, and `1` is `dyn`), and nothing where it is off. So a
+/// folded translation and a plain one never share a key, whatever turned the fold on or
+/// off, and every plain one (unset on a card that does not fold, `off`, `0`, the plain
+/// twin's) has the key of a run with the switch unset before it had a default.
+///
+/// Likewise the on/off switches of [`KEYED_IN_FORCE`], on by default since the rework's second
+/// candidates: `1` where the switch is on (unset or an on word), nothing where it is off; and
+/// `LARP_FMA_SPLIT_ONLY` as `larp_shader::emit::fma_split_only_key` gives it (`1` for its
+/// default list, nothing where it is off). So unset and `=1` share their translations, and
+/// a run with one of them `=0`, or a plain twin that leaves it out ([`value_but`]), has the
+/// key it had with the switch unset while that was off.
+fn key_value(
+    name: &str,
+    fold: Option<larp_shader::emit::MeshFoldMode>,
+    value: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    if name == "LARP_MESH_FOLD" {
+        fold.map(|mode| mode.word().into())
+    } else if KEYED_IN_FORCE.contains(&name) {
+        let on = dilih_core::switch::find(name).is_some_and(|s| s.on_for(value(name).as_deref()));
+        on.then(|| "1".into())
+    } else if name == "LARP_FMA_SPLIT_ONLY" {
+        match value(name) {
+            // (a value that is not text names no program and is no off word: kept as it is)
+            Some(v) if v.to_str().is_none() => Some(v),
+            v => larp_shader::emit::fma_split_only_key(v.as_deref().and_then(|v| v.to_str())).map(Into::into),
         }
-        let mut hash = blake3::Hasher::new();
-        for source in larp_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
-            hash.update(&(source.len() as u64).to_le_bytes());
-            hash.update(source.as_bytes());
+    } else {
+        value(name)
+    }
+}
+
+/// The on/off switches of the key that are on by default and keyed by whether they are on
+/// ([`key_value`]), not by the environment's text.
+const KEYED_IN_FORCE: [&str; 5] =
+    ["LARP_TILED_CB_LOCAL", "LARP_LMB_FLM3", "LARP_LMB_FLM3_CLASS", "LARP_LMB_GUARD_SELECTS", "LARP_SHIFTED_RAW"];
+
+/// The part of [`build`]'s key for the switches a translation reads: each of `names`, in
+/// their order, with what `value` gives for it (the environment; nothing when unset).
+fn key_switches(hash: &mut blake3::Hasher, names: &[&str], value: impl Fn(&str) -> Option<std::ffi::OsString>) {
+    for name in names {
+        hash.update(name.as_bytes());
+        hash.update(b"=");
+        if let Some(value) = value(name) {
+            hash.update(value.as_encoded_bytes());
         }
-        hash.update(env!("CARGO_PKG_VERSION").as_bytes());
-        hash.update(&limit.to_le_bytes());
-        // So are the view heap's null slot (it differs by host GPU) and the
-        // null slot that ends the title's slots there (it follows from the
-        // host's own regions, `descriptor/host.rs`): a translation cached
-        // with another clamp must not be served.
-        crate::descriptor::host::probe_view_limit();
-        hash.update(&larp_shader::emit::view_heap_limit().to_le_bytes());
-        hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
-        // And whether the host runs waves of 32 (wave64 programs are made
-        // for them then), and the switches whose default is not what the
-        // environment says (the AMD switches, `LARP_LOOP_EXIT` and
-        // `LARP_JOIN_EDGES` as this host takes them): their names in
-        // `SWITCHES` below see only what the environment says. Also
-        // whether the host is NVIDIA's, whose graphics stages add the host's
-        // zero to their user-data rows (`larp_shader::emit::USER_ZERO`).
-        hash.update(&[
-            u8::from(larp_shader::emit::host_uses_wave32()),
-            u8::from(larp_shader::emit::nv_user_zero()),
-            u8::from(larp_shader::emit::bvh_fences()),
-            u8::from(larp_shader::emit::heap_first_lane()),
-            u8::from(larp_shader::emit::loop_exit()),
-            u8::from(larp_shader::emit::join_edges()),
-            u8::from(larp_shader::emit::mad64_carry_dwords()),
-            u8::from(larp_shader::emit::i64_compare_dwords()),
-        ]);
-        // And `LARP_NO_LIVE_QUADS` as this host takes it (on by default on AMD under Windows).
-        key_no_live_quads(&mut hash, larp_shader::emit::no_live_quads_key().as_deref());
-        // And whether its waves are all of one size, where the conservative translation
-        // leaves the wave-size pin out (`host_shader_conservative`).
-        hash.update(&[u8::from(larp_shader::emit::pin_droppable(32)), u8::from(larp_shader::emit::pin_droppable(64))]);
-        // So are the switches a translation reads: without them here a
-        // run with a translator switch set is served the translations an
-        // earlier run of the same executable cached with the switch unset.
-        for name in larp_shader::SWITCHES {
-            hash.update(name.as_bytes());
-            hash.update(b"=");
-            if let Some(value) = std::env::var_os(name) {
-                hash.update(value.as_encoded_bytes());
-            }
-            hash.update(&[0]);
-        }
-        // And which clean-up passes ran over the translated code.
-        hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
-        *hash.finalize().as_bytes()
-    })
+        hash.update(&[0]);
+    }
 }
 
 /// The part of [`build`]'s key for `LARP_NO_LIVE_QUADS` (`larp_shader::emit::no_live_quads_key`):
@@ -204,22 +290,90 @@ pub(crate) fn key_hex() -> String {
 /// precompile` over the game's files); whether it translates.
 pub fn translate_into_cache(container: &[u8]) -> bool {
     crate::descriptor::host::probe_view_limit();
-    host_shader(container).is_ok()
+    let translated = host_shader(container);
+    if let Ok(host) = &translated {
+        // (`larp precompile --validate`; the program by the hash the translator's own lines name)
+        crate::pipeline::precompile::validate::check(&host.dxil, host.stage == larp_shader::HwStage::Cs, || {
+            let h = u64::from_be_bytes(blake3::hash(container).as_bytes()[..8].try_into().expect("8 bytes"));
+            format!("{h:016x} {:?}", host.stage)
+        });
+    }
+    translated.is_ok()
 }
 
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
+    translation(container, "shader.dxil", build(), translate_said)
+}
+
+/// [`host_shader`] of a mesh program for one pixel program it is drawn with, keeping only the
+/// arbitrary outputs `keep` names (`LARP_MESH_PRUNE_OUTPUTS`, `crate::pipeline::meshprune`):
+/// an entry of its own, keyed by the build's key and the kept outputs (what the pixel
+/// program's inputs leave of the mesh program's outputs).
+/// `pixel`: of a pixel program, keeping only the arbitrary inputs `keep` names.
+pub(crate) fn host_shader_pruned(
+    container: &[u8],
+    keep: &larp_shader::emit::MeshKeep,
+    pixel: bool,
+) -> Result<HostShader, String> {
+    let build = build_pruned(build(), keep, pixel);
     let translate = |c: &[u8]| {
-        let r = larp_shader::emit::translate(c).map_err(|e| e.to_string());
-        // (logged when translated, not on a cache hit: a translator change translates again)
-        if r.is_ok() && larp_shader::emit::last_approximate() {
-            let h = u64::from_be_bytes(blake3::hash(c).as_bytes()[..8].try_into().expect("8 bytes"));
-            tracing::info!(program = format!("{h:016x}"), "shader: wave64 program in an approximate 32-lane form (each half-wave its own wave-wide results)");
+        if pixel {
+            larp_shader::emit::with_pixel_inputs_kept(keep, || translate_said(c))
+        } else {
+            larp_shader::emit::with_mesh_outputs_kept(keep, || translate_said(c))
         }
-        r
     };
-    translation(container, "shader.dxil", translate)
+    translation(container, "shader.dxil", &build, translate)
+}
+
+/// [`build`]'s key for a pruned translation keeping `keep` ([`host_shader_pruned`]).
+fn build_pruned(build: &[u8; 32], keep: &larp_shader::emit::MeshKeep, pixel: bool) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(build);
+    hash.update(if pixel { b"LARP_MESH_PRUNE_OUTPUTS inputs kept=" } else { b"LARP_MESH_PRUNE_OUTPUTS kept=" });
+    hash.update(keep.key().as_bytes());
+    *hash.finalize().as_bytes()
+}
+
+/// [`host_shader`] as a run without `LARP_TABLE_WORDS` makes and keys it: the plain twin of a
+/// compute program translated with words (`LARP_TABLE_WORDS_LIVE`).
+pub(crate) fn host_shader_unworded(container: &[u8]) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| larp_shader::emit::binding::without_words(|| translate_said(c));
+    translation(container, "shader.dxil", build_unworded(), translate)
+}
+
+/// [`host_shader`] as a run without `LARP_MESH_FOLD` makes and keys it: the plain twin of a
+/// folded mesh program (`LARP_MESH_FOLD_LIVE`).
+pub(crate) fn host_shader_unfolded(container: &[u8]) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| larp_shader::emit::without_mesh_fold(|| translate_said(c));
+    translation(container, "shader.dxil", build_unfolded(), translate)
+}
+
+/// [`host_shader`] as a run without `LARP_TILED_CB_LOCAL` makes and keys it (the build's key
+/// and the program's own rules): the plain twin of one of the switch's two programs
+/// (`LARP_TILED_CB_LOCAL_LIVE`).
+pub(crate) fn host_shader_unlocal(container: &[u8]) -> Result<HostShader, String> {
+    use larp_shader::emit::without_tiled_cb_local as plain;
+    plain(|| translation(container, "shader.dxil", build_unlocal(), |c: &[u8]| plain(|| translate_said(c))))
+}
+
+/// [`host_shader`] as a run without the `LARP_LMB_*` pass switches makes and keys it: the
+/// plain twin of a program those passes changed (`LARP_LMB_PASSES_LIVE`).
+pub(crate) fn host_shader_unlmb(container: &[u8]) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| larp_shader::emit::without_lmb(|| translate_said(c));
+    translation(container, "shader.dxil", build_unlmb(), translate)
+}
+
+fn translate_said(c: &[u8]) -> Result<HostShader, String> {
+    let r = larp_shader::emit::translate(c).map_err(|e| e.to_string());
+    // (logged when translated, not on a cache hit: a translator change translates again)
+    if r.is_ok() && larp_shader::emit::last_approximate() {
+        let h = u64::from_be_bytes(blake3::hash(c).as_bytes()[..8].try_into().expect("8 bytes"));
+        tracing::info!(program = format!("{h:016x}"), "shader: wave64 program in an approximate 32-lane form (each half-wave its own wave-wide results)");
+    }
+    r
 }
 
 /// The quad mask variant of a pixel program's translation
@@ -227,19 +381,20 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
 /// is one: an entry of its own, beside the program's translation.
 pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| larp_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
-    translation(container, "shader-quad-mask.dxil", translate)
+    translation(container, "shader-quad-mask.dxil", build(), translate)
 }
 
 /// The conservative translation (`larp_shader::emit::translate_conservative`), for the retry
 /// after the host refused a compute program's pipeline: an entry of its own.
 pub(crate) fn host_shader_conservative(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| larp_shader::emit::translate_conservative(c).map_err(|e| e.to_string());
-    translation(container, "shader-conservative.dxil", translate)
+    translation(container, "shader-conservative.dxil", build(), translate)
 }
 
 fn translation(
     container: &[u8],
     id: &'static str,
+    build: &[u8; 32],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
     interp_report_start();
@@ -247,7 +402,7 @@ fn translation(
         Some(cache) => cached(
             cache,
             id,
-            build(),
+            build,
             larp_shader::emit::host_uses_wave32(),
             larp_shader::emit::differs_by_diagnostics(container),
             &larp_shader::emit::rules_for(container),
@@ -551,6 +706,27 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     })
 }
 
+/// A pruned translation's key (`LARP_MESH_PRUNE_OUTPUTS`) is the build's key with the kept
+/// outputs: never the plain one's, one of its own for each kept list, the same for the same.
+#[cfg(test)]
+#[test]
+fn a_pruned_translations_key_is_its_kept_outputs() {
+    use larp_shader::emit::MeshKeep;
+    let build = [7u8; 32];
+    let none = build_pruned(&build, &MeshKeep::default(), false);
+    let some = build_pruned(&build, &MeshKeep::of([("TEXCOORD", 0), ("COLOR", 1)]), false);
+    let same = build_pruned(&build, &MeshKeep::of([("color", 1), ("texcoord", 0)]), false);
+    let other = build_pruned(&build, &MeshKeep::of([("TEXCOORD", 0)]), false);
+    assert_ne!(none, build);
+    assert_ne!(some, build);
+    assert_ne!(none, some);
+    assert_eq!(some, same);
+    assert_ne!(some, other);
+    assert_ne!(build_pruned(&[8u8; 32], &MeshKeep::default(), false), none);
+    // (a pixel program's inputs kept: never a mesh program's entry of the same list)
+    assert_ne!(build_pruned(&build, &MeshKeep::of([("TEXCOORD", 0)]), true), other);
+}
+
 #[cfg(test)]
 #[path = "../../larp-shader/tests/page_boundaries/dispatch.rs"]
 mod page_boundary;
@@ -614,4 +790,210 @@ fn the_key_differs_by_the_effective_no_live_quads() {
     assert_ne!(off, list);
     assert_ne!(all, list);
     assert_eq!(all, key(Some("all")));
+}
+
+/// `larp_shader::SWITCHES` as larp 1.4.1 kept it by hand, in its order: the list the shader
+/// cache's key was made from before the registry.
+#[cfg(test)]
+#[rustfmt::skip]
+const SWITCHES_1_4_1: &[&str] = &[
+    "LARP_BARRIER_UAV",
+    "LARP_BFE_NATIVE",
+    "LARP_BVH_FENCES",
+    "LARP_COLOUR_GUARD",
+    "LARP_CVT_SATURATE",
+    "LARP_DXIL_EXACT",
+    "LARP_DXIL_OPT",
+    "LARP_DXIL_SALT",
+    "LARP_EXCHANGE_OPT",
+    "LARP_EXEC_LOAD_SKIPS",
+    "LARP_FAST_FP",
+    "LARP_F16_HOST_ROUND",
+    "LARP_F16_NATIVE",
+    "LARP_FMA_SPLIT",
+    "LARP_HEAP_FIRST_LANE",
+    "LARP_HEAP_INDEX_GUARD",
+    "LARP_I64_COMPARE_DWORDS",
+    "LARP_INTERP_HIGH_HALF",
+    "LARP_ISA_EXACT",
+    "LARP_JOIN_EDGES",
+    "LARP_LDS_ONE_HALF",
+    "LARP_LEGACY_FINITE",
+    "LARP_LEGACY_MUL",
+    "LARP_LEGACY_NEUTRAL",
+    "LARP_LOOP_EXIT",
+    "LARP_LOOP_REPORT",
+    "LARP_MAD64_CARRY_DWORDS",
+    "LARP_MESH_EDGE_FLAGS",
+    "LARP_MESH_EXACT",
+    "LARP_MINMAX_NONZERO",
+    "LARP_MOVREL_WATERFALL",
+    "LARP_NAN_COUNT",
+    "LARP_NAN_EXACT",
+    "LARP_NAN_SCRUB",
+    "LARP_NO_LIVE_QUADS",
+    "LARP_NV_USER_ZERO",
+    "LARP_RCP_ROUNDED",
+    "LARP_RT_TMIN_BIAS",
+    "LARP_RT_TMIN_CLAMP",
+    "LARP_SHADER_D2",
+    "LARP_SHADER_FLAGS_EXACT",
+    "LARP_SHADER_LOOP_LIMIT",
+    "LARP_SHADER_OPT",
+    "LARP_SMEM_VEC",
+    "LARP_TILED_GUARD",
+    "LARP_TILE_ALLOC_PATCH",
+    "LARP_TILE_BALANCE_CAP",
+    "LARP_UNSPILL_FALLBACK",
+    "LARP_VODKA_PASSES",
+    "LARP_W32_DST_READS",
+];
+
+/// The registry's list is the old list, name for name and in its order, and the key made
+/// from it is the key the old loop made, whatever the environment says.
+#[cfg(test)]
+#[test]
+fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
+    // Key switches added after 1.4.1 come after its list, in this order.
+    const ADDED_SINCE_1_4_1: &[&str] = &[
+        "LARP_BINDING_PLAN",
+        "LARP_TABLE_WORDS",
+        "LARP_SIGNATURE_VALID",
+        "LARP_MESH_FOLD",
+        "LARP_TILED_CB_LOCAL",
+        "LARP_LMB_PASSES",
+        "LARP_LMB_DOM_LOADS",
+        "LARP_LMB_LOOP_READS",
+        "LARP_LMB_SINK",
+        "LARP_LMB_BOUNDED_LOOPS",
+        "LARP_LMB_FLM3",
+        "LARP_FMA_SPLIT_ONLY",
+        "LARP_LMB_FLM3_CLASS",
+        "LARP_LMB_GUARD_SELECTS",
+        "LARP_SHIFTED_RAW",
+        "LARP_NATIVE_RULES",
+        "LARP_NATIVE_RT_SITES",
+        "LARP_MESH_STRICT_TRI",
+        "LARP_MERGE_TABLE_LOADS",
+        "LARP_NATIVE_CLASS_TESTS",
+    ];
+    // (the switches a plain twin's key leaves out are all among them)
+    assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);
+    assert!(larp_shader::emit::LMB_SWITCHES.iter().all(|s| ADDED_SINCE_1_4_1.contains(s)));
+    assert_eq!(&larp_shader::SWITCHES[..SWITCHES_1_4_1.len()], SWITCHES_1_4_1);
+    assert_eq!(&larp_shader::SWITCHES[SWITCHES_1_4_1.len()..], ADDED_SINCE_1_4_1);
+    let environments: [&[(&str, &str)]; 5] = [
+        &[],
+        &[("LARP_SHADER_OPT", "0")],
+        &[("LARP_FAST_FP", "1"), ("LARP_F16_NATIVE", " 1 "), ("LARP_LEGACY_MUL", "fast")],
+        &[("LARP_NO_LIVE_QUADS", "all"), ("LARP_DXIL_SALT", ""), ("LARP_W32_DST_READS", "0"), ("LARP_BARRIER_UAV", "1")],
+        &[("LARP_TILE_BALANCE_CAP", "64"), ("LARP_VODKA_PASSES", "a,b"), ("LARP_ANISO_16", "1")],
+    ];
+    for environment in environments {
+        let value = |name: &str| environment.iter().find(|(n, _)| *n == name).map(|(_, v)| std::ffi::OsString::from(v));
+        // The loop of 1.4.1, word for word, over its list.
+        let mut old = blake3::Hasher::new();
+        for name in SWITCHES_1_4_1.iter().chain(ADDED_SINCE_1_4_1) {
+            old.update(name.as_bytes());
+            old.update(b"=");
+            if let Some(value) = value(name) {
+                old.update(value.as_encoded_bytes());
+            }
+            old.update(&[0]);
+        }
+        let mut new = blake3::Hasher::new();
+        key_switches(&mut new, &larp_shader::SWITCHES, value);
+        assert_eq!(new.finalize(), old.finalize(), "{environment:?}");
+    }
+}
+
+/// A plain twin's key (`LARP_TABLE_WORDS_LIVE`, `LARP_MESH_FOLD_LIVE`, `LARP_TILED_CB_LOCAL_LIVE`,
+/// `LARP_LMB_PASSES_LIVE`) is the key of the same run without its switches, and not the run's own.
+#[cfg(test)]
+#[test]
+fn a_twins_key_is_the_key_without_its_switches() {
+    let key = |environment: &[(&str, &str)], unset: &[&str]| {
+        let value = |name: &str| environment.iter().find(|(n, _)| *n == name).map(|(_, v)| std::ffi::OsString::from(v));
+        let mut hash = blake3::Hasher::new();
+        key_switches(&mut hash, &larp_shader::SWITCHES, |name| value_but(unset, name, |n| key_value(n, None, value)));
+        hash.finalize()
+    };
+    let lmb: &[&str] = &larp_shader::emit::LMB_SWITCHES;
+    // The switches on by default, turned off: the environment every twin's key is compared in
+    // but for its own switches.
+    const OFF: [(&str, &str); 6] = [
+        ("LARP_TILED_CB_LOCAL", "0"),
+        ("LARP_LMB_FLM3", "0"),
+        ("LARP_LMB_FLM3_CLASS", "0"),
+        ("LARP_LMB_GUARD_SELECTS", "0"),
+        ("LARP_SHIFTED_RAW", "0"),
+        ("LARP_FMA_SPLIT_ONLY", "0"),
+    ];
+    let off = |more: &[(&'static str, &'static str)]| [&OFF[..], more].concat();
+    // With nothing set: the twin's key is that of the run with the twin's switches `=0`, and
+    // not the run's own, where its switches are on by default.
+    assert_eq!(key(&[], &["LARP_TILED_CB_LOCAL"]), key(&[("LARP_TILED_CB_LOCAL", "0")], &[]));
+    assert_ne!(key(&[], &["LARP_TILED_CB_LOCAL"]), key(&[], &[]));
+    let lmb_off: &[(&str, &str)] = &[("LARP_LMB_FLM3", "off"), ("LARP_LMB_FLM3_CLASS", "0"), ("LARP_LMB_GUARD_SELECTS", "0")];
+    assert_eq!(key(&[], lmb), key(lmb_off, &[]));
+    assert_ne!(key(&[], lmb), key(&[], &[]));
+    // Unset and `=1` are one key; `=0` is another, and it is the key the switch had unset
+    // while it was off by default (nothing in the key).
+    for (name, _) in OFF {
+        assert_eq!(key(&[(name, "1")], &[]), key(&[], &[]), "{name}");
+        assert_ne!(key(&[(name, "0")], &[]), key(&[], &[]), "{name}");
+    }
+    let raw = |environment: &[(&str, &str)]| {
+        let mut hash = blake3::Hasher::new();
+        key_switches(&mut hash, &larp_shader::SWITCHES, |name| environment.iter().find(|(n, _)| *n == name).map(|(_, v)| std::ffi::OsString::from(v)));
+        hash.finalize()
+    };
+    assert_eq!(key(&OFF, &[]), raw(&[]));
+    // (`LARP_MESH_FOLD` is keyed by its form in force, `the_fold_in_force_keys_the_cache`.)
+    let sets: [(&[&str], &[(&str, &str)]); 5] = [
+        (&["LARP_TABLE_WORDS"], &[("LARP_FAST_FP", "1"), ("LARP_TABLE_WORDS", "cs-free")]),
+        (&["LARP_TILED_CB_LOCAL"], &[("LARP_FAST_FP", "1"), ("LARP_TILED_CB_LOCAL", "1")]),
+        (lmb, &[("LARP_FAST_FP", "1"), ("LARP_LMB_PASSES", "all")]),
+        (lmb, &[("LARP_FAST_FP", "1"), ("LARP_LMB_SINK", "1"), ("LARP_LMB_FLM3", "1")]),
+        (lmb, &[("LARP_FAST_FP", "1"), ("LARP_LMB_FLM3", "1"), ("LARP_LMB_FLM3_CLASS", "1"), ("LARP_LMB_GUARD_SELECTS", "1")]),
+    ];
+    let without: &[(&str, &str)] = &[("LARP_FAST_FP", "1")];
+    for (unset, with) in sets {
+        let (with, without) = (off(with), off(without));
+        // (a later entry of the same name is not read: `with`'s own come first)
+        let with: Vec<_> = with.iter().rev().copied().collect();
+        assert_eq!(key(&with, unset), key(&without, &[]));
+        assert_eq!(key(&without, unset), key(&without, &[]));
+        assert_ne!(key(&with, &[]), key(&without, &[]));
+    }
+}
+
+/// `LARP_MESH_FOLD` is keyed by the form in force on the host, not by the environment: unset
+/// on an NVIDIA card (folded) has another key than unset on Intel's, AMD's or an unknown card
+/// and than `off` on NVIDIA's (plain, all one key: that of the plain twin); `1` is `dyn`.
+#[cfg(test)]
+#[test]
+fn the_fold_in_force_keys_the_cache() {
+    use larp_shader::emit::mesh_fold_for;
+    let key = |asked: Option<&str>, vendor: u32, unset: &[&str]| {
+        let value = |name: &str| (name == "LARP_MESH_FOLD").then_some(asked).flatten().map(std::ffi::OsString::from);
+        let mut hash = blake3::Hasher::new();
+        key_switches(&mut hash, &larp_shader::SWITCHES, |name| value_but(unset, name, |n| key_value(n, mesh_fold_for(asked, vendor), value)));
+        hash.finalize()
+    };
+    let (nvidia, intel, amd) = (0x10DE, 0x8086, 0x1002);
+    let folded = key(None, nvidia, &[]);
+    let plain = key(None, intel, &[]);
+    assert_ne!(folded, plain);
+    for (asked, vendor) in [(None, amd), (None, 0), (Some("off"), nvidia), (Some("0"), nvidia), (Some("off"), intel)] {
+        assert_eq!(key(asked, vendor, &[]), plain, "{asked:?} on {vendor:#x}");
+    }
+    // The plain twin of a folded program, on a card that folds by default and where asked.
+    assert_eq!(key(None, nvidia, &["LARP_MESH_FOLD"]), plain);
+    assert_eq!(key(Some("dyn"), intel, &["LARP_MESH_FOLD"]), plain);
+    for (asked, vendor) in [(Some("dyn"), nvidia), (Some("1"), nvidia), (Some("dyn"), intel), (Some("1"), amd)] {
+        assert_eq!(key(asked, vendor, &[]), folded, "{asked:?} on {vendor:#x}");
+    }
+    assert_ne!(key(Some("v1"), nvidia, &[]), folded);
+    assert_ne!(key(Some("v1"), nvidia, &[]), plain);
 }

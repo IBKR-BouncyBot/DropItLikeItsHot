@@ -21,8 +21,8 @@
 # The same sources as package\bin\licenses\SOURCES.txt. Downloads are kept in -Cache and not fetched again.
 # FSR's and DLSS's files are pinned by SHA-256 and must be signed by AMD / NVIDIA; the fonts are pinned by SHA-256.
 #
-# The replacement shaders are not part of it: they are compiled by the build, from LARP_SHADERS_DIR
-# (README, Building). The script ends with a warning when target\shader-replace holds none.
+# Replacement shaders are not part of it, and larp needs none (docs\dev\NATIVE-RULES.md): a research build
+# compiles them from LARP_SHADERS_DIR and a run reads them only with LARP_SHADER_REPLACE=<folder>.
 #
 # It always fetches all of them.
 #
@@ -196,13 +196,6 @@ Write-Host "fonts     $fontsDir (pinned)"
 # --- what larp.exe will find ------------------------------------------------
 $exe = Join-Path $Target 'larp.exe'
 if (-not (Test-Path $exe)) { Write-Warning "no $exe yet: build it (cargo build --release -p larp)" }
-$replace = Join-Path (Split-Path $Target -Parent) 'shader-replace'
-$count = @(Get-ChildItem $replace -Filter *.dxil -ErrorAction SilentlyContinue).Count
-if ($count -eq 0) {
-    Write-Warning "no compiled replacement shaders in ${replace}: set LARP_SHADERS_DIR to the folder holding their replace\ and build again (their sources are not in the repository)"
-} else {
-    Write-Host "shaders   $count compiled in $replace"
-}
 # larp reads FSR and DLSS only from the folders these name (D3D12\ and SDL3.dll it finds beside itself).
 $envLines = @()
 if (Test-Path (Join-Path $fsrDir 'amd_fidelityfx_loader_dx12.dll')) { $envLines += "`$env:LARP_FSR_PATH  = '$fsrDir'" }

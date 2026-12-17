@@ -21,6 +21,11 @@ larp-formats = { path = "crates/larp-formats" }
 larp-pipeline = { path = "crates/larp-pipeline" }
 larp-game = { path = "crates/larp-game" }
 larp-tracy = { path = "crates/larp-tracy" }
+# The dilih engine's crates, growing beside the larp crates; empty so far.
+dilih-core = { path = "crates/dilih-core" }
+dilih-stats = { path = "crates/dilih-stats" }
+dilih-abi = { path = "crates/dilih-abi" }
+dilih-pipeline = { path = "crates/dilih-pipeline" }
 
 # External crates
 anyhow = "1.0.104"

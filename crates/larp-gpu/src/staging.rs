@@ -47,7 +47,7 @@ const IDLE_MS: u64 = 5_000;
 pub(crate) fn trim_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("LARP_UPLOAD_TRIM").is_some_and(|v| v == "1");
+        let on = dilih_core::switch::on("LARP_UPLOAD_TRIM");
         tracing::info!(on, "upload arenas idle 5 s given back (LARP_UPLOAD_TRIM)");
         on
     })

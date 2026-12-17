@@ -52,7 +52,7 @@ namespace Larp
                 Help = "The game's own settings for the Series X: High ray-tracing structures, Medium global illumination, full textures.",
                 Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto") },
                 Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "default") } },
-            // dilih-stable's own: the settings the benches run (owner 12-13: "match the vodka bench"): the Series X's
+            // dilih-stable's own: the settings the benches run (owner 12-13): the Series X's
             // settings with larp's Low soft shadows and the ray-tracing structures at Low, the game's own RT denoisers,
             // DLSS at Quality without sharpening or Ray Reconstruction, no frame generation. Pacing stays Off (the
             // player's default since 1.4.1; the benches' Cap is the harness's). Reflex is left at its default, which is off without
@@ -60,7 +60,7 @@ namespace Larp
             // The tests check each row against its default, but Upscaler quality.
             new ConsolePreset { Id = "dilih", Label = "dilih",
                 Help = "dilih: the settings dilih-stable is tested and tuned with on our PCs (Quality upscaling, Low soft shadows and ray-tracing structures).",
-                Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto"), P("rt_clarity", "off"),
+                Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto"),
                     P("pacing", "off"), P("upscaler_mode", "quality"), P("sharpening", "off"), P("rr", "off"), P("framegen", "off") },
                 Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "low"), P("bvh_quality", "low"),
                     P("reflex", "default") } },
@@ -68,8 +68,8 @@ namespace Larp
                 Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto") },
                 Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "default") } },
             // Series X plus global illumination High, the structures Ultra and distant-light shadows on (the Ray tracing
-            // row's Ultra: sun and lamp shadows Low, moving shadows on). Not raised: the sun's and lamps' (held at Low;
-            // known issues above), soft shadows (larp's Low), textures (full is the top).
+            // row's Ultra: sun and lamp shadows Low, moving shadows on). Not raised: the sun's and lamps' (Low in every
+            // preset; known issues above), soft shadows (larp's Low), textures (full is the top).
             new ConsolePreset { Id = "ps5pro", Label = "PS5 Pro", Help = PlayStationHelp,
                 Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "ultra") },
                 Ini = new string[][] { P("global_illumination_quality", "high"), P("shadow_soft_shadows", "default") } },
@@ -223,10 +223,9 @@ namespace Larp
         // larp, which runs each console's own); when one does, it goes here.
         public static string Of(Opt o, Store s) { return o.Otherwise; }
 
-        // Whether row `o` is not at its default (its dot). A row the player cannot change (held, or of one value) has none.
+        // Whether row `o` is not at its default (its dot).
         public static bool Moved(Opt o, Store s)
         {
-            if (o.Locked && !Settings.Dev(s)) return false;
             return o.Of(s) != Of(o, s);
         }
 
@@ -235,10 +234,9 @@ namespace Larp
         public static List<string> ResetPage(Store s, IEnumerable<Opt> rows)
         {
             List<string> changed = new List<string>();
-            bool dev = Settings.Dev(s);
             foreach (Opt o in rows)
             {
-                if (o.Disabled != null || !Settings.ShownIn(o, s) || o.Shown(dev) == null) continue;
+                if (o.Disabled != null || !Settings.ShownIn(o, s)) continue;
                 if (!Moved(o, s)) continue;
                 s.Set(o.Key, Of(o, s));
                 changed.Add(o.Label);

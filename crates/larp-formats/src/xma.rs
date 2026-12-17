@@ -2430,7 +2430,7 @@ mod tests {
     #[test]
     #[ignore = "needs streams outside the repository"]
     fn walks_saved_streams() {
-        let dir = std::env::var("LARP_XMA_STREAMS").unwrap();
+        let dir = dilih_core::env::var("LARP_XMA_STREAMS").unwrap();
         let mut bad = 0;
         let mut streams = 0;
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -2475,7 +2475,7 @@ mod tests {
     #[test]
     #[ignore = "needs reference files outside the repository"]
     fn matches_a_reference_decoder() {
-        let dir = std::path::PathBuf::from(std::env::var("LARP_XMA_REFERENCE").unwrap());
+        let dir = std::path::PathBuf::from(dilih_core::env::var("LARP_XMA_REFERENCE").unwrap());
         for (name, channels) in [("mono", 1), ("stereo", 2)] {
             let data = std::fs::read(dir.join(format!("{name}.xmadata"))).unwrap();
             let reference: Vec<i16> = std::fs::read(dir.join(format!("{name}.ref")))

@@ -224,8 +224,8 @@ fn tier(device: &ID3D12Device) -> i32 {
     // mapping node` and `gpu_vaspace.c:1846/4155` asserts: the GPU virtual address space
     // map/unmap paths that vkd3d's sparse binding (UpdateTileMappings -> vkQueueBindSparse)
     // drives at every chunk map/unmap. Whole buffers take no such path.
-    let no_sparse = match std::env::var("LARP_WINE_NO_SPARSE") {
-        Ok(v) => v != "0",
+    let no_sparse = match dilih_core::env::var("LARP_WINE_NO_SPARSE") {
+        Ok(v) => dilih_core::switch::value_on("LARP_WINE_NO_SPARSE", Some(v.as_ref())),
         Err(_) => crate::host::on_wine(),
     };
     if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && no_sparse {
@@ -238,7 +238,7 @@ fn tier(device: &ID3D12Device) -> i32 {
         TIER.store(tier, Ordering::Relaxed);
         return tier;
     }
-    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && std::env::var_os("LARP_RT_WHOLE").is_some() {
+    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && dilih_core::switch::on("LARP_RT_WHOLE") {
         tracing::info!(
             tier,
             "LARP_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
@@ -574,11 +574,7 @@ pub(crate) fn send(host: &crate::host::Host) {
 /// `LARP_TILES_AFTER_COPIES=0`.
 fn tiles_after_copies() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| tiles_after_copies_of(std::env::var("LARP_TILES_AFTER_COPIES").ok().as_deref()))
-}
-
-fn tiles_after_copies_of(value: Option<&str>) -> bool {
-    value.is_none_or(|v| v.trim() != "0")
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_TILES_AFTER_COPIES"))
 }
 
 /// `ops` on `queue`: one `UpdateTileMappings` a buffer and heap (to NULL: a buffer).
@@ -656,7 +652,7 @@ pub(crate) fn counts(class: Class) -> Counts {
 
 #[cfg(test)]
 mod span_tests {
-    use super::{round_up_to_chunk, span_chunks, tiles_after_copies_of};
+    use super::{round_up_to_chunk, span_chunks};
 
     #[test]
     fn rounds_nonempty_width_without_overflow() {
@@ -679,12 +675,5 @@ mod span_tests {
     fn overflowing_span_end_saturates_at_buffer_end() {
         assert_eq!(span_chunks(16, 4, 15, u64::MAX), Some((3, 3)));
         assert_eq!(span_chunks(16, 4, 8, u64::MAX), Some((2, 3)));
-    }
-
-    #[test]
-    fn tiles_wait_for_copies_unless_turned_off() {
-        assert!(tiles_after_copies_of(None));
-        assert!(tiles_after_copies_of(Some("1")));
-        assert!(!tiles_after_copies_of(Some(" 0 ")));
     }
 }

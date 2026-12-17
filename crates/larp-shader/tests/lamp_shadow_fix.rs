@@ -19,7 +19,7 @@ use std::path::PathBuf;
 
 /// The variant of program `hash`, or `None` where the folder is not there to read.
 fn variant(hash: &str) -> Option<String> {
-    let dir = PathBuf::from(std::env::var_os("LARP_SHADERS_DIR").filter(|d| !d.is_empty())?).join("replace-lamp");
+    let dir = PathBuf::from(dilih_core::env::var_os("LARP_SHADERS_DIR").filter(|d| !d.is_empty())?).join("replace-lamp");
     if !dir.is_dir() {
         eprintln!("{}: not there, nothing read", dir.display());
         return None;

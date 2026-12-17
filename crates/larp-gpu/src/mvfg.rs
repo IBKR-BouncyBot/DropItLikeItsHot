@@ -98,7 +98,7 @@ mod hdr_tests {
 fn switches() -> u32 {
     static FLAGS: OnceLock<u32> = OnceLock::new();
     *FLAGS.get_or_init(|| {
-        let Ok(list) = std::env::var("LARP_MVFG_OFF") else { return 0 };
+        let Ok(list) = dilih_core::env::var("LARP_MVFG_OFF") else { return 0 };
         let mut flags = 0;
         for name in list.split(',').map(str::trim) {
             flags |= match name {

@@ -75,9 +75,33 @@ struct Opt {
     /// The environment's value, when a variable fixes the option: its text
     /// and the number.
     env: Option<(String, f64)>,
+    /// The title's own value was not one of the choices of a field whose value is checked
+    /// ([`Setting::checks_title`]): left alone for the rest of the run.
+    refused: bool,
 }
 
 impl Opt {
+    /// Whether the title's value `title` lets this option be applied (#406): for a field whose
+    /// value is checked, one of its choices (another build may keep something else there).
+    /// Refused once, the option stays out of the title's blocks until the next start; its
+    /// file value is kept.
+    fn accepts(&mut self, title: f64) -> bool {
+        if self.refused {
+            return false;
+        }
+        if self.def.checks_title() && !self.def.choices.iter().any(|c| c.value == title) {
+            tracing::warn!(
+                "settings: {} holds {title} in this build of the game, not one of its values; left unchanged for this run",
+                self.def.key
+            );
+            self.refused = true;
+            self.running = None;
+            self.queued = None;
+            return false;
+        }
+        true
+    }
+
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
         self.env
@@ -148,10 +172,10 @@ impl Opt {
         larp_game::settings::mark(self.def.key, self.def.choices[pick?].value)
     }
 
-    /// A number as its choice's text if one has it (in the title's whole list: a held option's title
-    /// value, such as the structures' High on Series X, is named too).
+    /// A number as its choice's text if one has it (the title's own value, such as the structures' High
+    /// on Series X, is named too).
     fn number(&self, v: f64) -> String {
-        if let Some(c) = self.def.all_choices().iter().find(|c| (c.value - v).abs() < 1e-4) {
+        if let Some(c) = self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
             return c.text.to_owned();
         }
         if let Target::OutputSize { .. } = self.def.target {
@@ -354,9 +378,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     let text = if matches!(s.target, Target::OutputSize { .. }) {
         ["LARP_NATIVE_OUTPUT", "LARP_NATIVE_SIZE", var]
             .into_iter()
-            .find_map(|name| std::env::var(name).ok())?
+            .find_map(|name| dilih_core::env::var(name).ok())?
     } else {
-        std::env::var(var).ok()?
+        dilih_core::env::var(var).ok()?
     };
     let value = match s.target {
         // A part of the output's size, or a mode's name (`quality`, `ultra_performance`, `dlaa`).
@@ -441,6 +465,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::Extra(Extra::GameLanguage) => {
             Some(s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map_or(-1.0, |c| c.value))
         }
+        // `LARP_NO_VIGNETTE`'s own words (`larp_shader::emit::vignette_of`): `1` leaves the vignette out,
+        // `tint` its darkening alone (no choice of the option's: -1), any other value leaves the game's.
+        Target::Extra(Extra::Vignette) => Some(match larp_shader::emit::vignette_of(Some(&text), false) {
+            larp_shader::emit::Vignette::Game => 1.0,
+            larp_shader::emit::Vignette::Off => 0.0,
+            larp_shader::emit::Vignette::TintOnly => -1.0,
+        }),
         // `primary`, a number, or (the variable's own) a device name, which `larp_gpu::monitor` reads itself.
         Target::Monitor => match text.trim() {
             t if t.eq_ignore_ascii_case("primary") => Some(0.0),
@@ -477,18 +508,14 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             _ => Some(1.0),
         },
         Target::DualSense(knob) => ds_value(knob, &text),
-        Target::RtTuning(RtKnob::Clarity) => match text.trim().to_ascii_lowercase().as_str() {
-            "0" | "off" => Some(0.0),
-            "1" | "crisp" => Some(1.0),
-            "2" | "raw" | "rr_passthrough" | "rr" => Some(2.0),
-            "3" | "gi" => Some(3.0),
-            "4" | "max" => Some(4.0),
-            "5" | "auto" => Some(5.0),
-            _ => None,
-        },
         Target::RtTuning(RtKnob::HighPlus) => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
             "1" | "on" | "true" | "yes" => Some(1.0),
+            _ => None,
+        },
+        Target::RtTuning(RtKnob::Resolution) => match text.trim().to_ascii_lowercase().as_str() {
+            "auto" | "0" => Some(0.0),
+            "full" | "1" => Some(1.0),
             _ => None,
         },
         // No variable.
@@ -697,12 +724,11 @@ fn ours(target: Target, value: Option<f64>) {
             World::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         },
         Target::DualSense(knob) => crate::modules::gameinput::ds_knob(knob, value),
-        // off by default since 1.4.1 (owner; crisp, 1.4's default, is a choice).
-        Target::RtTuning(RtKnob::Clarity) => crate::rt_clarity::set(crate::rt_clarity::Mode::from_u8(value.unwrap_or(0.0) as u8)),
-        Target::RtTuning(RtKnob::HighPlus) => crate::rt_clarity::set_high_plus(value == Some(1.0)),
+        Target::RtTuning(RtKnob::HighPlus) => crate::rt_tuning::set_high_plus(value == Some(1.0)),
+        Target::RtTuning(RtKnob::Resolution) => crate::rt_tuning::set_full_resolution(value == Some(1.0)),
         Target::Pad(_)
         | Target::Launcher
-        | Target::Extra(Extra::ExitGame | Extra::GameLanguage)
+        | Target::Extra(Extra::ExitGame | Extra::GameLanguage | Extra::Vignette)
         | Target::Field { .. }
         | Target::OutputSize { .. } => {}
     }
@@ -725,7 +751,8 @@ fn ours_status(target: Target) -> String {
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } | Target::Perf(_) | Target::Pad(_) => String::new(),
         Target::DualSense(_) => String::new(),
-        Target::RtTuning(_) => crate::rt_clarity::status(),
+        Target::RtTuning(RtKnob::Resolution) => crate::rt_tuning::resolution_status(),
+        Target::RtTuning(_) => crate::rt_tuning::status(),
         Target::Extra(_) | Target::Launcher | Target::World(World::HideCursor) => String::new(),
         Target::World(World::Weather | World::Season | World::WeatherHold) => crate::world::status(crate::world::Line::Weather),
         Target::World(World::TimeOfDay) => crate::world::status(crate::world::Line::Time),
@@ -789,6 +816,39 @@ pub fn early_hdr(path: &Path) {
     }
 }
 
+/// settings.ini's `vignette` (the launcher's row and F10's) from the file at `path`, ahead of
+/// [`load`], as [`early_hdr`] and for the same reason: what takes the vignette out is the
+/// translation of the title's composite programs (`larp_shader`'s rules of `LARP_NO_VIGNETTE`),
+/// and the replacement shaders' folder leaves those programs to it, both decided once, before the
+/// whole file is loaded. `larp precompile` reads it too, so that it prepares the programs the run
+/// will use. The variable, set, wins over the file and is left to its reader. Returns what the
+/// file asks for where it says and the variable does not fix it (`Some(true)`: off).
+pub fn early_vignette(path: &Path) -> Option<bool> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let def = SETTINGS.iter().find(|d| d.target == Target::Extra(Extra::Vignette))?;
+    if env(def).is_some() {
+        return None;
+    }
+    let off = vignette_off_in(&text)?;
+    if larp_shader::emit::vignette_off_in_settings(off) {
+        tracing::info!(file = %path.display(), "settings: vignette = {} read ahead of the shaders", if off { "off" } else { "on" });
+    } else {
+        tracing::warn!(file = %path.display(), "settings: vignette read after the first shader was translated: this run keeps what it began with");
+    }
+    Some(off)
+}
+
+/// Whether the settings file's text asks for the vignette off (`vignette = off`; its last
+/// `vignette` line counts, as [`load`] reads it): `None` where it has no such line, says
+/// `default` or a value the option does not have.
+fn vignette_off_in(text: &str) -> Option<bool> {
+    let def = SETTINGS.iter().find(|d| d.target == Target::Extra(Extra::Vignette))?;
+    let file = file::File::parse(text);
+    let value = file.entries().filter(|e| e.key == def.key).last().map(|e| e.value)?;
+    let i = parse(def, value)??;
+    Some(def.choices[i].value == 0.0)
+}
+
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
@@ -821,7 +881,6 @@ pub fn load(path: PathBuf) {
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| resolution::setting(def, file.entries().filter(|e| e.key == def.key).last().map(|e| e.value)))
-        .map(unlocked)
         .map(|def| Opt {
             def,
             wanted: None,
@@ -829,6 +888,7 @@ pub fn load(path: PathBuf) {
             queued: None,
             title: None,
             env: env(def),
+            refused: false,
         })
         .collect();
     for line in file.strays() {
@@ -965,7 +1025,7 @@ const THEME_VARIABLES: [(&str, &str); 2] = [("ui_theme", "LARP_THEME"), ("ui_acc
 /// is where the run starts; any other text is said and left alone.
 fn themes_from_the_environment(opts: &mut [Opt]) {
     for (key, var) in THEME_VARIABLES {
-        let Ok(text) = std::env::var(var) else { continue };
+        let Ok(text) = dilih_core::env::var(var) else { continue };
         let Some(o) = opts.iter_mut().find(|o| o.def.key == key) else { continue };
         match theme_pick(o.def, &text) {
             Some(pick) => o.wanted = pick,
@@ -1003,24 +1063,6 @@ fn the_theme_variables_name_the_overlays_themes_and_fix_nothing() {
     assert_eq!(theme_pick(theme, "sepia"), None);
     assert_eq!(theme_pick(accent, "pink"), Some(Some(5)));
     assert_eq!(THEME_VARIABLES.map(|(k, _)| k), ["ui_theme", "ui_accent"]);
-}
-
-/// `def` as this run offers it: in a developer's run (`LARP_DEV=1`, `larp_core::sense::locked`) with
-/// every value the title takes ([`whole`]), so settings.ini and F10 can ask for the values a player's
-/// run holds back (sun and lamp shadows above Low, 1.3.1 as in 1.3 RC4; the ray-tracing structures too until 1.4);
-/// else as it is, where settings.ini's other values make no sense and run the default.
-fn unlocked(def: &'static Setting) -> &'static Setting {
-    if larp_core::sense::locked(def.key) { def } else { whole(def) }
-}
-
-/// `def` with the title's whole list ([`Setting::all_choices`]).
-fn whole(def: &'static Setting) -> &'static Setting {
-    static TABLE: std::sync::OnceLock<Vec<Setting>> = std::sync::OnceLock::new();
-    if def.all_choices() == def.choices {
-        return def;
-    }
-    let table = TABLE.get_or_init(|| SETTINGS.iter().map(|s| Setting { choices: s.all_choices(), ..*s }).collect());
-    table.iter().find(|s| s.key == def.key).unwrap_or(def)
 }
 
 /// The session's line of the values no console runs by default (`larp_game::settings::mark`), for bug
@@ -1404,7 +1446,7 @@ unsafe fn put_changed(block: *mut u8, target: Target, v: f64) -> bool {
 #[cfg(test)]
 #[test]
 fn the_file_tone_mapper_is_read_ahead_of_the_shaders() {
-    if std::env::var_os("LARP_HDR_TONEMAP").is_some() {
+    if dilih_core::env::var_os("LARP_HDR_TONEMAP").is_some() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("larp-early-hdr-{}", std::process::id()));
@@ -1414,6 +1456,27 @@ fn the_file_tone_mapper_is_read_ahead_of_the_shaders() {
     early_hdr(&path);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(larp_gpu::tonemap::asked_in_file());
+}
+
+/// The file's `vignette` as the early read takes it: off only where its last line says so; the
+/// option itself is in the file and the menu, taken at the next start, with the variable that
+/// fixes it.
+#[cfg(test)]
+#[test]
+fn the_file_vignette_is_read_ahead_of_the_shaders() {
+    assert_eq!(vignette_off_in("vignette = off\n"), Some(true));
+    assert_eq!(vignette_off_in("vignette = on\n"), Some(false));
+    assert_eq!(vignette_off_in("vignette = Off\n"), Some(true));
+    assert_eq!(vignette_off_in("vignette = off\nvignette = on\n"), Some(false), "the last line counts");
+    assert_eq!(vignette_off_in("hdr_vignette = 0\nresolution = auto\n"), None, "no such line");
+    assert_eq!(vignette_off_in("vignette = default\n"), None);
+    assert_eq!(vignette_off_in("vignette = tint\n"), None, "not a value of the option");
+    let def = SETTINGS.iter().find(|d| d.key == "vignette").expect("the option");
+    assert_eq!(def.target, Target::Extra(Extra::Vignette));
+    assert!(matches!(def.when, When::Restart(_)) && !def.at_launch(), "in the file and F10, at the next start");
+    assert_eq!(def.env, Some("LARP_NO_VIGNETTE"));
+    assert_eq!(def.topic(), larp_game::settings::Topic::Display);
+    assert_eq!(def.choices.iter().map(|c| c.text).collect::<Vec<_>>(), ["off", "on"]);
 }
 
 #[cfg(test)]
@@ -1463,6 +1526,9 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
+        if !o.accepts(was) {
+            continue;
+        }
         if first {
             console_check(o.def.key, was);
         }
@@ -1560,7 +1626,7 @@ fn smooth_pacing_takes_the_frame_rate_cap_off() {
 /// 2026-12-07): read once.
 fn bypass_game_taa() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_BYPASS_GAME_TAA").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_BYPASS_GAME_TAA"))
 }
 
 /// The title's TAA left at "default" (`written` `None`) goes off while DLSS or FSR answers in place of
@@ -1625,21 +1691,16 @@ mod floor_tests {
     use super::floor;
     use larp_game::settings::{CONSOLE_DEFAULTS, SETTINGS, Setting};
 
-    /// `key`'s option as a player's run has it (sun and lamp shadows Low only).
-    fn player(key: &str) -> &'static Setting {
-        SETTINGS.iter().find(|d| d.key == key).unwrap()
-    }
-
-    /// `key`'s option with the title's whole list, as a developer's run has it.
+    /// `key`'s option: the same in every run (no value is held back; the rework, owner 12-15).
     fn def(key: &str) -> &'static Setting {
-        super::whole(player(key))
+        SETTINGS.iter().find(|d| d.key == key).unwrap()
     }
 
     /// An option as a run holds it: `wanted` from the file (a choice's text), the title's own `title`.
     fn opt(key: &str, wanted: Option<&str>, title: Option<f64>) -> super::Opt {
         let def = def(key);
         let pick = wanted.map(|t| def.choices.iter().position(|c| c.text == t).unwrap());
-        super::Opt { def, wanted: pick, running: pick, queued: None, title, env: None }
+        super::Opt { def, wanted: pick, running: pick, queued: None, title, env: None, refused: false }
     }
 
     /// `floor` with the developer override (`LARP_DEV=1`) on or off, on this test's thread alone.
@@ -1694,69 +1755,86 @@ mod floor_tests {
     }
 
     #[test]
-    fn settings_ini_takes_the_titles_whole_list_but_low_alone_for_two_in_a_players_run() {
-        larp_core::sense::dev_for_this_thread(Some(false));
-        let value = |key: &str, text: &str| {
-            let d = super::unlocked(player(key));
-            super::parse(d, text).map(|p| p.map(|i| d.choices[i].value))
-        };
-        // 1.3.1, as in 1.3 RC4: sun and lamp shadows take default and low alone (the ray-tracing structures
-        // too until 1.4).
-        for key in ["rt_directional_shadows", "rt_local_shadows"] {
-            assert_eq!(value(key, "low"), Some(Some(0.0)), "{key}");
-            assert_eq!(value(key, "default"), Some(None), "{key}");
-            for text in ["medium", "high", "ultra", "1", "2"] {
-                assert_eq!(value(key, text), None, "{key} {text}");
+    fn settings_ini_takes_every_value_of_the_titles_whole_list_in_every_run() {
+        // With or without LARP_DEV=1: the same list (sun and lamp shadows took default and low alone from
+        // 1.3.1 until the rework).
+        for dev in [false, true] {
+            larp_core::sense::dev_for_this_thread(Some(dev));
+            let value = |key: &str, text: &str| super::parse(def(key), text).map(|p| p.map(|i| def(key).choices[i].value));
+            for key in ["rt_directional_shadows", "rt_local_shadows", "shadow_soft_shadows", "global_illumination_quality"] {
+                assert_eq!(value(key, "default"), Some(None), "{key}");
+                for (text, v) in [("low", 0.0), ("medium", 1.0), ("high", 2.0), ("ultra", 3.0), ("MEDIUM", 1.0), ("2", 2.0)] {
+                    assert_eq!(value(key, text), Some(Some(v)), "{key} {text}");
+                }
+                assert_eq!(super::file::values(def(key)), "default, low, medium, high, ultra", "{key}");
             }
-            assert_eq!(super::file::values(super::unlocked(player(key))), "default, low", "{key}");
+            assert_eq!(value("bvh_quality", "ultra+"), Some(Some(4.0)));
+            assert_eq!(value("rt_dynamic_shadows", "off"), Some(Some(0.0)));
+            assert_eq!(value("rt_lod_light_shadows", "on"), Some(Some(1.0)));
+            // What is not a value at all is still not one.
+            assert_eq!(value("rt_local_shadows", "extreme"), None);
+            larp_core::sense::dev_for_this_thread(None);
         }
-        // The others: the title's whole list (the structures' tier 4 included since 1.4).
-        assert_eq!(value("bvh_quality", "ultra+"), Some(Some(4.0)));
-        assert_eq!(value("bvh_quality", "high"), Some(Some(2.0)));
-        assert_eq!(value("shadow_soft_shadows", "medium"), Some(Some(1.0)));
-        assert_eq!(value("global_illumination_quality", "ultra"), Some(Some(3.0)));
-        assert_eq!(value("rt_dynamic_shadows", "off"), Some(Some(0.0)));
-        assert_eq!(value("rt_lod_light_shadows", "on"), Some(Some(1.0)));
-        assert_eq!(value("rt_lod_light_shadows", "default"), Some(None));
-        assert_eq!(value("rt_local_shadows", "extreme"), None);
-        larp_core::sense::dev_for_this_thread(None);
     }
 
-    /// What `load` makes of settings.ini's `text` for `key` in a player's run (`dev` false) or a
-    /// developer's: the value written (`None`: default, a value refused with a line too), and what runs
-    /// over the title's own `title`.
-    fn from_file(dev: bool, key: &str, text: &str, title: f64) -> (Option<f64>, Option<f64>) {
-        larp_core::sense::dev_for_this_thread(Some(dev));
+    /// What `load` makes of settings.ini's `text` for `key`: the value written (`None`: default), and what
+    /// runs over the title's own `title`.
+    fn from_file(key: &str, text: &str, title: f64) -> (Option<f64>, Option<f64>) {
         let file = super::file::File::parse(&format!("[picture]\n{key} = {text}\n"));
-        let d = super::unlocked(player(key));
+        let d = def(key);
         let e = file.entries().find(|e| e.key == key).unwrap();
-        // `load`: a value that is not a choice makes no sense and leaves the option at default.
         let written = super::parse(d, e.value).flatten().map(|i| d.choices[i].value);
-        let runs = floor(key, written, title);
-        larp_core::sense::dev_for_this_thread(None);
-        (written, runs)
+        (written, floor(key, written, title))
     }
 
     #[test]
-    fn an_older_files_medium_ray_tracing_is_refused_in_a_players_run_and_runs_the_default() {
-        // Files of older builds often hold medium for these (1.3 took it: about 12% fps on the bench).
-        // Series X's own values: structures High, sun and lamp shadows Low. The structures take any value
-        // since 1.4 (owner 12-12).
-        assert_eq!(from_file(false, "bvh_quality", "medium", 2.0), (Some(1.0), Some(1.0)), "taken as written");
-        assert_eq!(from_file(false, "bvh_quality", "default", 2.0), (None, None), "the console's own High");
-        assert_eq!(from_file(false, "rt_directional_shadows", "medium", 0.0), (None, None), "the console's own Low");
-        assert_eq!(from_file(false, "rt_local_shadows", "medium", 0.0), (None, None), "the console's own Low");
-        assert_eq!(from_file(false, "rt_local_shadows", "MEDIUM", 0.0), (None, None));
-        // Low as written stays.
-        assert_eq!(from_file(false, "rt_local_shadows", "low", 0.0), (Some(0.0), Some(0.0)));
-    }
-
-    #[test]
-    fn a_developers_run_takes_medium_ray_tracing_from_settings_ini() {
-        for (key, title) in [("bvh_quality", 2.0), ("rt_directional_shadows", 0.0), ("rt_local_shadows", 0.0)] {
-            assert_eq!(from_file(true, key, "medium", title), (Some(1.0), Some(1.0)), "{key}");
+    fn an_explicit_high_value_runs_as_written_and_is_not_clamped() {
+        // One per removed cap: sun and lamp shadows above Low ran the default (Low) in a player's run.
+        // Series X's own values: structures High, sun and lamp shadows Low.
+        for (text, v) in [("medium", 1.0), ("high", 2.0), ("ultra", 3.0)] {
+            assert_eq!(from_file("rt_directional_shadows", text, 0.0), (Some(v), Some(v)), "sun shadows {text}");
+            assert_eq!(from_file("rt_local_shadows", text, 0.0), (Some(v), Some(v)), "lamp shadows {text}");
+            assert_eq!(from_file("shadow_soft_shadows", text, 2.0), (Some(v), Some(v)), "soft shadows {text}");
+            assert_eq!(from_file("global_illumination_quality", text, 1.0), (Some(v), Some(v)), "GI {text}");
         }
-        assert_eq!(from_file(true, "bvh_quality", "ultra+", 2.0), (Some(4.0), Some(4.0)));
+        assert_eq!(from_file("rt_local_shadows", "MEDIUM", 0.0), (Some(1.0), Some(1.0)));
+        assert_eq!(from_file("bvh_quality", "ultra+", 2.0), (Some(4.0), Some(4.0)));
+        assert_eq!(from_file("bvh_quality", "ultra+", 0.0), (Some(4.0), Some(4.0)), "on Series S too");
+        assert_eq!(from_file("rt_lod_light_shadows", "on", 0.0), (Some(1.0), Some(1.0)));
+        // The defaults are as they were: the console's own, larp's Low soft shadows.
+        assert_eq!(from_file("bvh_quality", "default", 2.0), (None, None), "the console's own High");
+        assert_eq!(from_file("rt_directional_shadows", "default", 0.0), (None, None), "the console's own Low");
+        assert_eq!(from_file("rt_local_shadows", "default", 0.0), (None, None), "the console's own Low");
+        assert_eq!(from_file("shadow_soft_shadows", "default", 2.0), (None, Some(0.0)), "larp's Low");
+        // Low as written stays.
+        assert_eq!(from_file("rt_local_shadows", "low", 0.0), (Some(0.0), Some(0.0)));
+    }
+
+    #[test]
+    fn every_value_of_every_option_survives_the_file_unchanged() {
+        // Each choice of each row: written to settings.ini as F10 writes it, read back as `load` reads it, the
+        // same choice; and what `floor` lets run is that value, whatever the title's own.
+        for d in SETTINGS.iter().filter(|d| !d.at_launch()) {
+            for (i, c) in d.choices.iter().enumerate() {
+                let mut file = super::file::File::parse(&super::file::default_text());
+                file.set(d.key, c.text, d.page);
+                let again = super::file::File::parse(&file.text());
+                let text = again.entries().filter(|e| e.key == d.key).last().unwrap_or_else(|| panic!("{} is in the file", d.key)).value;
+                assert_eq!(text, c.text, "{}", d.key);
+                assert_eq!(super::parse(d, text), Some(Some(i)), "{} = {}", d.key, c.text);
+                if d.target.in_block() && d.key != "frame_rate" {
+                    for title in [0.0, 1.0, 3.0] {
+                        assert_eq!(floor(d.key, Some(c.value), title), Some(c.value), "{} = {} over the title's {title}", d.key, c.text);
+                    }
+                }
+            }
+            // And back to default.
+            let mut file = super::file::File::parse(&super::file::default_text());
+            file.set(d.key, "default", d.page);
+            let again = super::file::File::parse(&file.text());
+            let text = again.entries().filter(|e| e.key == d.key).last().unwrap().value;
+            assert_eq!(super::parse(d, text), Some(None), "{} = default", d.key);
+        }
     }
 
     #[test]
@@ -1965,6 +2043,10 @@ pub unsafe fn asking(manager: usize) {
         let Some(pick) = o.queued.take() else {
             continue;
         };
+        // SAFETY: our copy, BLOCK_SIZE bytes.
+        if o.def.checks_title() && !unsafe { get(block, o.def.target) }.is_some_and(|now| o.accepts(now)) {
+            continue;
+        }
         o.running = pick;
         if o.def.target.in_block()
             && let Some(v) = pick.map(|i| o.def.choices[i].value).or_else(|| o.title.map(|t| at_default(o.def.key, t, taa_off, uncapped)))
@@ -2059,5 +2141,74 @@ mod lod_tests {
         assert_eq!(lod_hold(2.0f32.to_bits(), at), None, "already held");
         let said = AtomicU8::new(0);
         assert_eq!((0..20).filter(|_| lod_say(&said)).count(), 16);
+    }
+}
+
+/// The four fields of #406 (fever308): where they sit in the block, and the check of the game's
+/// value before one is changed.
+#[cfg(test)]
+mod checked_field_tests {
+    use super::{Opt, get, put};
+    use larp_game::settings::{BLOCK_SIZE, Kind, Page, SETTINGS, Target};
+
+    const KEYS: [&str; 4] = ["ambient_lighting_quality", "particle_lighting_quality", "volumetrics_raymarch_quality", "sharpen_enabled"];
+
+    fn width(kind: Kind) -> usize {
+        if kind == Kind::Bool { 1 } else { 4 }
+    }
+
+    #[test]
+    fn the_four_fields_are_untested_rows_of_their_own_bytes() {
+        let mut checked: Vec<_> = SETTINGS.iter().filter(|d| d.checks_title()).map(|d| d.key).collect();
+        let mut keys = KEYS.to_vec();
+        checked.sort_unstable();
+        keys.sort_unstable();
+        assert_eq!(checked, keys);
+        for key in KEYS {
+            let d = SETTINGS.iter().find(|d| d.key == key).unwrap();
+            assert_eq!(d.page, Page::Untested, "{key}");
+            assert!(d.experimental(), "{key}");
+            let Target::Field { at, kind } = d.target else { panic!("{key}") };
+            let end = at + width(kind);
+            assert!(end <= BLOCK_SIZE, "{key}");
+            for other in SETTINGS.iter().filter(|o| o.key != key) {
+                if let Target::Field { at: start, kind: k } = other.target {
+                    assert!(start >= end || start + width(k) <= at, "{key} overlaps {}", other.key);
+                }
+            }
+        }
+        // The other options are not checked: their behaviour is as before.
+        assert!(!SETTINGS.iter().find(|d| d.key == "volumetrics_lighting_quality").unwrap().checks_title());
+    }
+
+    #[test]
+    fn a_value_outside_the_choices_leaves_the_field_alone_for_the_run() {
+        for key in KEYS {
+            let d = SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let Target::Field { at, kind } = d.target else { panic!("{key}") };
+            let mut data = [0x55u8; BLOCK_SIZE];
+            let mut opt = Opt { def: d, wanted: Some(0), running: Some(0), queued: Some(Some(0)), title: None, env: None, refused: false };
+            for c in d.choices {
+                // SAFETY: a whole block; the field is inside it (the test above).
+                unsafe {
+                    put(data.as_mut_ptr(), d.target, c.value);
+                    assert!(opt.accepts(get(data.as_ptr(), d.target).unwrap()), "{key} {}", c.text);
+                }
+            }
+            // Only the field's own bytes were written.
+            assert!(data[..at].iter().chain(&data[at + width(kind)..]).all(|&b| b == 0x55), "{key}");
+            assert!(!opt.accepts(d.choices.len() as f64 + 7.0));
+            assert!(opt.refused && opt.running.is_none() && opt.queued.is_none(), "{key}");
+            assert_eq!(opt.wanted, Some(0), "{key}: the file's value is kept");
+            assert!(!opt.accepts(d.choices[0].value), "{key}: refused until the next start");
+        }
+    }
+
+    #[test]
+    fn an_unchecked_option_accepts_any_value() {
+        let d = SETTINGS.iter().find(|d| d.key == "water_quality").unwrap();
+        let mut opt = Opt { def: d, wanted: None, running: None, queued: None, title: None, env: None, refused: false };
+        assert!(opt.accepts(255.0));
+        assert!(!opt.refused);
     }
 }

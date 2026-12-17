@@ -21,7 +21,7 @@ use super::{
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var_os("LARP_BCPACK_BC7").is_some_and(|v| v == "fast")
+        dilih_core::env::var("LARP_BCPACK_BC7").is_ok_and(|v| v.trim() == "fast")
             && std::arch::is_x86_feature_detected!("bmi2")
     })
 }

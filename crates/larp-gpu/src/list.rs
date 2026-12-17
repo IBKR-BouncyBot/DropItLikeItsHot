@@ -208,7 +208,7 @@ pub(crate) fn host_parts(this: This) -> Vec<usize> {
 /// non-draw work (`crate::cardzones::title`). One cached load otherwise.
 #[inline(always)]
 fn title_mark(this: This, name: &'static str) {
-    if crate::cardzones::times()
+    if crate::cardzones::title_marks()
         && let Some(list) = host_list(this)
     {
         crate::cardzones::title(list, name);
@@ -1168,7 +1168,10 @@ fn host_barrier(b: &Barrier, transitions: &mut Vec<crate::barriers::Transition>)
                 // (the host gives the depth texture none): the barrier is
                 // on the texture shaders write, one of the layer's own.
                 match crate::resource::twin_resource(b.first) {
-                    Some(twin) => twin.as_raw().cast_const().cast(),
+                    Some(twin) => {
+                        crate::resource::twin_asked(b.first, false);
+                        twin.as_raw().cast_const().cast()
+                    }
                     None => host(b.first)?,
                 }
             },

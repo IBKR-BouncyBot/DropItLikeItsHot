@@ -123,13 +123,13 @@ pub(crate) fn moves_with_radar(placement: Option<Placement>) -> bool {
 /// edge); for comparison.
 pub(crate) fn old_group() -> bool {
     static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OLD.get_or_init(|| std::env::var("LARP_HUD_GROUP").is_ok_and(|v| v.trim().eq_ignore_ascii_case("old")))
+    *OLD.get_or_init(|| dilih_core::env::var("LARP_HUD_GROUP").is_ok_and(|v| v.trim().eq_ignore_ascii_case("old")))
 }
 
 /// `LARP_HUD_LOG=1`: what the radar's group does with each of its draws.
 pub(crate) fn log_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_HUD_LOG").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_HUD_LOG"))
 }
 
 /// Radar textures drawn so far (a frame each): the log's frame count.

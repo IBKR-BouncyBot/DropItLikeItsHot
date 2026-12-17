@@ -467,10 +467,6 @@ fn summary_memory() -> String {
     )
 }
 
-fn env_num<T: std::str::FromStr>(name: &str, default: T) -> T {
-    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
-}
-
 /// `LARP_SMALL_CARD_TRIM=0|1|<90-95>` (0, off; 1.4): on a card of 12 GB or
 /// less (`crate::cardmem::small_card`, the launch's budget counted, so
 /// `LARP_VRAM_BUDGET_MB=7000` makes a 16 GB card one) the trim comes at
@@ -502,13 +498,13 @@ fn trim_pct(asked: Option<u64>, small: Option<u64>) -> u64 {
 pub(crate) fn start() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        if std::env::var_os("LARP_MEM_WATCH").is_some_and(|v| v == "0") {
+        if !dilih_core::switch::on("LARP_MEM_WATCH") {
             tracing::info!("memory watch: off (LARP_MEM_WATCH=0)");
             return;
         }
-        let warn = env_num("LARP_MEM_WATCH_WARN_MB_MIN", WARN_MB_MIN);
-        let asked = std::env::var("LARP_MEM_TRIM_PCT").ok().and_then(|v| v.trim().parse::<u64>().ok());
-        let small_switch = small_card_trim(std::env::var("LARP_SMALL_CARD_TRIM").ok().as_deref());
+        let warn = dilih_core::switch::num::<f64>("LARP_MEM_WATCH_WARN_MB_MIN").unwrap_or(WARN_MB_MIN);
+        let asked = dilih_core::switch::num::<u64>("LARP_MEM_TRIM_PCT");
+        let small_switch = small_card_trim(dilih_core::env::var("LARP_SMALL_CARD_TRIM").ok().as_deref());
         let small = small_switch.filter(|_| crate::cardmem::small_card());
         let trim = trim_pct(asked, small);
         tracing::info!(

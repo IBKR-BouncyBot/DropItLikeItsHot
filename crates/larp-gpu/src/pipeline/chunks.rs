@@ -116,7 +116,7 @@ pub(crate) fn on() -> bool {
 
 fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_CHUNKS").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_CHUNKS"))
 }
 
 /// [`install`] found a player position for this exe.
@@ -129,10 +129,7 @@ pub(super) static COUNTING: AtomicBool = AtomicBool::new(false);
 fn budget() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("LARP_CHUNKS_MAX")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(8000)
+        dilih_core::switch::num::<usize>("LARP_CHUNKS_MAX").unwrap_or(8000)
     })
 }
 
@@ -140,13 +137,13 @@ fn budget() -> usize {
 /// first asks (with or without the chunks themselves).
 pub(crate) fn active_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_CHUNKS_ACTIVE").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_CHUNKS_ACTIVE"))
 }
 
 /// Release out of range ([`release`]): on with the chunks unless `LARP_CHUNKS_RELEASE=0`.
 fn release_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| on() && !std::env::var("LARP_CHUNKS_RELEASE").is_ok_and(|v| v.trim() == "0"))
+    *ON.get_or_init(|| on() && dilih_core::switch::on("LARP_CHUNKS_RELEASE"))
 }
 
 /// Frames a pipeline must have gone unused before its release.
@@ -574,7 +571,7 @@ pub(crate) fn note_back(key: &str, made: bool, waits: bool, reasked: bool) {
     // general pipelines, kept from now on; with `LARP_PIPELINES_CAP`, one wanted
     // again after five idle minutes does not: it may be released again.
     let (kind, promote) = reask::back_kind(made, waits, reasked, reask::on());
-    let promote = promote && !(kind == "back_wait" && cap::on());
+    let promote = promote && !(kind == "back_wait" && (cap::on() || super::cache::on()));
     let counter = match kind {
         "back_ready" => Some(&BACK_READY),
         "back_late" => Some(&BACK_LATE),
@@ -790,6 +787,38 @@ fn drops_ahead(at: [f32; 3], p: [f32; 3], car: bool, wanted: bool) -> bool {
     !wanted && ((at[0] - p[0]).powi(2) + (at[1] - p[1]).powi(2)).sqrt() >= keep_radius(car)
 }
 
+/// For the pipeline cache (`super::cache`): which of `keys` the chunks would
+/// make ahead again where the player stands (a cell of the library or the
+/// Atlas within the pressure release's radius), so that a release would
+/// only have them made again. None with the chunks off or no position known.
+pub(super) fn near(keys: &[&str]) -> Vec<bool> {
+    let pos = *POS.lock().unwrap_or_else(|e| e.into_inner());
+    let (true, Some((p, car))) = (on(), pos) else { return vec![false; keys.len()] };
+    let radius = if car { pressure::KEEP_CAR_M } else { pressure::KEEP_FOOT_M };
+    let atlas_near = atlas::get().map(|a| (a, a.within(p, radius)));
+    let run = |lib: Option<&Library>| -> Vec<bool> {
+        keys.iter()
+            .map(|key| {
+                atlas_near.as_ref().and_then(|(a, near)| a.wants(key, near)) == Some(true)
+                    || lib.and_then(|lib| lib.key_cells.get(*key)).is_some_and(|c| within(c, p, radius))
+            })
+            .collect()
+    };
+    match with_library(|lib| run(Some(&*lib))) {
+        Some(near) => near,
+        None => run(None),
+    }
+}
+
+/// The pipeline cache released `keys`: they are held made ahead no more.
+pub(super) fn forget_ahead(keys: &[String]) {
+    if let Some(ahead) = AHEAD.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        for key in keys {
+            ahead.remove(key);
+        }
+    }
+}
+
 /// Releases what is idle and out of range of `p` ([`release_on`]).
 fn release(p: [f32; 3], car: bool) {
     let now = crate::frame::current();
@@ -878,9 +907,10 @@ fn release(p: [f32; 3], car: bool) {
 /// memory pressure ([`pressure`]) and those out of range ([`release`]).
 pub(crate) fn release_note() -> String {
     let mut note = format!(
-        "{}{}; out of range: released {}, asked again {} ({} made ahead, {} late: draws skipped)",
+        "{}{}{}; out of range: released {}, asked again {} ({} made ahead, {} late: draws skipped)",
         pressure::note(),
         cap::note(),
+        super::cache::note(),
         RELEASED.load(Relaxed),
         BACK_READY.load(Relaxed) + BACK_LATE.load(Relaxed),
         BACK_READY.load(Relaxed),
@@ -1172,8 +1202,7 @@ fn run(a: Addresses) {
     // The Atlas mid-layer wants the position too (`crate::place`).
     let places = crate::place::wanted();
     // (`LARP_CHUNKS_PROBE=1`: the raw words, as the position field was found with)
-    let mut probe_file = std::env::var("LARP_CHUNKS_PROBE")
-        .is_ok_and(|v| v.trim() == "1")
+    let mut probe_file = dilih_core::switch::on("LARP_CHUNKS_PROBE")
         .then(|| {
             super::blobs::dir().and_then(|d| std::fs::File::create(d.join("chunk-probe.csv")).ok())
         })

@@ -1,10 +1,12 @@
 //! Exports the two data symbols the D3D12 loader reads to pick the Agility
 //! SDK's runtime (`src/agility.rs`), and compiles the replacement shaders.
 //!
-//! The replacement shaders (`shaders/replace/`, its `README.md`) are loaded
-//! by the layer from `target/shader-replace/`, compiled. They are compiled
-//! here so that no build of the program leaves them out or behind their
-//! sources: each `<16 hex>.<stage>.hlsl` into `<16 hex>.<stage>.dxil` when
+//! The replacement shaders (`shaders/replace/`, its `README.md`) are for
+//! research: a run reads them, compiled, from the folder `LARP_SHADER_REPLACE`
+//! names (`target/shader-replace/` here), and no package has them. With
+//! `LARP_SHADERS_DIR` naming the local sources they are compiled here, so that
+//! such a build does not leave them behind their sources; without it nothing
+//! is compiled: each `<16 hex>.<stage>.hlsl` into `<16 hex>.<stage>.dxil` when
 //! that is missing or older than the source or than any include (`*.hlsli`,
 //! `*.h` under `shaders/`); and a `.views` or `.interface` file beside a
 //! source is copied beside the output. A file that fails, or is misnamed,
@@ -71,9 +73,8 @@ fn main() {
     // The shadow atlas layout's variants (`<hash>.compute.atlas.hlsl`, `larp_gpu::shader_replace`,
     // `LARP_SHADOW_ATLAS_LAYOUT=1`), in a folder of their own for the same reason.
     replacements(&shaders, "replace-atlas", &repo.join("target").join("shader-replace"), "6_6", dxc);
-    // Vignette Off's variants (`<hash>.pixel.novig.hlsl`, `LARP_NO_VIGNETTE=1`): the composite replacement
-    // without its vignette block, in a folder of their own for the same reason.
-    replacements(&shaders, "replace-novig", &repo.join("target").join("shader-replace"), "6_6", dxc);
+    // (No `replace-novig`: Vignette Off is the translator's rule, which leaves the composites' files out
+    // (`larp_gpu::shader_replace`); the `.novig` files kept the darkening and are no longer read.)
     // The lamp-shadow fix's variants (`<hash>.compute.lamp.hlsl`, `LARP_LAMP_SHADOW_FIX`) and the sun
     // shadows' alpha test's (`<hash>.compute.leaf.hlsl` with `sun_leaf_alpha.hlsli`, `LARP_SUN_LEAF_ALPHA`),
     // zeldapkmn/larp-RT's, both on unless `=0`: each in a folder of its own for the same reason.
@@ -257,16 +258,19 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, heap_size: Option<
 fn replacements(shaders: &Path, folder: &str, out: &Path, model: &str, dxc: fn() -> PathBuf) {
     let sources = shaders.join(folder);
     println!("cargo:rerun-if-changed={}", shaders.display());
-    println!("cargo:rerun-if-changed={}", out.display());
     let Ok(entries) = std::fs::read_dir(&sources) else {
         return;
     };
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     files.sort();
-    if folder == "replace" && !files.iter().any(|f| f.extension().is_some_and(|e| e == "hlsl")) {
-        println!("cargo:warning=no replacement shaders in {}: set LARP_SHADERS_DIR to the local copy", sources.display());
+    // (none is the usual build: the program needs no replacement, and reads a research
+    // folder's only with `LARP_SHADER_REPLACE=<folder>`)
+    if !files.iter().any(|f| f.extension().is_some_and(|e| e == "hlsl")) {
+        return;
     }
     std::fs::create_dir_all(out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    // (after it is made: cargo runs the script at every build for a path that is not there)
+    println!("cargo:rerun-if-changed={}", out.display());
     let mut include = None;
     newest_include(shaders, &mut include);
     // (this script counts as an include: how a source is compiled changing makes it again)

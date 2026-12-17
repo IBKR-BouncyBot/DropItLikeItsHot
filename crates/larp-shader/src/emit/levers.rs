@@ -37,7 +37,7 @@
 
 //!
 //! From larpcity/larp's open pull requests (GPL-3.0-or-later; CREDITS.md), translation fixes
-//! that change the picture only where the old translation was wrong, each off unless `1`:
+//! that change the picture only where the old translation was wrong, each on unless `0`:
 //!
 //! - `LARP_W32_DST_READS` (#2096 by egemego): on wave32 hosts, an instruction that also reads
 //!   its destination (`v_fmac`/`v_mac`, `v_swap`, `v_dot*`), or a multi-dword scalar operand,
@@ -87,55 +87,157 @@
 //!   its twin with unfused `v_mad_f32` was fine. `v_mad_*`/`v_mac_*` are a multiply and an
 //!   add already; f16, f64 and mixed-precision multiply-adds and `v_div_fmas_f32` keep
 //!   `FMad`. `=0` gives the old `FMad` form.
+//! - `LARP_FMA_SPLIT_ONLY` (ours; off): `1` splits them in that one tiled shadow pass alone
+//!   ([`FMA_SPLIT_ONLY`]) and gives every other program `FMad`, whatever `LARP_FMA_SPLIT`
+//!   says; a list of program hashes names the programs kept split instead.
 
 use std::collections::HashSet;
 
 use super::{Attr, Bin, Fields, Inst, Lower, Program, V, pred};
 use crate::emit::bitcode::Module;
 
-fn switch(name: &str) -> bool {
-    std::env::var_os(name).is_some_and(|v| v == "1")
-}
-
+/// The on/off switch `$name` (`dilih_core::switch::on`: the standard words), read once.
 macro_rules! once {
     ($name:literal) => {{
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| switch($name))
+        *ON.get_or_init(|| dilih_core::switch::on($name))
     }};
-}
-
-/// Whether `name` is not `0`: the picture fixes on by default.
-fn on_unless_zero(name: &str) -> bool {
-    !std::env::var_os(name).is_some_and(|v| v == "0")
 }
 
 /// `LARP_ISA_EXACT` (on; `=0` turns it off): see the module comment (larpcity/larp #2095).
 pub(super) fn isa_exact() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on_unless_zero("LARP_ISA_EXACT"))
+    once!("LARP_ISA_EXACT")
 }
 
 /// `LARP_W32_DST_READS` (on; `=0` turns it off): see the module comment (larpcity/larp #2096).
 pub(super) fn w32_dst_reads() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on_unless_zero("LARP_W32_DST_READS"))
+    once!("LARP_W32_DST_READS")
 }
 
 #[cfg(test)]
 thread_local! {
+    /// For tests on this thread: [`shifted_raw`] as if `LARP_SHIFTED_RAW` were on or off.
+    pub(super) static TEST_SHIFTED_RAW: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// For tests on this thread: [`fma_split`] as if `LARP_FMA_SPLIT` turned it on
     /// (`Some(true)`) or off (`Some(false)`), whatever the environment says.
     static TEST_FMA_SPLIT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// For tests on this thread: `f` with the translation switches the rework's second candidates
+/// turned on by default as they were before, where the test has set none itself: no
+/// `opt::lmb` pass and no `LARP_LMB_FLM3_CLASS`, no `LARP_SHIFTED_RAW`, and `LARP_FMA_SPLIT`
+/// for every program (no `LARP_FMA_SPLIT_ONLY`). What each of them `=0` gives.
+#[cfg(test)]
+pub(super) fn before_candidates_2<R>(f: impl FnOnce() -> R) -> R {
+    use crate::emit::bitcode::opt::lmb;
+    let was = (lmb::TEST_PASSES.get(), lmb::TEST_FLM3_CLASS.get(), TEST_SHIFTED_RAW.get(), TEST_FMA_SPLIT.get());
+    lmb::TEST_PASSES.set(was.0.or(Some(0)));
+    lmb::TEST_FLM3_CLASS.set(was.1.or(Some(false)));
+    TEST_SHIFTED_RAW.set(was.2.or(Some(false)));
+    TEST_FMA_SPLIT.set(was.3.or(Some(true)));
+    let r = f();
+    lmb::TEST_PASSES.set(was.0);
+    lmb::TEST_FLM3_CLASS.set(was.1);
+    TEST_SHIFTED_RAW.set(was.2);
+    TEST_FMA_SPLIT.set(was.3);
+    r
+}
+
 /// `LARP_FMA_SPLIT` (on; `=0` turns it off): see the module comment (the bandaid larp fork).
+/// With `LARP_FMA_SPLIT_ONLY` on (the default: [`FMA_SPLIT_ONLY`]'s program), on in the
+/// programs that names and off in every other; with `LARP_FMA_SPLIT_ONLY=0` this switch says
+/// for every program. For the program being emitted on this thread ([`fma_split_for`]).
 fn fma_split() -> bool {
+    fma_split_for(crate::emit::by_hash::current_hash())
+}
+
+/// [`fma_split`] for the program with hash `h` (the rules' key asks it for a program that is
+/// not being emitted: `by_hash::native_fast_of`).
+pub(crate) fn fma_split_for(h: u64) -> bool {
     #[cfg(test)]
     if let Some(on) = TEST_FMA_SPLIT.get() {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on_unless_zero("LARP_FMA_SPLIT"))
+    static ONLY: std::sync::OnceLock<Option<Vec<u64>>> = std::sync::OnceLock::new();
+    match ONLY.get_or_init(|| split_only(dilih_core::env::var("LARP_FMA_SPLIT_ONLY").ok().as_deref())) {
+        Some(kept) => kept.contains(&h),
+        None => once!("LARP_FMA_SPLIT"),
+    }
+}
+
+/// Runs `f` (on this thread) with [`fma_split_for`] answering `on` for every program, as a run
+/// with `LARP_FMA_SPLIT_ONLY=0` and `LARP_FMA_SPLIT` at `on` (tests).
+#[cfg(test)]
+pub(crate) fn with_fma_split<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let was = TEST_FMA_SPLIT.replace(Some(on));
+    let r = f();
+    TEST_FMA_SPLIT.set(was);
+    r
+}
+
+/// The programs `LARP_FMA_SPLIT_ONLY` keeps split unset or `1`: the tiled shadow pass whose
+/// sunlit faces `FMad` shadowed in hard 16 x 16 blocks on NVIDIA (the module comment).
+const FMA_SPLIT_ONLY: [u64; 1] = [0xab54_55fc_6abb_804f];
+
+/// `LARP_FMA_SPLIT_ONLY`'s value as the programs kept split: [`FMA_SPLIT_ONLY`] when unset
+/// (on by default), for an on word or `default`; none (the switch is off, `LARP_FMA_SPLIT`
+/// says for every program) for an empty value or an off word; else the hashes between commas
+/// or spaces (16 hex digits, `0x` or not; `default` among them adds that list). A word that
+/// is neither names nothing.
+fn split_only(value: Option<&str>) -> Option<Vec<u64>> {
+    let Some(value) = value.map(str::trim) else {
+        return Some(FMA_SPLIT_ONLY.to_vec());
+    };
+    if split_only_off(value) {
+        return None;
+    }
+    if split_only_on(value) {
+        return Some(FMA_SPLIT_ONLY.to_vec());
+    }
+    let mut kept = Vec::new();
+    for word in value.split([',', ' ']).map(str::trim).filter(|w| !w.is_empty()) {
+        let hex = word.strip_prefix("0x").unwrap_or(word);
+        match u64::from_str_radix(hex, 16) {
+            _ if word == "default" => kept.extend(FMA_SPLIT_ONLY),
+            Ok(hash) if hex.len() == 16 => kept.push(hash),
+            _ => {}
+        }
+    }
+    Some(kept)
+}
+
+/// A trimmed `LARP_FMA_SPLIT_ONLY` that turns the switch off.
+fn split_only_off(value: &str) -> bool {
+    matches!(value, "" | "0" | "off" | "false" | "no")
+}
+
+/// A trimmed `LARP_FMA_SPLIT_ONLY` that asks for [`FMA_SPLIT_ONLY`], as unset does.
+fn split_only_on(value: &str) -> bool {
+    matches!(value, "1" | "on" | "true" | "yes")
+}
+
+/// What the shader cache's key holds for `LARP_FMA_SPLIT_ONLY` set to `value` (`None`:
+/// unset): nothing where it is off, `1` for the default list however it is asked for (unset
+/// or an on word), else the trimmed value. So the default and `=1` share their translations,
+/// and every run with the switch off has the key of a run before the switch had a default.
+pub fn fma_split_only_key(value: Option<&str>) -> Option<String> {
+    match value.map(str::trim) {
+        None => Some("1".into()),
+        Some(v) if split_only_off(v) => None,
+        Some(v) if split_only_on(v) => Some("1".into()),
+        Some(v) => Some(v.into()),
+    }
+}
+
+/// `LARP_SHIFTED_RAW` (on; `=0` turns it off): the address of an access through a raw view
+/// that begins early as `Lower::shifted_raw` makes it (larp-more-better v0.4.1's
+/// `shifted_raw`).
+pub(super) fn shifted_raw() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_SHIFTED_RAW.get() {
+        return on;
+    }
+    once!("LARP_SHIFTED_RAW")
 }
 
 /// `LARP_FAST_FP` (on since 1.4.1; `=0` turns it off): see the module comment (vodka's `FAST_FP` and `FAST_MUL_LEGACY`).
@@ -182,8 +284,9 @@ const TILE_BALANCE: u64 = 0x7b2c_3c1d_b229_8f44;
 /// `1`: tiles were left without their ray-traced shadow work, as 16 x 16 staircases).
 pub(super) fn own_loop_limit(hash: u64) -> Option<u32> {
     static LIMIT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    let limit = *LIMIT.get_or_init(|| cap_rounds(std::env::var("LARP_TILE_BALANCE_CAP").ok().as_deref()));
-    limit.filter(|_| hash == TILE_BALANCE)
+    let limit = *LIMIT.get_or_init(|| cap_rounds(dilih_core::env::var("LARP_TILE_BALANCE_CAP").ok().as_deref()));
+    // (a program's limit by its own bound, `by_hash/loop_limits.rs`: never the tile balance's)
+    limit.filter(|_| hash == TILE_BALANCE).or_else(|| crate::emit::by_hash::loop_limit_of(hash))
 }
 
 /// `LARP_TILE_BALANCE_CAP`'s rounds: unset or `0` none (the compute stage's 4,096); `1`
@@ -254,9 +357,10 @@ fn guarded_bits(bits: u32) -> u32 {
 impl Lower<'_> {
     /// A console fused f32 multiply-add `a * b + c` (`v_fma_f32`, `v_fmaak_f32`,
     /// `v_fmamk_f32`, `v_fmac_f32`): with [`fma_split`], a multiply then an add, each
-    /// rounded (no fast-math flags, so the driver keeps them apart); without, `FMad`.
+    /// rounded (no fast-math flags, so the driver keeps them apart); without, `FMad`. A
+    /// program `LARP_NATIVE_FAST` names (`by_hash::native_fast_of`) keeps `FMad` with the split on.
     pub(super) fn fused(&mut self, a: V, b: V, c: V) -> V {
-        if !fma_split() {
+        if !fma_split() || crate::emit::by_hash::native_fast_of(crate::emit::by_hash::current_hash()) {
             return self.fmad(a, b, c);
         }
         let blk = self.cur;
@@ -356,7 +460,7 @@ impl Lower<'_> {
 /// `LARP_LEGACY_MUL=fast` (read once; in `crate::SWITCHES`).
 fn legacy_mul_fast() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_LEGACY_MUL").is_ok_and(|v| v.trim().eq_ignore_ascii_case("fast")))
+    *ON.get_or_init(|| dilih_core::env::var("LARP_LEGACY_MUL").is_ok_and(|v| v.trim().eq_ignore_ascii_case("fast")))
 }
 
 /// `LARP_BARRIER_UAV=1`: the `s_barrier`s of a program that writes UAVs (`writes`) that
@@ -648,7 +752,7 @@ mod tests {
     #[ignore = "needs LARP_BOOK and dxil.dll"]
     fn the_book_validates_with_the_levers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let path = std::env::var_os("LARP_BOOK").expect("LARP_BOOK");
+        let path = dilih_core::env::var_os("LARP_BOOK").expect("LARP_BOOK");
         let data = std::fs::read(path).expect("the book");
         let mut seen = HashSet::new();
         let containers: Vec<&[u8]> = (0..data.len().saturating_sub(4))
@@ -683,7 +787,7 @@ mod tests {
             }
         });
         // Digests to compare two runs by: the programs a switch changes.
-        if let Some(out) = std::env::var_os("LARP_BOOK_DIGESTS") {
+        if let Some(out) = dilih_core::env::var_os("LARP_BOOK_DIGESTS") {
             let mut d = digests.into_inner().unwrap();
             d.sort_unstable();
             let text: String = d.iter().map(|(at, h)| format!("{at} {h:016x}\n")).collect();
@@ -691,7 +795,7 @@ mod tests {
         }
         let switches: Vec<String> = crate::SWITCHES
             .iter()
-            .filter_map(|n| std::env::var(n).ok().map(|v| format!("{n}={v}")))
+            .filter_map(|n| dilih_core::env::var(n).ok().map(|v| format!("{n}={v}")))
             .collect();
         println!(
             "book: {} containers, {} translated, {} validated, {} invalid; switches {switches:?}",
@@ -779,6 +883,30 @@ mod tests {
         (ops.iter().filter(|op| *op == "tertiary.f32").count(), lowered.dxil)
     }
 
+    /// `LARP_FMA_SPLIT_ONLY`: unset or an on word is the one program of the squares; an off
+    /// word or the empty value turns it off; a list is its hashes, and a list of none of them
+    /// splits nothing. The cache's key holds one text for each of those.
+    #[test]
+    fn the_split_only_list_reads_hashes() {
+        for off in [Some(""), Some("0"), Some(" off ")] {
+            assert_eq!(split_only(off), None, "{off:?}");
+            assert_eq!(fma_split_only_key(off), None, "{off:?}");
+        }
+        assert_eq!(split_only(None), Some(FMA_SPLIT_ONLY.to_vec()));
+        for on in [None, Some("1"), Some(" on ")] {
+            assert_eq!(fma_split_only_key(on).as_deref(), Some("1"), "{on:?}");
+        }
+        assert_eq!(fma_split_only_key(Some(" c7feccae4e01e454 ")).as_deref(), Some("c7feccae4e01e454"));
+        assert_eq!(split_only(Some("1")), Some(vec![0xab54_55fc_6abb_804f]));
+        assert_eq!(split_only(Some("on")), Some(FMA_SPLIT_ONLY.to_vec()));
+        assert_eq!(
+            split_only(Some("c7feccae4e01e454, 0xBC6CA78D5425C179 default")),
+            Some(vec![0xc7fe_ccae_4e01_e454, 0xbc6c_a78d_5425_c179, 0xab54_55fc_6abb_804f])
+        );
+        assert_eq!(split_only(Some("none")), Some(vec![]));
+        assert_eq!(split_only(Some("ab5455fc")), Some(vec![]), "a short hash names nothing");
+    }
+
     #[test]
     fn fused_multiply_adds_split_into_a_multiply_and_an_add() {
         let fma = [0xD54B_0001, 0x040E_0501]; // v_fma_f32 v1, v1, v2, v3
@@ -797,5 +925,37 @@ mod tests {
         assert_eq!(on_dxil, off_dxil);
         // Split, `v_fma_f32` is exactly that multiply and add.
         assert_eq!(fmads_of(&fma, true).1, on_dxil);
+    }
+
+    /// `LARP_NATIVE_FAST`: a program of `by_hash/native_fast.rs` keeps `FMad` with the split on,
+    /// byte for byte the split-off translation; with the switch off, or for any other program,
+    /// or with its rules left out (`LARP_NATIVE_RULES`), the translation is the split one, byte
+    /// for byte.
+    #[test]
+    fn native_fast_keeps_the_listed_programs_multiply_adds_fused() {
+        use crate::emit::by_hash::{NativeRules, enter_hash, with_native_fast, with_native_rules};
+        const LISTED: u64 = 0x1250_dc06_56b3_c091; // RTShadowTrace32TemporalHQ_Tiled
+        const OTHER: u64 = 0x0a5d_4f90_47b3_dce4; // CS_IrradianceCache_IntegrateIrradianceSH
+        let fma = [0xD54B_0001, 0x040E_0501]; // v_fma_f32 v1, v1, v2, v3
+        let fmac = [0x5602_0702]; // v_fmac_f32 v1, v2, v3
+        let mad = [0xD541_0001, 0x040E_0501]; // v_mad_f32 v1, v1, v2, v3
+        for body in [&fma[..], &fmac[..], &mad[..]] {
+            let split = fmads_of(body, true);
+            let unsplit = fmads_of(body, false);
+            let of = |h: u64, on: bool| {
+                let _h = enter_hash(h);
+                with_native_fast(on, || fmads_of(body, true))
+            };
+            assert_eq!(of(LISTED, true), unsplit, "{body:x?}: listed, on");
+            assert_eq!(of(LISTED, false), split, "{body:x?}: listed, off");
+            assert_eq!(of(OTHER, true), split, "{body:x?}: not listed");
+            assert_eq!(of(0, true), split, "{body:x?}: no program");
+            with_native_rules(NativeRules::None, || assert_eq!(of(LISTED, true), split, "{body:x?}: rules left out"));
+            // With the split off nothing differs.
+            let _h = enter_hash(LISTED);
+            assert_eq!(with_native_fast(true, || fmads_of(body, false)), unsplit, "{body:x?}: split off");
+        }
+        let _h = enter_hash(LISTED);
+        assert_eq!(with_native_fast(true, || fmads_of(&fma, true)).0, 1);
     }
 }

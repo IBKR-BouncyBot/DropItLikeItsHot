@@ -91,7 +91,7 @@ fn parse_band(text: &str) -> Option<Band> {
 fn band() -> Option<Band> {
     static SET: OnceLock<Option<Band>> = OnceLock::new();
     *SET.get_or_init(|| {
-        let text = std::env::var("LARP_AMBIENT_BAND").ok()?;
+        let text = dilih_core::env::var("LARP_AMBIENT_BAND").ok()?;
         let band = parse_band(&text);
         match band {
             Some(b) => tracing::info!(
@@ -114,15 +114,13 @@ pub(crate) fn on() -> bool {
 
 fn log_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_AMBIENT_BAND_LOG").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_AMBIENT_BAND_LOG"))
 }
 
 fn share() -> f32 {
     static SET: OnceLock<f32> = OnceLock::new();
     *SET.get_or_init(|| {
-        std::env::var("LARP_AMBIENT_SHARE")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
+        dilih_core::switch::num::<f32>("LARP_AMBIENT_SHARE")
             .filter(|v| v.is_finite() && *v > 0.0)
             .unwrap_or(0.8)
     })
@@ -130,7 +128,7 @@ fn share() -> f32 {
 
 fn scrub() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_AMBIENT_CHROMA_SCRUB").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_AMBIENT_CHROMA_SCRUB"))
 }
 
 /// Where the images are: (slot, entry) of the resolve's light and depth and of the radiance.
@@ -163,7 +161,7 @@ fn parse_places(text: Option<&str>) -> Places {
 
 fn places() -> Places {
     static SET: OnceLock<Places> = OnceLock::new();
-    *SET.get_or_init(|| parse_places(std::env::var("LARP_AMBIENT_BAND_VIEWS").ok().as_deref()))
+    *SET.get_or_init(|| parse_places(dilih_core::env::var("LARP_AMBIENT_BAND_VIEWS").ok().as_deref()))
 }
 
 const SOURCE: &str = r#"
@@ -470,7 +468,7 @@ fn light_format(f: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     matches!(f, DXGI_FORMAT_R32_UINT | DXGI_FORMAT_R32_TYPELESS).then_some(DXGI_FORMAT_R32_UINT)
 }
 
-fn depth_format(f: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn depth_format(f: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     match f {
         DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT | DXGI_FORMAT_D32_FLOAT => Some(DXGI_FORMAT_R32_FLOAT),
         DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT => Some(DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS),

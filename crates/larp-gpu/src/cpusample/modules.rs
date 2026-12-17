@@ -110,7 +110,7 @@ impl Folders {
         ];
         let mut open: Vec<String> = set
             .iter()
-            .filter_map(|v| std::env::var(v).ok())
+            .filter_map(|v| dilih_core::env::var(v).ok())
             .chain(
                 std::env::current_exe()
                     .ok()

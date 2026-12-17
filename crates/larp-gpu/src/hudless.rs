@@ -63,7 +63,7 @@ fn mode_of(text: Option<&str>) -> Mode {
 fn mode() -> Mode {
     static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = mode_of(std::env::var("LARP_FG_HUDLESS").ok().as_deref());
+        let mode = mode_of(dilih_core::env::var("LARP_FG_HUDLESS").ok().as_deref());
         match mode {
             Mode::On => {}
             Mode::Off => tracing::info!("hudless: LARP_FG_HUDLESS=0, interface capture off"),

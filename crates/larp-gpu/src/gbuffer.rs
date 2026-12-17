@@ -78,15 +78,26 @@ pub(crate) fn watch(on: bool) {
     WATCHING.store(on, Relaxed);
 }
 
+/// The layer's own denoiser reads the G-buffer too (`crate::denoise`): binds are watched for
+/// it whatever the upscaler is.
+static WATCHING_FOR_DENOISER: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn watch_for_denoiser() {
+    WATCHING_FOR_DENOISER.store(true, Relaxed);
+}
+
 /// Whether render target binds are to be shown to [`targets_bound`].
 pub(crate) fn watching() -> bool {
-    WATCHING.load(Relaxed)
+    WATCHING.load(Relaxed) || WATCHING_FOR_DENOISER.load(Relaxed)
 }
 
 /// A G-buffer bound: the title resources in the guide slots, whether the
 /// albedo target was bound sRGB, its size and the frame.
 struct Seen {
     slots: [usize; 3],
+    /// The motion vectors' target and the depth target bound with them (`crate::denoise`).
+    motion: usize,
+    depth: usize,
     albedo_srgb: bool,
     size: [u32; 2],
     frame: u64,
@@ -109,13 +120,13 @@ pub(crate) fn clear() {
 /// before #214).
 fn by_size() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_RR_GBUFFER_BY_SIZE").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_RR_GBUFFER_BY_SIZE"))
 }
 
 /// Render targets were bound (`crate::draw`): `formats` as [`is_gbuffer`]
 /// takes them, `slots` the title's resources in the colour slots (0 where
-/// none). Kept if they are the G-buffer.
-pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8]) {
+/// none), `depth` the depth target's. Kept if they are the G-buffer.
+pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8], depth: usize) {
     if !watching() || !is_gbuffer(formats) {
         return;
     }
@@ -126,6 +137,8 @@ pub(crate) fn targets_bound(formats: &[u32; 9], slots: &[usize; 8]) {
     let desc = unsafe { first.GetDesc() };
     let seen = Seen {
         slots: GUIDE_SLOTS.map(|s| slots[s]),
+        motion: slots[MOTION_SLOT],
+        depth,
         albedo_srgb: formats[0] == RGBA8_UNORM_SRGB,
         size: [desc.Width as u32, desc.Height],
         frame: crate::frame::current(),
@@ -163,6 +176,18 @@ pub(crate) struct Guides {
     pub albedo_srgb: bool,
     /// The targets' size.
     pub size: [u32; 2],
+    /// The motion vectors' target and the depth target (`crate::denoise`; not checked to be
+    /// alive still, as the three above are).
+    pub motion: This,
+    pub depth: This,
+}
+
+/// The sizes of the G-buffers bound in the last frames, the newest last (`crate::denoise`: the
+/// render sizes a reflection image may have).
+pub(crate) fn fresh_sizes() -> Vec<[u32; 2]> {
+    let now = crate::frame::current();
+    let list = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    list.iter().filter(|s| now.saturating_sub(s.frame) <= FRESH_FRAMES).map(|s| s.size).collect()
 }
 
 /// Which of `seen` (frame and size, the newest last) guides a `render`-sized
@@ -190,6 +215,8 @@ pub(crate) fn guides(render: [u32; 2]) -> Result<Guides, &'static str> {
         targets,
         albedo_srgb: seen.albedo_srgb,
         size: seen.size,
+        motion: seen.motion as This,
+        depth: seen.depth as This,
     })
 }
 

@@ -719,7 +719,7 @@ pub fn item_free(block: usize) -> bool {
 /// copy at the title's point in its list, as before).
 fn follow() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
-        let on = !std::env::var("LARP_PHOTO_COPY_BEHIND").is_ok_and(|v| v.trim() == "0");
+        let on = dilih_core::switch::on("LARP_PHOTO_COPY_BEHIND");
         if !on {
             tracing::info!("copies back: readback items are copied at the title's point only (LARP_PHOTO_COPY_BEHIND=0)");
         }

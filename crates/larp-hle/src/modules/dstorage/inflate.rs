@@ -16,7 +16,7 @@ use super::{HRESULT, INVALID_DATA};
 pub(super) fn fast() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_INFLATE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("fast"));
+        let on = dilih_core::env::var("LARP_INFLATE").is_ok_and(|v| v.trim().eq_ignore_ascii_case("fast"));
         if on {
             tracing::info!("dstorage: zlib streams inflated by libdeflate (LARP_INFLATE=fast)");
         }

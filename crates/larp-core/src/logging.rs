@@ -94,8 +94,12 @@ pub const KEPT_AT_WARN: &[&str] = &["larp_gpu::heartbeat", "larp_gpu::memwatch",
 /// frame meter's 5 s fps and present-times lines, the heartbeat, the memory
 /// watch, live switch changes (`LARP_LIVE_FILE`), the input script's line
 /// (`LARP_INPUT_SCRIPT`), the upscaler's and frame generation's rare
-/// feature lines, and the present's rare swap chain lines. Warnings and
-/// errors pass from every target.
+/// feature lines, the present's rare swap chain lines, the table words'
+/// counts (`LARP_TABLE_WORDS`), the World page's weather and time of day
+/// lines (target `weather`: a clock set or set back, a weather set), and the
+/// own denoiser's (`LARP_OWN_DENOISER`, off by default; a few dozen lines a
+/// run at most: whether its passes were made and run). Warnings and errors
+/// pass from every target.
 pub const KEPT_IN_WORLD: &[&str] = &[
     "larp_core::logging",
     "larp_gpu::host::meter",
@@ -106,6 +110,10 @@ pub const KEPT_IN_WORLD: &[&str] = &[
     "larp_gpu::dlss",
     "larp_gpu::dlssfg",
     "larp_gpu::host::present",
+    "larp_gpu::cardstamp",
+    "larp_gpu::descriptor::words",
+    "weather",
+    "larp_gpu::denoise",
 ];
 
 /// The header for a bare `warn`.
@@ -216,7 +224,7 @@ macro_rules! minimal_filter {
 }
 
 pub fn init() {
-    let value = std::env::var("LARP_LOG").or_else(|_| std::env::var("RUST_LOG")).ok();
+    let value = dilih_core::env::var("LARP_LOG").or_else(|_| std::env::var("RUST_LOG")).ok();
     let Choice { minimal, directives, mut header } = choose(value.as_deref());
     let filter = EnvFilter::try_new(&directives).unwrap_or_else(|_| {
         header = format!("log: full (info and above; filter \"{directives}\" not understood)");
@@ -355,9 +363,13 @@ mod tests {
         assert!(kept("larp_gpu::dlssfg"));
         assert!(kept("larp_gpu::host::meter"));
         assert!(kept("larp_gpu::host::present"));
+        // The own denoiser's passes are made a moment after the world runs: its lines stay.
+        assert!(kept("larp_gpu::denoise"));
         assert!(!kept("larp_gpu::host"));
         assert!(!kept("larp_gpu::host::presentfast"));
         assert!(!kept("larp_gpu::heartbeats"));
+        assert!(kept("weather"), "the World page's option lines");
+        assert!(!kept("larp::weather"), "the weather fix's own lines stay out");
     }
 
     /// The only test that moves [`MINIMAL`] and [`WORLD`] (the others never

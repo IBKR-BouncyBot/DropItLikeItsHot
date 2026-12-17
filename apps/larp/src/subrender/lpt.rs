@@ -122,7 +122,7 @@ fn mode() -> Mode {
     *MODE.get_or_init(|| {
         // On by default since 1.4: unset (or `1`/`on`) starts the four heaviest render phases first, a
         // count starts that many (up to 16), `all` orders every phase. `0` or `off` keeps the game's order.
-        let Ok(text) = std::env::var("LARP_SUBRENDER_LPT") else {
+        let Ok(text) = dilih_core::env::var("LARP_SUBRENDER_LPT") else {
             return Mode::TopN(4);
         };
         match text.trim().to_ascii_lowercase().as_str() {
@@ -145,14 +145,14 @@ fn mode() -> Mode {
 
 fn boost() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_LIGHTING_BOOST").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_LIGHTING_BOOST"))
 }
 
 /// `LARP_LPT_DYNAMIC_POP` on (by default since 1.4.1; `0` or `off` turns it off). It acts
 /// only with `LARP_SUBRENDER_LPT` on ([`install`]).
 fn dynamic_asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| dynamic_from(std::env::var_os("LARP_LPT_DYNAMIC_POP").as_deref()))
+    *ON.get_or_init(|| dynamic_from(dilih_core::env::var_os("LARP_LPT_DYNAMIC_POP").as_deref()))
 }
 
 /// [`dynamic_asked`] from the switch's value (`None`: unset, on).
@@ -163,7 +163,7 @@ fn dynamic_from(value: Option<&std::ffi::OsStr>) -> bool {
 /// `LARP_SUBRENDER_LPT_MIN_DRAWS` (unset: [`MIN_DRAWS`]; `0`: always).
 fn min_draws() -> u32 {
     static MIN: OnceLock<u32> = OnceLock::new();
-    *MIN.get_or_init(|| min_draws_from(std::env::var("LARP_SUBRENDER_LPT_MIN_DRAWS").ok().as_deref()))
+    *MIN.get_or_init(|| min_draws_from(dilih_core::env::var("LARP_SUBRENDER_LPT_MIN_DRAWS").ok().as_deref()))
 }
 
 fn min_draws_from(text: Option<&str>) -> u32 {
@@ -730,9 +730,9 @@ pub(super) fn frame_start() {
 /// of `frame_run_render_phases` is placed and before the title runs.
 pub(super) fn install(s: &Subrender, base: usize, workers: usize) {
     let (mode, boost, dynamic) = (mode(), boost(), dynamic_asked());
-    let gantt = std::env::var_os("LARP_SUBRENDER_GANTT").is_some_and(|v| !v.is_empty() && v != "0");
+    let gantt = dilih_core::env::var_os("LARP_SUBRENDER_GANTT").is_some_and(|v| !v.is_empty() && v != "0");
     // (On by default: said only where it was set on.)
-    if dynamic && mode == Mode::Off && std::env::var_os("LARP_LPT_DYNAMIC_POP").is_some() {
+    if dynamic && mode == Mode::Off && dilih_core::env::var_os("LARP_LPT_DYNAMIC_POP").is_some() {
         tracing::warn!("subrender LPT: LARP_LPT_DYNAMIC_POP needs LARP_SUBRENDER_LPT on; dynamic pop off");
     }
     if mode == Mode::Off && !boost && !gantt {

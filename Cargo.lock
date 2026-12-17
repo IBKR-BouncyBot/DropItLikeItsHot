@@ -173,6 +173,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "dilih-abi"
+version = "0.1.0"
+
+[[package]]
+name = "dilih-core"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
+name = "dilih-pipeline"
+version = "0.1.0"
+dependencies = [
+ "dilih-core",
+]
+
+[[package]]
+name = "dilih-stats"
+version = "0.1.0"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -230,6 +252,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "clap",
+ "dilih-core",
  "larp-core",
  "larp-game",
  "larp-hle",
@@ -249,6 +272,7 @@ name = "larp-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dilih-core",
  "thiserror",
  "tracing",
  "tracing-subscriber",
@@ -257,6 +281,9 @@ dependencies = [
 [[package]]
 name = "larp-formats"
 version = "0.1.0"
+dependencies = [
+ "dilih-core",
+]
 
 [[package]]
 name = "larp-game"
@@ -279,6 +306,9 @@ dependencies = [
  "anyhow",
  "blake3",
  "cc",
+ "dilih-abi",
+ "dilih-core",
+ "dilih-pipeline",
  "fontdue",
  "larp-core",
  "larp-formats",
@@ -296,12 +326,14 @@ name = "larp-hle"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "dilih-core",
  "larp-core",
  "larp-formats",
  "larp-game",
  "larp-gpu",
  "larp-loader",
  "larp-pe",
+ "larp-shader",
  "larp-tracy",
  "libdeflater",
  "opus-pure",
@@ -317,6 +349,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "dilih-core",
  "iced-x86",
  "larp-core",
  "larp-pe",
@@ -340,6 +373,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "dilih-core",
  "larp-core",
  "larp-tracy",
  "tracing",
@@ -350,6 +384,8 @@ name = "larp-shader"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "dilih-abi",
+ "dilih-core",
  "larp-tracy",
  "thiserror",
  "windows",
@@ -361,6 +397,7 @@ dependencies = [
 name = "larp-tracy"
 version = "0.1.0"
 dependencies = [
+ "dilih-core",
  "tracy-client",
  "tracy-client-sys",
  "windows-sys",

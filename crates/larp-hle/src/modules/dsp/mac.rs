@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = std::env::var("LARP_DSP_AVX2").is_ok_and(|v| v.trim() == "1");
+        let asked = dilih_core::switch::on("LARP_DSP_AVX2");
         let on = asked && supported();
         if asked {
             if on {

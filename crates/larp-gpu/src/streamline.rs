@@ -343,7 +343,7 @@ pub fn status() -> Option<String> {
 /// is the layer's own through NGX.
 pub fn asked() -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
-    *ASKED.get_or_init(|| is_streamline(std::env::var("LARP_FG_BACKEND").ok().as_deref()))
+    *ASKED.get_or_init(|| is_streamline(dilih_core::env::var("LARP_FG_BACKEND").ok().as_deref()))
 }
 
 fn is_streamline(value: Option<&str>) -> bool {
@@ -374,7 +374,7 @@ pub(crate) fn init(device: &ID3D12Device) {
 
 /// The folder of Streamline's files.
 fn folder() -> Option<std::path::PathBuf> {
-    if let Some(dir) = std::env::var_os("LARP_STREAMLINE_DIR").filter(|d| !d.is_empty()) {
+    if let Some(dir) = dilih_core::env::var_os("LARP_STREAMLINE_DIR").filter(|d| !d.is_empty()) {
         return Some(dir.into());
     }
     Some(std::env::current_exe().ok()?.parent()?.join("streamline"))
@@ -449,7 +449,7 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
     };
     // Kept for the run: Streamline may read the preferences' strings later.
     // Its own folder first, then DLSS's (the module's comment).
-    let dlss = std::env::var_os("LARP_DLSS_PATH").filter(|p| !p.is_empty());
+    let dlss = dilih_core::env::var_os("LARP_DLSS_PATH").filter(|p| !p.to_string_lossy().trim().is_empty());
     let paths: &'static [*const u16] = Box::leak(
         std::iter::once(dir.as_os_str())
             .chain(dlss.as_deref())

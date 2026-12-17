@@ -349,6 +349,21 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
 pub(crate) struct State {
     hud_radar_group: u8,
     pipeline: usize,
+    /// `LARP_NATIVE_DRAWS_LIVE` was 0 when the title set the pipeline: its draws run the twin
+    /// without the native programs, where the pipeline has one ([`State::host_pipeline`]).
+    unnative: bool,
+    /// `LARP_TABLE_WORDS_LIVE` was 0 when the title set the pipeline: its dispatches run the
+    /// twin translated without table words, where the pipeline has one.
+    unworded: bool,
+    /// `LARP_MESH_FOLD_LIVE` was 0 when the title set the pipeline: its draws run the twin
+    /// with the plain mesh program, where the pipeline has one.
+    unfolded: bool,
+    /// `LARP_TILED_CB_LOCAL_LIVE` was 0 when the title set the pipeline: its dispatches run
+    /// the twin with the plain program, where the pipeline has one.
+    unlocal: bool,
+    /// `LARP_LMB_PASSES_LIVE` was 0 when the title set the pipeline: its draws and dispatches
+    /// run the twin translated without the `LARP_LMB_*` passes, where the pipeline has one.
+    unlmb: bool,
     /// View heap, sampler heap.
     heaps: [usize; 2],
     graphics: Vec<Root>,
@@ -419,6 +434,8 @@ pub(crate) struct State {
     views: Views,
     /// What the host list has: pipeline, root signature, heaps.
     host_pipeline: usize,
+    /// `LARP_DRAW_STATS`: the open same-pipeline run.
+    stat_run: crate::drawstats::Run,
     /// The depth bias set on the host list (`LARP_DYNAMIC_DEPTH_BIAS`).
     host_depth_bias: Option<[f32; 3]>,
     /// `LARP_BIND_FAST`: the pipelines the host list was told of.
@@ -849,12 +866,14 @@ struct Scratch {
     /// [`State::table_lists`]: the byte views a stage reads as slots, with
     /// their classes.
     viewed: Vec<(u32, ResourceType)>,
+    /// [`State::table_words`]: where the stage's lists lie.
+    places: Vec<dilih_abi::binding::ListPlace>,
 }
 
 impl Scratch {
     fn clear(&mut self) {
         use crate::host::Reuse;
-        let Scratch { values, made, addresses, constants, rtvs, words, starts, selected, viewed } = self;
+        let Scratch { values, made, addresses, constants, rtvs, words, starts, selected, viewed, places } = self;
         values.reuse();
         made.reuse();
         addresses.reuse();
@@ -864,6 +883,7 @@ impl Scratch {
         starts.reuse();
         selected.reuse();
         viewed.reuse();
+        places.reuse();
     }
 }
 
@@ -1622,7 +1642,7 @@ fn table_constants(
 #[cfg(feature = "diagnostics")]
 fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
     crate::pipeline::host_pipeline(pipeline as This)
-        .and_then(|p| p.stages.iter().find(|s| std::ptr::eq(s.translated(), t)))
+        .and_then(|p| [Some(p), p.twin.as_deref()].into_iter().flatten().flat_map(|p| &p.stages).find(|s| std::ptr::eq(s.translated(), t)))
         .map_or_else(|| "?".to_owned(), |s| s.shader.hash.to_string())
 }
 
@@ -1746,6 +1766,7 @@ struct Picked {
 }
 
 mod watches;
+mod taken_views;
 mod drainsbind;
 pub(crate) mod entrycache;
 pub(crate) mod iacache;
@@ -1937,7 +1958,7 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Marks the last traced draw as not run on the host.
 #[cfg(feature = "diagnostics")]
-fn dropped(pipeline: usize) {
+fn trace_dropped(pipeline: usize) {
     crate::pipeline::note_drop(pipeline as This);
     if let Some(last) = FRAME.lock().unwrap_or_else(|e| e.into_inner()).last_mut() {
         last.push_str(" DROPPED");
@@ -2232,6 +2253,19 @@ impl State {
     pub(crate) fn reset(&mut self, pipeline: This) {
         self.clear();
         self.pipeline = pipeline as usize;
+        self.unnative = !crate::shader_replace::native_live();
+        self.unworded = !crate::descriptor::words::live_on();
+        self.unfolded = !crate::meshfold::live_on();
+        self.unlocal = !crate::tiledcb::live_on();
+        self.unlmb = !crate::lmbpasses::live_on();
+    }
+
+    /// The bound pipeline's host pipeline (`crate::pipeline::host_pipeline`), of a pair with
+    /// and without native programs the one the switch named when the title set the pipeline:
+    /// one choice a bind, so every draw of it reads one pipeline's stages.
+    #[inline]
+    fn host_pipeline<'a>(&self) -> Option<&'a HostPipeline> {
+        crate::pipeline::host_pipeline(self.pipeline as This).map(|p| p.arm(!self.unnative, !self.unworded, !self.unfolded, !self.unlocal, !self.unlmb))
     }
 
     /// What dropping it and taking `State::default()` did, keeping the
@@ -2244,7 +2278,13 @@ impl State {
         use crate::host::Reuse;
         let State {
             hud_radar_group,
+            stat_run: _,
             pipeline,
+            unnative: _,
+            unworded: _,
+            unfolded: _,
+            unlocal: _,
+            unlmb: _,
             heaps,
             graphics,
             compute,
@@ -2442,6 +2482,11 @@ impl State {
 
     pub(crate) fn set_pipeline(&mut self, pipeline: This) {
         self.pipeline = pipeline as usize;
+        self.unnative = !crate::shader_replace::native_live();
+        self.unworded = !crate::descriptor::words::live_on();
+        self.unfolded = !crate::meshfold::live_on();
+        self.unlocal = !crate::tiledcb::live_on();
+        self.unlmb = !crate::lmbpasses::live_on();
         // A pipeline set puts its own sample mask back on the four pixels of
         // the quad.
         #[cfg(feature = "diagnostics")]
@@ -2508,7 +2553,7 @@ impl State {
         if self.quad_mask.is_none() {
             return false;
         }
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             return false;
         };
         let out = matches!(self.quad_class(p), Quad::Pixels(0, _))
@@ -2530,6 +2575,13 @@ impl State {
         #[cfg(feature = "diagnostics")]
         if self.quad_mask.is_some() {
             self.quad_used();
+        }
+        // (a native program has no variant: drawn whole, as a replaced one is; its twin's
+        // variant has the title's programs.
+        // shortcut: a variant's vertex or mesh stage is the run's, a native one in both arms;
+        // make the variant a pair too when a native program of those stages exists.)
+        if p.native_arm == Some(true) {
+            return p;
         }
         let Quad::Pixels(pixels, _partial) = self.quad_class(p) else {
             return p;
@@ -2755,8 +2807,9 @@ impl State {
         });
         if watch_gbuffer {
             gbuffer.0[8] = u32::from(self.depth != 0);
-            crate::gbuffer::targets_bound(&gbuffer.0, &gbuffer.1);
+            crate::gbuffer::targets_bound(&gbuffer.0, &gbuffer.1, self.depth);
         }
+        let targets_before = self.targets_key;
         self.targets_key = self.targets.iter().fold(self.depth as u64, |key, &t| key.rotate_left(17) ^ t as u64) << 2 | 2;
         // SAFETY: an open list; the views were just made.
         unsafe {
@@ -2767,6 +2820,10 @@ impl State {
                 dsv.as_ref().map(std::ptr::from_ref),
             )
         };
+        crate::drawstats::add(crate::drawstats::TARGET_SETS);
+        if targets_before != self.targets_key {
+            crate::drawstats::add(crate::drawstats::TARGET_CHANGES);
+        }
         self.scratch.rtvs = rtvs;
     }
 
@@ -2970,7 +3027,7 @@ impl State {
         if !crate::postfx::on() {
             return;
         }
-        let composite = crate::pipeline::host_pipeline(self.pipeline as This)
+        let composite = self.host_pipeline()
             .is_some_and(|p| p.stages.iter().any(|s| s.shader.composite));
         let Some(record) = self.target_views.first().copied().filter(|_| composite) else { return };
         let Some(target) = crate::resource::host_resource(record.resource) else { return };
@@ -3085,6 +3142,11 @@ impl State {
         if kind == USER_ZERO {
             return 0;
         }
+        // A table word: resolved after the table rows are in ([`State::table_words`]); until
+        // then, and on any other path, the program reads its list.
+        if kind == larp_shader::emit::binding::USER_TABLE_WORD {
+            return dilih_abi::binding::TableWord::UNRESOLVED.0;
+        }
         // The pixels of the quad the draw enables ([`State::quad_pipeline`]).
         if kind == USER_QUAD_MASK {
             return self.quad_bits;
@@ -3183,7 +3245,7 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             return false;
         };
         if p.compute || p.mesh != mesh {
@@ -3380,6 +3442,9 @@ impl State {
             // The profiler: a stretch per pipeline and set of targets.
             let key = p.pso.as_raw() as u64 ^ self.targets_key.rotate_left(29);
             crate::cardzones::mark(list, key, || crate::cardzones::drawn(key, p, || self.targets_text()));
+        } else if crate::cardstamp::on() && !compute {
+            // The stamp: a stretch per pass (set of targets), or per pipeline in it.
+            crate::cardzones::mark_draw(list, p, self.targets_key, || self.targets_text());
         } else if compute || crate::cardzones::draws_by_pipeline() {
             crate::cardzones::mark(list, p.pso.as_raw() as u64, || crate::cardzones::pipeline(p));
         } else {
@@ -3408,6 +3473,7 @@ impl State {
             // SAFETY: an open list and shader-visible heaps.
             unsafe { l.SetDescriptorHeaps(&heaps[..n]) };
             list.work.heap_set();
+            crate::drawstats::add(crate::drawstats::HEAP_SETS);
             self.host_heaps = self.heaps;
             self.host_roots = [0; 2];
         } else if self.host_heaps != self.heaps {
@@ -3422,12 +3488,14 @@ impl State {
             // SAFETY: an open list and shader-visible heaps.
             unsafe { l.SetDescriptorHeaps(&heaps) };
             list.work.heap_set();
+            crate::drawstats::add(crate::drawstats::HEAP_SETS);
             self.host_heaps = self.heaps;
             self.host_roots = [0; 2];
         }
         let root = p.root.as_raw() as usize;
         if self.host_roots[usize::from(compute)] != root {
             crate::drains::add(crate::drains::ROOT_SETS, 1);
+            crate::drawstats::add(if compute { crate::drawstats::ROOT_SETS_COMPUTE } else { crate::drawstats::ROOT_SETS_GRAPHICS });
             // SAFETY: an open list and a live root signature.
             unsafe {
                 if compute {
@@ -3442,10 +3510,26 @@ impl State {
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
         let changed_pipeline = self.host_pipeline != p.pso.as_raw() as usize;
+        crate::drawstats::bound(&mut self.stat_run, p, compute, changed_pipeline);
         if changed_pipeline {
             // SAFETY: an open list and a live pipeline.
             unsafe { l.SetPipelineState(&p.pso) };
             crate::drains::add(crate::drains::PIPELINE_SETS, 1);
+            if let Some(native) = p.native_arm {
+                crate::shader_replace::native_bound(native);
+            }
+            if let Some(words) = p.words_arm {
+                crate::descriptor::words::bound(words);
+            }
+            if let Some(folded) = p.fold_arm {
+                crate::meshfold::bound(folded);
+            }
+            if let Some(local) = p.local_arm {
+                crate::tiledcb::bound(local);
+            }
+            if let Some(passes) = p.lmb_arm {
+                crate::lmbpasses::bound(passes);
+            }
             if !compute {
                 list.work.graphics_pipeline(p.mesh);
             }
@@ -3573,6 +3657,9 @@ impl State {
                         Some(&(_, offset)) => offset,
                         None => self.user_value(compute, u.slot, u.root, u.dword),
                     };
+                }
+                if !plan.binding.words.words.is_empty() {
+                    self.table_words(t, plan, compute, list_view.is_some(), &mut values);
                 }
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe { self.sent.constants(list, compute, param, &values) };
@@ -3713,6 +3800,13 @@ impl State {
                 if slot == larp_shader::emit::SLOT_NAN_COUNTS {
                     // Ours: the NaN counts (`LARP_NAN_COUNT`, `crate::nancount`).
                     let Some(gpu) = crate::nancount::gpu() else { return false };
+                    // SAFETY: an open list; the buffer lives as long as the process.
+                    unsafe { self.sent.set(list, compute, param, Arg::Uav, gpu) };
+                    continue;
+                }
+                if slot == larp_shader::emit::binding::SLOT_WORD_COUNTS {
+                    // Ours: the table words' counters (`LARP_TABLE_WORDS=..-verify`).
+                    let Some(gpu) = crate::descriptor::words::gpu() else { return false };
                     // SAFETY: an open list; the buffer lives as long as the process.
                     unsafe { self.sent.set(list, compute, param, Arg::Uav, gpu) };
                     continue;
@@ -4044,6 +4138,13 @@ impl State {
         let changes = crate::descriptor::stage::changes_in(picks.seq, seq);
         let entries = crate::descriptor::ended_in(picks.ended, ended);
         let mut slots = host.buffer_changes();
+        // Keep writes separate from slots named only by ownership changes,
+        // a full rescan or a diagnostics sweep.
+        let written_slots = crate::regions::taken_view_guard().then(|| {
+            let mut written = slots.clone();
+            written.sort_unstable();
+            written
+        });
         let mut why = [0u64; 5];
         let all = match (picks.passes, changes, entries) {
             (1.., Some(changes), Some(entries)) => {
@@ -4113,6 +4214,12 @@ impl State {
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
         let same = crate::perf_flags::picks_same();
         for (n, &index) in slots.iter().enumerate() {
+            if let Some(written) = &written_slots
+                && written.binary_search(&index).is_err()
+                && picks.defer_taken(index, || heap.handle(index).and_then(crate::descriptor::view))
+            {
+                continue;
+            }
             let mut _before = if same { None } else { picks.take(index) };
             // For a slot of the sweep's share: whether the title wrote it
             // since the pass began, and the counts now. Taken before the
@@ -4434,7 +4541,7 @@ impl State {
     /// may store.
     #[cfg(feature = "diagnostics")]
     fn view_keys(&self, compute: bool, keys: &mut Vec<ViewKey>) -> bool {
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             return false;
         };
         let roots = self.roots_ref(compute);
@@ -4501,7 +4608,7 @@ impl State {
             );
             return;
         }
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             once!(
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "dispatch: dropped, no host pipeline"
@@ -4566,6 +4673,10 @@ impl State {
         if crate::ambient::active() && crate::ambient::after_dispatch(list, p, || self.record_views(p, true)) {
             self.after_foreign(list);
         }
+        // (`LARP_OWN_DENOISER`) the layer's denoiser after the last program of the title's.
+        if crate::denoise::active() && crate::denoise::after_dispatch(list, p, || self.record_views(p, true)) {
+            self.after_foreign(list);
+        }
         // Upscaler off: frame generation and sharpening from the game's TAA pass.
         if crate::gametaa::follows(p) {
             let views = self.record_views(p, true);
@@ -4587,7 +4698,7 @@ impl State {
         if !crate::passrec::on() {
             return None;
         }
-        let p = crate::pipeline::host_pipeline(self.pipeline as This)?;
+        let p = self.host_pipeline()?;
         let (targets, depth): (&[usize], _) =
             if compute { (&[], None) } else { (&self.targets, Some((self.depth, self.depth_state != DEPTH_READ))) };
         crate::passrec::before(list, p, what, || self.record_views(p, compute), targets, depth)
@@ -4669,7 +4780,7 @@ impl State {
     #[cfg(feature = "diagnostics")]
     fn draw_bytes(&self, list: &HostList, arguments: Option<crate::capture::ByteView>) {
         let Some(wanted) = crate::capture::bytes_wanted() else { return };
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else { return };
+        let Some(p) = self.host_pipeline() else { return };
         let mut arguments = arguments;
         // (The draw's line: the dump's own wait adds one.)
         let op = crate::capture::last_op();
@@ -5002,7 +5113,7 @@ impl State {
     #[cfg(not(feature = "diagnostics"))]
     fn note_program(&self, list: &HostList, kind: &'static str) {
         list.note_program(kind, self.pipeline, || {
-            crate::pipeline::host_pipeline(self.pipeline as This).map(|p| p.name.as_str())
+            self.host_pipeline().map(|p| p.name.as_str())
         });
     }
 
@@ -5013,7 +5124,7 @@ impl State {
     #[cfg(feature = "diagnostics")]
     fn op_text(&self, kind: String, compute: bool) -> String {
         use std::fmt::Write;
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             return kind;
         };
         let mut text = format!("{kind} {}", p.name);
@@ -5161,7 +5272,7 @@ impl State {
     #[cfg(feature = "diagnostics")]
     fn where_text(&self, kind: &str, compute: bool) -> String {
         use std::fmt::Write;
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             return format!("{kind}: no host pipeline");
         };
         let copy = |s: &crate::shadow::Shadow| {
@@ -5291,7 +5402,7 @@ impl State {
                 out.push(what);
             }
         };
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             return Vec::new();
         };
         for stage in &p.stages {
@@ -5403,7 +5514,7 @@ impl State {
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
-            dropped(self.pipeline);
+            trace_dropped(self.pipeline);
         }
     }
 
@@ -6277,6 +6388,48 @@ impl State {
         }
     }
 
+    /// `LARP_TABLE_WORDS` (`crate::descriptor::words`): the stage's table words in `values`,
+    /// its user data with the table rows in, from the lists this bind made for it
+    /// ([`State::table_lists`]; `listed`: it made them). A replaced program reads none: they
+    /// stay unresolved.
+    fn table_words(
+        &mut self,
+        t: &crate::pipeline::Translated,
+        plan: &crate::pipeline::host::Plan,
+        compute: bool,
+        listed: bool,
+        values: &mut [u32],
+    ) {
+        use crate::descriptor::words;
+        use dilih_abi::binding::{ListPlace, TableWord, WordRead};
+        if t.replaced {
+            words::count(None);
+            return;
+        }
+        let mut places = std::mem::take(&mut self.scratch.places);
+        places.clear();
+        if listed {
+            places.extend(self.scratch.starts.iter().map(|p| ListPlace { table: p.slot, byte: p.offset, len: p.len as u32 }));
+        }
+        // What an unguarded program gets where there is no word: the null view.
+        let unresolved = match plan.binding.word_read {
+            WordRead::Guarded => TableWord::UNRESOLVED.0,
+            WordRead::Free => (self.heaps[0] != 0)
+                .then(|| crate::descriptor::heap(self.heaps[0] as This).host())
+                .flatten()
+                .map_or(0, |h| h.title_null()),
+        };
+        let word_at = |list: usize, entry: u32| {
+            let p = self.scratch.starts.get(list)?;
+            match p.source {
+                Source::Table(at) => self.built_ref(compute, at).words.get(entry as usize).copied(),
+                Source::Own(start) => self.scratch.words.get(start.checked_add(entry as usize)?).copied(),
+            }
+        };
+        words::count(Some(words::fill(&plan.binding, &places, word_at, unresolved, words::verify(), values)));
+        self.scratch.places = places;
+    }
+
     /// The list at `at`, which [`State::built_mut`] has made.
     fn built_ref(&self, compute: bool, at: At) -> &Built {
         match at {
@@ -6741,7 +6894,7 @@ impl State {
     /// builds).
     #[cfg(feature = "diagnostics")]
     fn reads(&self, compute: bool) -> Vec<String> {
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             return vec!["no host pipeline".into()];
         };
         let mut out = Vec::new();
@@ -6778,7 +6931,7 @@ impl State {
         let &[target] = self.targets.as_slice() else {
             return;
         };
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             return;
         };
         if p.compute || p.mesh {
@@ -6842,7 +6995,7 @@ impl State {
             }
             // `LARP_CARD_SPLIT` (with `LARP_CARD_TIMES` only): marks around a named pipeline's draw.
             let split = crate::cardzones::times()
-                .then(|| crate::pipeline::host_pipeline(self.pipeline as This))
+                .then(|| self.host_pipeline())
                 .flatten()
                 .filter(|p| crate::cardzones::split(p));
             if let Some(p) = split {
@@ -6874,7 +7027,7 @@ impl State {
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
-            dropped(self.pipeline);
+            trace_dropped(self.pipeline);
         }
     }
 
@@ -6886,7 +7039,7 @@ impl State {
         if !list.queries().open() {
             return;
         }
-        crate::query::drawn(list, ran, || match crate::pipeline::host_pipeline(self.pipeline as This) {
+        crate::query::drawn(list, ran, || match self.host_pipeline() {
             Some(p) if ran => format!(
                 "{}; {} colour targets, depth target {}",
                 if p.state.is_empty() { "no state" } else { &p.state },
@@ -6900,7 +7053,7 @@ impl State {
     /// Whether the bound pipeline completes rectangles itself, in the
     /// geometry stage rectangle pipelines get (`HostPipeline::rects`).
     fn completes_rects(&self) -> bool {
-        crate::pipeline::host_pipeline(self.pipeline as This).is_some_and(|p| p.rects)
+        self.host_pipeline().is_some_and(|p| p.rects)
     }
 
     /// Draw the legacy frontend projection on its authored canvas (Darner / DexNom).
@@ -6928,7 +7081,7 @@ impl State {
         {
             return None;
         }
-        let pipeline = crate::pipeline::host_pipeline(self.pipeline as This)?;
+        let pipeline = self.host_pipeline()?;
         // A stencil quad begins the radar background group. Identify its
         // geometry as well as its shader, since menus use the same shader.
         if pipeline.stages.iter().any(|s| s.shader.hash == "2372f66e8b65736f") {
@@ -7035,7 +7188,7 @@ impl State {
         if (viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height) != (0.0, 0.0, width as f32, height as f32) {
             return None;
         }
-        let pipeline = crate::pipeline::host_pipeline(self.pipeline as This)?;
+        let pipeline = self.host_pipeline()?;
         if !pipeline.stages.iter().any(|stage| stage.shader.hash == "0602c2384acbb3b2")
             || !pipeline.stages.iter().any(|stage| stage.shader.hash == "a78d088fa55aa495")
         {
@@ -7070,7 +7223,7 @@ impl State {
     /// Binds vertex buffers holding the rectangles of vertices `first..first
     /// + count` as triangles, made when the list is submitted.
     fn rectangles(&self, list: &HostList, count: u32, first: u32) -> bool {
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             return false;
         };
         let rects = u64::from(count / 3);
@@ -7206,7 +7359,7 @@ impl State {
             }
             // `LARP_CARD_SPLIT` (with `LARP_CARD_TIMES` only): marks around a named pipeline's draw.
             let split = crate::cardzones::times()
-                .then(|| crate::pipeline::host_pipeline(self.pipeline as This))
+                .then(|| self.host_pipeline())
                 .flatten()
                 .filter(|p| crate::cardzones::split(p));
             if let Some(p) = split {
@@ -7238,7 +7391,7 @@ impl State {
         if !ran {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
-            dropped(self.pipeline);
+            trace_dropped(self.pipeline);
         }
     }
 }
@@ -7282,7 +7435,7 @@ impl State {
         let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
         #[cfg(not(feature = "diagnostics"))]
         let why = |_: &str| {};
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.host_pipeline() else {
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             if kind == DISPATCH
@@ -7502,8 +7655,13 @@ impl State {
         };
         if kind == DISPATCH { list.work.dispatch(0) } else { list.work.draw() }
         list.work.indirect(kind == DISPATCH);
+        crate::drawstats::add(crate::drawstats::INDIRECT);
         if let Some(p) = split {
             crate::cardzones::around_draw(list, p, true);
+        }
+        // (`LARP_OWN_DENOISER`) as after a direct dispatch.
+        if kind == DISPATCH && crate::denoise::active() && crate::denoise::after_dispatch(list, p, || self.record_views(p, true)) {
+            self.after_foreign(list);
         }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
@@ -8018,7 +8176,7 @@ fn readable(
             if let Some(copy) = &side.copy {
                 // SAFETY: a live resource.
                 let d = unsafe { copy.texture.GetDesc() };
-                crate::skinstat::read(*resource as usize, &d);
+                crate::skinstat::read(*resource, &d);
                 if d.Flags.0 & 7 == 0 {
                     tracing::trace!(
                         resource = format_args!("{resource:#x}"),
@@ -8045,7 +8203,7 @@ fn readable(
                 drawstat::add(drawstat::TEXTURE_RESOLVED, 1);
                 // SAFETY: a live resource.
                 let d = unsafe { copy.texture.GetDesc() };
-                crate::skinstat::written(*resource as usize, &d);
+                crate::skinstat::written(*resource, &d);
             }
             if let Some(copy) = &side.copy {
                 list.uses(*resource as This, copy, UNORDERED_ACCESS);
@@ -8282,7 +8440,7 @@ fn heap_pass_stamp_after() -> bool {
 fn heap_pass_stamp_after_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_HEAP_PASS_STAMP_AFTER").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_HEAP_PASS_STAMP_AFTER");
         if on {
             tracing::info!("LARP_HEAP_PASS_STAMP_AFTER=1: the heap pass marks its frame done after its refreshes are asked");
         }

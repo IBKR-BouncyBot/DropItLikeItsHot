@@ -737,7 +737,7 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
 /// `LARP_SUBRENDER_WORKERS` asks for, else as many as the PC's processors
 /// take (`larp_hle::cpus`, `LARP_THREADS_AUTO`), `most` at most.
 fn asked(most: usize) -> Option<usize> {
-    let Ok(text) = std::env::var("LARP_SUBRENDER_WORKERS") else {
+    let Ok(text) = dilih_core::env::var("LARP_SUBRENDER_WORKERS") else {
         let want = larp_hle::cpus::threads(larp_hle::cpus::Pool::Recording).min(most);
         return (want > BUILT).then_some(want);
     };
@@ -785,7 +785,7 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
             return;
         }
     };
-    if std::env::var_os("LARP_CELL_CACHE").is_some_and(|v| v == "1") {
+    if dilih_core::switch::on("LARP_CELL_CACHE") {
         CELL_CACHE.store(true, Ordering::Relaxed);
         tracing::info!("LARP_CELL_CACHE=1: recording threads' record cells and shadow views through a per-thread cache and {SHARDS} locks");
     }

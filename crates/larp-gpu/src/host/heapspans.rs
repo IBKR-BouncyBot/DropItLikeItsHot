@@ -41,6 +41,7 @@ pub(crate) struct HeldBucket {
 /// set before.
 pub(crate) struct HeapHeldSet {
     pub(crate) buckets: [Arc<HeldBucket>; BUCKETS],
+    #[cfg_attr(feature = "diagnostics", allow(dead_code))]
     pub(crate) has_uploaded: bool,
     pub(crate) total: usize,
 }
@@ -111,6 +112,38 @@ pub(super) fn touch_sets(t: &mut Touch, deferred: &Deferred) {
 }
 
 impl HostList {
+    /// Only for the worker's private heap pass before catch-up. A loose
+    /// refresh can become obsolete between recording and submission. Keep
+    /// its backing alive for existing descriptors and hold the new owner
+    /// as a fresh lookup would. Leave partial and unresolved spans alone.
+    pub(crate) fn recheck_taken_windows(&self, after: u64) {
+        use super::Step;
+        let windows: Vec<_> = self
+            .deferred()
+            .copies
+            .iter()
+            .enumerate()
+            .filter_map(|(i, step)| match step {
+                Step::Refresh(copy, at, len, _) if copy.window() && !copy.only_held() => Some((i, *at, *len)),
+                _ => None,
+            })
+            .collect();
+        // The list is still private. Work backwards to keep step indices
+        // stable and look up ownership outside the deferred lock.
+        for (i, at, len) in windows.into_iter().rev() {
+            let Some(owner) = crate::shadow::new_taken_owner(at, len, after) else { continue };
+            {
+                let mut deferred = self.deferred();
+                let Step::Refresh(old, _, _, _) = deferred.copies.remove(i) else { unreachable!() };
+                deferred.refreshed.remove(&(Arc::as_ptr(&old) as usize, at, len));
+                deferred.retired_windows.push((old, at, at + len));
+            }
+            self.hold_copy(&owner);
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| tracing::info!(len, "taken view guard retired a queued window refresh"));
+        }
+    }
+
     /// The heap pass's ask of each `(copy, from, to)` of `spans`, as
     /// `Shadow::refresh(self, from, to - from, Ask::sized(Who::HeapViews,
     /// to - from))` each, under one lock of the list's deferred work instead
@@ -211,6 +244,61 @@ impl HostList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires D3D12, run in isolation"]
+    fn queued_window_rechecks_only_new_fully_covered_reads() {
+        use crate::{regions, shadow};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let list = crate::host::host().unwrap().new_list().unwrap();
+        let bytes = [123u128; 64];
+        let base = bytes.as_ptr() as usize;
+        let at = base + 48;
+        let since = shadow::taken_seq();
+        let old = shadow::find(base as u64, 1024).unwrap();
+        assert!(old.window());
+        for start in [at, base + 192, base + 512] {
+            list.defer_refresh(&old, start, 124, Ask::sized(Who::HeapViews, 124));
+        }
+        assert!(regions::take(base, 196));
+        shadow::register_test_taken(base, 196);
+        // No resident GPU copy yet. Do not lose the old requests.
+        list.recheck_taken_windows(since);
+        assert_eq!(list.deferred().copies.len(), 3);
+        let owner = shadow::find(at as u64, 124).unwrap();
+        assert!(owner.owned());
+        list.recheck_taken_windows(shadow::taken_seq());
+        assert_eq!(list.deferred().copies.len(), 3);
+        let guarded = regions::taken_view_guard();
+        list.recheck_taken_windows(since);
+        let before = regions::STALE[0].load(Relaxed);
+        {
+            let d = list.deferred();
+            let queued = |start| d.refreshed.contains(&(Arc::as_ptr(&old) as usize, start, 124));
+            assert!(queued(base + 512) && queued(base + 192));
+            assert_eq!(queued(at), !guarded);
+            assert_eq!(d.copies.len(), 3 - usize::from(guarded));
+            for step in &d.copies {
+                if let super::super::Step::Refresh(copy, start, len, _) = step && *start == at {
+                    copy.update(*start, *len);
+                }
+            }
+        }
+        let reads = regions::STALE[0].load(Relaxed) - before;
+        eprintln!("taken view guard {guarded}, queued stale CPU reads {reads}");
+        assert_eq!(reads, u64::from(!guarded));
+        let touch = Touch::of(&[&list], None, &Default::default(), 0);
+        assert!(touch.reads[&(Arc::as_ptr(&old) as usize)].contains(&(at, at + 124)));
+        assert_eq!(touch.held.contains(&(Arc::as_ptr(&owner) as usize)), guarded);
+        let end = regions::untake(base);
+        assert!(shadow::new_taken_owner(at, 124, since).is_none());
+        shadow::let_go_taken(base as u64, end);
+        list.close();
+        list.release();
+        assert!(list.deferred().retired_windows.is_empty());
+        std::hint::black_box(bytes);
+    }
 
     fn set_of(keys: &[usize]) -> HeapHeldSet {
         let mut raw: Vec<HeldBucket> = (0..BUCKETS).map(|_| HeldBucket::default()).collect();

@@ -113,7 +113,7 @@ const AUTO_EXPOSURE: u32 = 1 << 5;
 fn without_auto_exposure() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {
-        let fsr = std::env::var("LARP_FSR_AUTO_EXPOSURE").ok();
+        let fsr = dilih_core::env::var("LARP_FSR_AUTO_EXPOSURE").ok();
         match fsr.as_deref().map(str::trim) {
             Some("0") => true,
             Some("1") => false,
@@ -128,7 +128,7 @@ fn without_auto_exposure() -> bool {
 fn pre_exposure() -> Option<f32> {
     static PRE: OnceLock<Option<f32>> = OnceLock::new();
     *PRE.get_or_init(|| {
-        let set = std::env::var("LARP_FSR_PRE_EXPOSURE").ok()?;
+        let set = dilih_core::env::var("LARP_FSR_PRE_EXPOSURE").ok()?;
         let pre = set.trim().parse::<f32>().ok().filter(|p| p.is_finite() && *p > 0.0);
         if pre.is_none() {
             tracing::warn!(value = %set, "LARP_FSR_PRE_EXPOSURE ignored: not a number above 0");
@@ -141,7 +141,7 @@ fn pre_exposure() -> Option<f32> {
 /// first of the runtime's upscalers whose version name it starts, in place of
 /// the newest (FSR 3.1 on an RDNA 4 card, say; homie amd-test 63a8adf4b).
 fn override_version() -> Option<ffx::OverrideVersion> {
-    let want = std::env::var("LARP_FSR_VERSION").ok()?;
+    let want = dilih_core::env::var("LARP_FSR_VERSION").ok()?;
     let want = want.trim();
     if want.is_empty() {
         return None;

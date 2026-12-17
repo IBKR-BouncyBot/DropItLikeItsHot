@@ -29,10 +29,12 @@ const PROLOGUE: [u8; 5] = [0x56, 0x48, 0x83, 0xEC, 0x30];
 /// follow aiming, driving and cutscenes, 27 to 56 degrees).
 const CAMERA_SITES: &[usize] = &[0x87_5b69, 0x87_5592];
 
-/// The widest vertical field of view the option makes (degrees): about 107 horizontal at 16:9.
-/// Wider, a flat picture stretches so much toward its edges that it seems to warp as the
-/// camera moves. A view the game makes wider by itself is left as it is.
-const MAX_FOV: f32 = 75.0;
+/// The widest vertical field of view the option makes (degrees): what a perspective projection
+/// still holds (at 180 it has no width). The option's multiple is applied as chosen up to here; it
+/// was held to 75 degrees (about 107 horizontal at 16:9) until the rework, since wider a flat
+/// picture stretches toward its edges and seems to warp as the camera moves (the option's text says
+/// so). A view the game makes wider by itself is left as it is.
+const MAX_FOV: f32 = 170.0;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
@@ -110,7 +112,7 @@ extern "win64" fn shim() {
 
 /// Hooks the setter in the title image of `size` bytes at `base`. Call before the title runs.
 pub fn install(base: usize, size: usize) {
-    PROBE.store(std::env::var("LARP_FOV_PROBE").is_ok_and(|v| v == "1"), Ordering::Relaxed);
+    PROBE.store(dilih_core::switch::on("LARP_FOV_PROBE"), Ordering::Relaxed);
     let line = if !crate::weather_pick::matches(base, size, PERSPECTIVE, &PROLOGUE) {
         "field of view option left out: the title's code is not the one expected (another build?)".to_owned()
     } else {
@@ -131,13 +133,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_field_of_view_is_scaled_up_to_75_degrees() {
+    fn the_field_of_view_is_scaled_as_chosen() {
         assert_eq!(scaled(50.0, 1.0), 50.0);
         assert_eq!(scaled(80.0, 1.0), 80.0, "1x leaves even a wide view alone");
         assert!((scaled(50.0, 1.25) - 62.5).abs() < 1e-4);
-        assert_eq!(scaled(70.0, 1.4), MAX_FOV);
-        // A view the game makes wider by itself is not narrowed by a wider choice.
-        assert_eq!(scaled(80.0, 1.2), 80.0);
+        // The multiple chosen runs as chosen: past 75 degrees too (held there until the rework).
+        assert!((scaled(70.0, 1.4) - 98.0).abs() < 1e-3);
+        assert!((scaled(56.0, 1.4) - 78.4).abs() < 1e-3);
+        // Only where a projection ends.
+        assert_eq!(scaled(160.0, 1.4), MAX_FOV);
+        assert!((scaled(80.0, 1.2) - 96.0).abs() < 1e-3);
+        // A view the game makes wider than that by itself is not narrowed by a wider choice.
+        assert_eq!(scaled(175.0, 1.2), 175.0);
         assert!((scaled(40.0, 0.7) - 28.0).abs() < 1e-4);
         assert_eq!(scaled(6.0, 0.7), 5.0);
     }

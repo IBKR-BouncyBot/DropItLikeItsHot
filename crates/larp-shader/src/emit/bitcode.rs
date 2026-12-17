@@ -8,9 +8,11 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
+mod class_test;
 mod d2;
 mod fastfp;
 pub mod opt;
+pub(crate) mod passes;
 mod pairs;
 
 pub(crate) use fastfp::strict_kind;
@@ -117,6 +119,7 @@ pub(crate) enum V {
 }
 
 /// A global variable declaration (thread-group shared memory).
+#[cfg_attr(test, derive(Clone))]
 struct Global {
     name: String,
     ty: Ty,
@@ -267,6 +270,7 @@ pub(crate) enum Attr {
     NoDuplicate = 4,
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct Func {
     name: String,
     ty: Ty,
@@ -278,6 +282,7 @@ struct Func {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Md(u32);
 
+#[cfg_attr(test, derive(Clone))]
 enum MdDef {
     Str(String),
     Value(Ty, V),
@@ -285,6 +290,7 @@ enum MdDef {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Module {
     types: Vec<TypeDef>,
     type_ids: FxHashMap<TypeDef, u32>,
@@ -311,6 +317,18 @@ pub(crate) struct Module {
     strict_outputs: Vec<u32>,
     /// Instructions the lowering asked to keep strict ([`Self::keep_strict`]).
     kept_strict: Vec<u32>,
+    /// The lowering's iteration limit tests (`opt::lmb::BOUNDED_LOOPS`, off by default:
+    /// empty without it).
+    loop_limit_guards: Vec<u32>,
+    /// The selects of the legacy multiplies' guards (`opt::lmb::FLM3`, on by default:
+    /// empty without it).
+    legacy_mul_guards: Vec<u32>,
+    /// A pixel program (`opt::lmb::BOUNDED_LOOPS`: a first-lane loop's bound does not hold
+    /// where helper lanes run).
+    pixel: bool,
+    /// Integer adds the lowering knows not to wrap ([`Self::add_nowrap`]; `LARP_SHIFTED_RAW`,
+    /// off by default: empty without it): by instruction, its operands then and its flags.
+    nowrap: FxHashMap<u32, (V, V, u64)>,
 }
 
 impl Module {
@@ -445,6 +463,22 @@ impl Module {
             },
             _ => None,
         }
+    }
+
+    /// `v` as a value and the sum of the integer constants added to it (wrapping to 32 bits):
+    /// `(v, 0)` unless `v` is such a sum.
+    pub fn plus_constants(&self, mut v: V) -> (V, u32) {
+        let mut sum = 0u32;
+        while let V::Inst(i) = v
+            && let Op::Bin(Bin::Add, a, b) = &self.insts[i as usize].op
+        {
+            (v, sum) = match (self.int_value(*a), self.int_value(*b)) {
+                (_, Some(k)) => (*a, sum.wrapping_add(k as u32)),
+                (Some(k), None) => (*b, sum.wrapping_add(k as u32)),
+                _ => break,
+            };
+        }
+        (v, sum)
     }
 
     /// Each `cbufferLoadLegacy` on `handle`, before any clean-up: its constant row, and the
@@ -608,6 +642,32 @@ impl Module {
     pub fn bin(&mut self, block: usize, op: Bin, a: V, b: V) -> V {
         let ty = self.type_of(a);
         self.push(block, ty, Op::Bin(op, a, b))
+    }
+    /// The operands of `v`, an add.
+    pub(crate) fn add_operands(&self, v: V) -> Option<(V, V)> {
+        let V::Inst(i) = v else { return None };
+        match self.insts[i as usize].op {
+            Op::Bin(Bin::Add, a, b) => Some((a, b)),
+            _ => None,
+        }
+    }
+    /// `a + b`, known to pass neither 2^32 nor 2^31 for every value its readers take: written
+    /// `add nuw nsw`. The flags are a fact of the two operands, so they are written only
+    /// while the instruction is still that sum of those two values (a pass that gives it
+    /// other operands leaves a plain add).
+    pub fn add_nowrap(&mut self, block: usize, a: V, b: V) -> V {
+        let v = self.bin(block, Bin::Add, a, b);
+        if let V::Inst(i) = v {
+            // (LLVM 3.7's overflowing binary operator flags: no unsigned wrap 1, no signed 2)
+            self.nowrap.insert(i, (a, b, 3));
+        }
+        v
+    }
+    /// Whether `v` is an add made by [`Self::add_nowrap`] that still has its operands: a sum
+    /// below 2^31.
+    pub(crate) fn nowrap_add(&self, v: V) -> bool {
+        let V::Inst(i) = v else { return false };
+        matches!(self.insts[i as usize].op, Op::Bin(Bin::Add, a, b) if self.nowrap.get(&i).is_some_and(|n| (n.0, n.1) == (a, b)))
     }
     pub fn cast(&mut self, block: usize, op: Cast, v: V, to: Ty) -> V {
         self.push(block, to, Op::Cast(op, v))
@@ -1426,6 +1486,9 @@ impl Module {
                         // zeros, reciprocals): `LARP_FAST_FP` alone.
                         w.record(2, &[rel(*a), rel(*b), *op as u64, 0x1f]);
                     }
+                    Op::Bin(Bin::Add, a, b) if self.nowrap_add(V::Inst(i)) => {
+                        w.record(2, &[rel(*a), rel(*b), Bin::Add as u64, self.nowrap[&i].2]);
+                    }
                     Op::Bin(op, a, b) => w.record(2, &[rel(*a), rel(*b), *op as u64]),
                     Op::Cast(op, v) => w.record(3, &[rel(*v), u64::from(inst.ty.0), *op as u64]),
                     Op::Cmp(p, a, b) => w.record(28, &[rel(*a), rel(*b), u64::from(*p)]),
@@ -1684,6 +1747,35 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An add the lowering knows not to wrap is written with its flags while it is still
+    /// that sum; given another operand it is written as a plain add.
+    #[test]
+    fn a_no_wrap_add_keeps_its_flags_only_with_its_operands() {
+        let build = |flagged: bool, swap: bool| {
+            let mut m = Module::default();
+            let (i32t, void) = (m.int(32), m.void());
+            let ii = m.func_ty(i32t, vec![i32t, i32t]);
+            let main_ty = m.func_ty(void, vec![]);
+            let input = m.function("dx.op.loadInput.i32", ii, Some(Attr::ReadNone), false);
+            let store = m.function("dx.op.bufferStore.i32", ii, Some(Attr::NoUnwind), false);
+            m.function("main", main_ty, None, true);
+            let b = m.new_block();
+            let (zero, one) = (m.i32(0), m.i32(1));
+            let x = m.call(b, input, vec![zero, zero]);
+            let y = m.call(b, input, vec![one, zero]);
+            let sum = if flagged { m.add_nowrap(b, x, one) } else { m.bin(b, Bin::Add, x, one) };
+            if swap {
+                let V::Inst(i) = sum else { panic!() };
+                m.insts[i as usize].op = Op::Bin(Bin::Add, y, one);
+            }
+            m.call(b, store, vec![zero, sum]);
+            m.terminate(b, Term::Ret);
+            m.write()
+        };
+        assert_ne!(build(true, false), build(false, false), "written with its flags");
+        assert_eq!(build(true, true), build(false, true), "another operand: a plain add");
+    }
 
     #[test]
     fn writer_record_bytes_and_finish_match_reference() {

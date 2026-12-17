@@ -1384,6 +1384,9 @@ pub(crate) fn log(frames: f64) {
     crate::dlssfg::report(frames);
     crate::rt::report(frames);
     crate::loopreport::report();
+    if let Some(table) = larp_shader::emit::pass_stats() {
+        tracing::info!("{table}");
+    }
     crate::query::report(frames);
     crate::texevents::report(frames);
     crate::formatviews::report(frames);

@@ -274,7 +274,7 @@ namespace Larp
         OptionsPanel Rows(string page, Group group)
         {
             OptionsPanel rows = new OptionsPanel(store, help, Px(400), Settings.In(opts, group), Changed);
-            // A locked row shown or hidden (Developer mode), or the mode's rows: the page laid out again.
+            // The control mode's rows shown or hidden: the page laid out again.
             rows.HeightChanged += delegate { Relayout(); };
             panels.Add(rows);
             List<OptionsPanel> list;
@@ -365,7 +365,7 @@ namespace Larp
             string larp = Settings.LarpExe();
             if (larp == null) { Say("larp.exe is not beside this launcher (nor in a bin folder beside it).", true); return null; }
             string set = store.Get("bindings", "");
-            if (set.Length > 0 && set != "controls.ini" && set != "simple" && File.Exists(set)) return set;
+            if (Settings.PickedBindings(set)) return set;
             string path = Settings.ShippedBindings(larp);
             try { KeyBindings.Ensure(path); }
             catch (Exception e) { Say("bindings.ini could not be made: " + e.Message, true); return null; }
@@ -441,10 +441,11 @@ namespace Larp
                         if (controlsAbout.IsDisposed) return;
                         controlsAbout.Text = said == null ? "Keyboard & Mouse or Controller, and the options of each." : Pads.Status(pads, sdl);
                         controlsAbout.ForeColor = sdl || said == null ? Theme.Dim : Theme.Warn;
-                        // A DualShock 4 alone: the DualSense's rows greyed out (rumble, prompts and the light bar stay).
+                        // A DualShock 4 alone: the DualSense's rows dimmed with why (rumble, prompts and the light bar
+                        // stay); they still take a value, for a DualSense plugged in later.
                         string only = Pads.DualSenseOnly(pads);
                         foreach (Opt o in opts)
-                            if (o.Key == "ds_triggers" || o.Key == "ds_trigger_strength" || o.Key == "ds_haptics") o.Disabled = only;
+                            if (o.Key == "ds_triggers" || o.Key == "ds_trigger_strength" || o.Key == "ds_haptics") o.Dim = only;
                         foreach (OptionsPanel p in panels) p.Grey();
                         padSummary = said == null ? "" : Pads.Summary(pads);
                         Fill();
@@ -469,7 +470,13 @@ namespace Larp
             string bindings = store.Get("bindings", "");
             // A picked file that is gone (carried over from another build), or an older launcher's controls.ini or simple
             // layout choice, is cleared, not kept hidden (#231): the default (bindings.ini beside larp.exe) is used then.
-            if (bindings.Length > 0 && (bindings == "controls.ini" || bindings == "simple" || !File.Exists(bindings))) { store.Set("bindings", ""); SaveStore(); }
+            // The same for a picked file of an older version's layout (#414), which larp does not read.
+            if (bindings.Length > 0 && !Settings.PickedBindings(bindings))
+            {
+                bool old = File.Exists(bindings) && Settings.OldKeyLayout(bindings);
+                store.Set("bindings", ""); SaveStore();
+                if (old) Say("Mouse and keys: " + bindings + " is an older version's key file, which this version does not read. The default bindings.ini is used; set your keys again on the Controls page.", true);
+            }
             bindingsPath.Field.Box.Text = Settings.BindingsShown(store, opts, larp);
         }
 
@@ -573,7 +580,7 @@ namespace Larp
             bindingsMenu.Items.Add("Default: bindings.ini beside larp.exe", null, delegate { SetBindings(""); });
             bindingsMenu.Items.Add("A bindings.ini of my own...", null, delegate { PickBindingsFile(); });
             string set = store.Get("bindings", "");
-            bool own = set.Length > 0 && File.Exists(set);
+            bool own = Settings.PickedBindings(set);
             ((ToolStripMenuItem)bindingsMenu.Items[0]).Checked = !own;
             ((ToolStripMenuItem)bindingsMenu.Items[1]).Checked = own;
             bindingsMenu.Show(bindingsPath.Field, new Point(0, bindingsPath.Field.Height));
@@ -587,7 +594,9 @@ namespace Larp
             {
                 d.Title = "Your mouse and keyboard bindings (a bindings.ini). Cancel: no change.";
                 d.Filter = "Bindings (*.ini)|*.ini|All files (*.*)|*.*";
-                if (d.ShowDialog(this) == DialogResult.OK) SetBindings(d.FileName);
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                if (Settings.OldKeyLayout(d.FileName)) { Say("That is an older version's key file, which this version does not read: not used. Set your keys on the Controls page.", true); return; }
+                SetBindings(d.FileName);
             }
         }
 
@@ -611,10 +620,7 @@ namespace Larp
             {
                 if (extraBox.Box.Text.Replace("\r", "") == store.Get("extra", "")) return;
                 store.Set("extra", extraBox.Box.Text.Replace("\r", ""));
-                // DEV=1 typed or taken out: the held rows (Ray tracing) offered or held at their value again.
-                bool was = Array.Exists(opts, o => o.Held != null && o.Disabled == null);
-                Settings.Hold(opts, store);
-                if (was != Settings.Dev(store)) { foreach (OptionsPanel p in panels) p.Grey(); Fill(); }
+                // DEV=1 typed or taken out: the Developer mode box and the mark above Play follow.
                 DevShown();
                 later.Stop(); later.Start();
             };
@@ -641,13 +647,13 @@ namespace Larp
 
             // Developer mode: DEV=1 in Further switches (Settings.WithDev), shown as a box; turning it on asks first.
             devBox = new CheckBox();
-            devBox.Text = "On: LARP_DEV=1, every locked setting unlocked (testing only)";
+            devBox.Text = "On: LARP_DEV=1, test switches known to break the game take effect (testing only)";
             devBox.Font = Theme.Body; devBox.ForeColor = Theme.Text; devBox.BackColor = Theme.Surface; devBox.UseMnemonic = false;
             devBox.FlatStyle = FlatStyle.Flat; devBox.FlatAppearance.BorderColor = Theme.Edge;
             devBox.AutoCheck = false;
             devBox.Checked = Settings.Dev(store);
             devBox.Click += delegate { DevMode(!Settings.Dev(store)); };
-            const string devHelp = "Gives the game LARP_DEV=1 (the same as DEV=1 in Further switches): every guard is off, so hidden test settings and switches known to break the game show and take effect. For testing only; bug reports from Developer mode may not be looked at. Turning it on asks first.";
+            const string devHelp = "Gives the game LARP_DEV=1 (the same as DEV=1 in Further switches): test switches typed into Further switches that are known to break the picture or crash the game take effect (larp ignores them otherwise). No setting needs it: every row and value is offered without it. For testing only; bug reports from Developer mode may not be looked at. Turning it on asks first.";
             devBox.Enter += delegate { help.Set("Developer mode", devHelp); };
             devBox.MouseEnter += delegate { help.Set("Developer mode", devHelp); };
 

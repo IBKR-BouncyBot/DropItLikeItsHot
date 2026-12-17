@@ -354,6 +354,42 @@ unsafe fn weather_tables_ready(t: &At) -> bool {
     !cyc.days.is_null() && cyc.count > 0
 }
 
+/// What may hold the time of day, for the time of day option's log lines (`weather_pick`).
+pub struct Scene {
+    on_mission: u8,
+    presets: u32,
+    paused: u8,
+    day_offset: i32,
+    time_offset: f32,
+}
+
+impl std::fmt::Display for Scene {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "on a mission {}, atmosphere presets {}, clock paused {}, weather clock offset {} days {:.4} of a day",
+            self.on_mission, self.presets, self.paused, self.day_offset, self.time_offset
+        )
+    }
+}
+
+/// The scene now, if the weather table of this build is known (`None` otherwise). On the
+/// title's update thread.
+pub fn scene() -> Option<Scene> {
+    let t = AT.get()?;
+    let g = &t.w.globals;
+    // SAFETY: the title's globals of this build (its hash), read as the watchdog reads them.
+    unsafe {
+        Some(Scene {
+            on_mission: get::<u8>(t.g(g.on_mission_flag)),
+            presets: get_active_preset_count(t),
+            paused: get::<u8>(t.g(g.clock_paused_flag)),
+            day_offset: get::<i32>(t.g(g.day_offset)),
+            time_offset: get::<f32>(t.g(g.time_offset)),
+        })
+    }
+}
+
 unsafe fn get_active_preset_count(t: &At) -> u32 {
     let mgr = unsafe { get::<usize>(t.g(t.w.globals.atmos_preset_mgr_ptr)) };
     if mgr == 0 {
@@ -862,6 +898,7 @@ extern "system" fn hook_weather_clock_load(save_buf: usize) -> u64 {
     let ret = orig(save_buf);
     PENDING_SEASON_SYNC.store(true, Ordering::Release);
     RAIN_RECHECK.store(true, Ordering::Release);
+    crate::weather_pick::save_loaded();
     if let Ok(mut wd) = watchdog().lock() {
         wd.lock_accum_sec = 0.0;
         wd.mission_ended_at = None;
@@ -1279,23 +1316,12 @@ unsafe fn rain_tick(t: &At) {
 // Installation
 // ---------------------------------------------------------------------------
 
-fn env_disabled(var: &str) -> bool {
-    matches!(
-        std::env::var(var)
-            .ok()
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .as_deref(),
-        Some("0" | "off" | "false" | "no")
-    )
-}
-
 /// Installs the dynamic weather and season fixes and the rain fix in the mapped
 /// image at `base` (`size` bytes) if this build has a weather hook table
 /// (`larp_game::hooks::Hooks::weather`). Call before the title runs.
 pub fn install(blake3_hex: &str, base: usize, size: usize) {
-    let weather_on = !env_disabled("LARP_WEATHER_FIX");
-    let rain_on = !env_disabled("LARP_RAIN_FIX");
+    let weather_on = dilih_core::switch::on("LARP_WEATHER_FIX");
+    let rain_on = dilih_core::switch::on("LARP_RAIN_FIX");
     if !weather_on {
         tracing::info!("weather: disabled via LARP_WEATHER_FIX=0");
     }

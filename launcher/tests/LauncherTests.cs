@@ -128,18 +128,15 @@ namespace Larp
             foreach (string dir in new string[] { "crates", "apps" })
                 foreach (string f in Directory.GetFiles(Path.Combine(repo, dir), "*.rs", SearchOption.AllDirectories)) rust.Append(File.ReadAllText(f));
             string all = rust.ToString();
-            // One rule for "locked" (Opt.Locked, hidden unless Developer mode is on): the game's. settings.rs holds back
-            // in a player's run only what HELD_BACK names (1.3.1, as in 1.3 RC4: sun and lamp shadows Low alone; the
-            // ray-tracing structures too until 1.4, owner 12-12 "use high bvh default"), which every Ray tracing preset
-            // keeps; no row that writes settings.ini is locked or offers a player fewer values.
-            Same("settings.rs holds back sun and lamp shadows alone in a player's run",
-                Regex.Match(settings[0], "const HELD_BACK: &\\[\\(&str, &\\[Choice\\]\\)\\] = &\\[(.*?)\\];").Groups[1].Value,
-                "(\"rt_directional_shadows\", QUALITY), (\"rt_local_shadows\", QUALITY)");
-            Same("settings.rs holds nothing else back", Regex.IsMatch(settings[0], "const (QUALITY_UP_TO_HIGH|TITLE_ONLY):").ToString(), "False");
+            // No lock anywhere (the rework, owner 12-15: "remove all settings blockers"): settings.rs holds no value back
+            // (HELD_BACK and its Low-only list are gone; sun and lamp shadows take the title's whole list), and no row
+            // of the launcher is of one value.
+            Same("settings.rs holds nothing back", Regex.IsMatch(settings[0], "HELD_BACK|QUALITY_LOW_ONLY|QUALITY_UP_TO_HIGH|TITLE_ONLY|fn all_choices").ToString(), "False");
+            foreach (string key in new string[] { "rt_directional_shadows", "rt_local_shadows" })
+                Same("settings.rs: " + key + " takes the title's whole list",
+                    Regex.Match(settings[0], "console_field\\(\"" + key + "\",[^\n]*?Kind::\\w+, (\\w+), When").Groups[1].Value, "QUALITY");
             foreach (Opt o in opts)
-                if (o.Ini != null || o.Inis != null)
-                    Same(o.Key + ": writes settings.ini, which the game holds nothing of but the held two (kept by every preset): shown, every value",
-                        (!o.Locked && o.PlayerValues == null).ToString(), "True");
+                Same(o.Key + ": more than one value to choose", (o.Values.Length > 1).ToString(), "True");
             foreach (Opt o in opts)
             {
                 Same(o.Key + ": a name for every value", o.Names.Length.ToString(), o.Values.Length.ToString());
@@ -160,18 +157,14 @@ namespace Larp
                     Same(o.Key + ": texts for every value", o.Presets.Length.ToString(), o.Values.Length.ToString());
                     for (int k = 0; k < o.Inis.Length; k++)
                     {
-                        // A title's field (untested) or one whose default is the console's (console_field): its list, a
-                        // player's; HELD_BACK's whole one for a held key in Developer mode.
+                        // A title's field (untested) or one whose default is the console's (console_field): its list.
                         Match m = Regex.Match(settings[0], "(?:untested|console_field)\\(\"" + o.Inis[k] + "\",[^\n]*?Kind::\\w+, (\\w+), When");
                         string list = Regex.Match(settings[0], "const " + m.Groups[1].Value + ": &\\[Choice\\] = &\\[(.*?)\\];").Groups[1].Value;
-                        Match held = Regex.Match(settings[0], "\\(\"" + o.Inis[k] + "\", (\\w+)\\)");
-                        string whole = held.Success ? Regex.Match(settings[0], "const " + held.Groups[1].Value + ": &\\[Choice\\] = &\\[(.*?)\\];").Groups[1].Value : list;
-                        Same(o.Key + ": settings.ini has " + o.Inis[k], (m.Success && list.Length > 0 && whole.Length > 0).ToString(), "True");
+                        Same(o.Key + ": settings.ini has " + o.Inis[k], (m.Success && list.Length > 0).ToString(), "True");
                         for (int n = 0; n < o.Presets.Length; n++)
                         {
                             string[] texts = o.Presets[n];
-                            string offered = o.Offers(o.Values[n], false) ? list : whole;
-                            if (texts != null) Same(o.Key + " " + o.Values[n] + ": " + o.Inis[k] + " takes " + texts[k], (texts[k] == "default" || offered.Contains("c(\"" + texts[k] + "\"")).ToString(), "True");
+                            if (texts != null) Same(o.Key + " " + o.Values[n] + ": " + o.Inis[k] + " takes " + texts[k], (texts[k] == "default" || list.Contains("c(\"" + texts[k] + "\"")).ToString(), "True");
                         }
                     }
                 }
@@ -192,6 +185,22 @@ namespace Larp
                 // A row that Takes its own values (resolution's sizes) and its Custom need no entry.
                 foreach (string v in o.Values)
                     if (o.Takes == null || !(o.Takes(v) || v == "custom")) Same(o.Key + ": " + o.Ini + " takes " + v, takes.Contains(v).ToString(), "True");
+                // And the other way (the rework): the row has every value this tree's settings.ini (F10) takes for its key,
+                // so a value picked in F10 shows here and Play never writes another over it. `default` is the row's own
+                // default (Pull); the upscaler's dlss-rr is the Ray Reconstruction row's (Pull and Push); a row that
+                // Takes values (resolution) has its own check below.
+                Match own = Regex.Match(settings[0], "key: \"" + o.Ini + "\",(?:(?!\\bkey: \").)*?choices: (SWITCH|&\\[(.*?)\\]|[A-Z_]+),\\s*(?://[^\n]*\\s*)*when:", RegexOptions.Singleline);
+                if (own.Success && o.Takes == null)
+                {
+                    List<string> game = new List<string>();
+                    if (own.Groups[1].Value == "SWITCH") game.AddRange(new string[] { "off", "on" });
+                    string ownNamed = own.Groups[1].Value != "SWITCH" && !own.Groups[1].Value.StartsWith("&")
+                        ? Regex.Match(settings[0], "const " + own.Groups[1].Value + ": &\\[Choice\\] =\\s*&\\[(.*?)\\];", RegexOptions.Singleline).Groups[1].Value : null;
+                    foreach (Match c in Regex.Matches(ownNamed ?? own.Groups[2].Value, "c\\(\"([^\"]*)\"")) game.Add(c.Groups[1].Value);
+                    Same(o.Key + ": F10's values of " + o.Ini + " were read", (game.Count > 1).ToString(), "True");
+                    foreach (string v in game)
+                        if (!(o.Ini == "upscaler" && v == "dlss-rr")) Same(o.Key + ": the row has F10's " + o.Ini + " = " + v, o.Has(v).ToString(), "True");
+                }
             }
             Same("--console takes series-x and series-s", all.Contains("SeriesX,").ToString() + all.Contains("SeriesS,").ToString(), "TrueTrue");
             // The sizes: auto, Custom, or a size larp takes as it is (resolution.rs fit); larp's own list is such.
@@ -219,10 +228,12 @@ namespace Larp
             Same("mode: a stored value no list has is Keyboard & Mouse", Settings.Value(Stored("controls", "keyboard+pad"), opts, "controls") + " " + Settings.PadOnly(Stored("controls", "keyboard+pad")), "kbm False");
             // Controller: LARP_CONTROLS=pad, and none of the keyboard and mouse rows' variables.
             Same("mode: Controller", Env(Stored("controls", Settings.PadMode, "mouse_confine", "off", "vehicle_auto_center", "off"), opts),
-                "LARP_CONTROLS=pad LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+                "LARP_CONTROLS=pad LARP_DISPLAY_MODE=borderless LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("mode: Keyboard & Mouse keeps the mouse rows", Env(Stored("controls", "kbm", "mouse_confine", "off"), opts).Contains("LARP_MOUSE_CONFINE=0") + " " + Env(Stored("controls", "kbm"), opts).Contains("LARP_CONTROLS"), "True False");
-            // The prompts row stays in both: Automatic sets nothing (larp follows the device; with Controller the pad's pictures).
-            Same("mode: the prompts are the row's", Env(Stored("controls", Settings.PadMode, "prompts", "playstation"), opts).Contains("LARP_PROMPTS=playstation") + " " + Env(Stored("controls", Settings.PadMode), opts).Contains("LARP_PROMPTS"), "True False");
+            // The prompts row stays in both. It is settings.ini's button_prompts, as F10's (the rework: no variable, which fixed
+            // F10's row for the run); Automatic is larp's own (it follows the device; with Controller the pad's pictures).
+            Opt prompts = Array.Find(opts, o => o.Key == "prompts");
+            Same("mode: the prompts are the row's, in settings.ini", prompts.Ini + " " + (prompts.Env == null) + " " + Env(Stored("controls", Settings.PadMode, "prompts", "playstation"), opts).Contains("LARP_PROMPTS"), "button_prompts True False");
             // Further switches still override it (testers).
             Same("mode: Further switches win", Env(Stored("controls", Settings.PadMode, "extra", "CONTROLS=mnk"), opts).Contains("LARP_CONTROLS=mnk") + " " + Env(Stored("extra", "LARP_CONTROLS=pad"), opts).Contains("LARP_CONTROLS=pad"), "True True");
             // What each mode shows: the keyboard and mouse section with Keyboard & Mouse, a controller's rows with Controller.
@@ -376,6 +387,14 @@ namespace Larp
                 Same("bindings: a picked file's row", Settings.BindingsShown(Stored("bindings", mine), opts, larp), mine);
                 Same("bindings: an older launcher's choices give the default", given(Stored("bindings", "controls.ini")) + " | " + given(Stored("bindings", "simple")) + " | " + given(Stored("bindings", Path.Combine(root, "gone.ini"))), shipped + " | " + shipped + " | " + shipped);
                 Same("bindings: the default's row", Settings.BindingsShown(new Store(), opts, larp), "(default: bindings.ini beside larp.exe) " + shipped);
+                string oldKeys = Path.Combine(root, "old-controls.ini");
+                Touch(oldKeys, "preset = 6\r\n\r\n[mouse]\r\nsensitivity = 1\r\n", 0);
+                Same("bindings: an older version's key file is not given to a run, the default is (#414)",
+                    given(Stored("bindings", oldKeys)) + " | " + Settings.OldKeyLayout(oldKeys) + " " + Settings.OldKeyLayout(mine) + " " + Settings.OldKeyLayout(shipped) + " " + Settings.OldKeyLayout(Path.Combine(root, "gone.ini")),
+                    shipped + " | True False False False");
+                Same("display: borderless is told to the game itself; Windowed is not; Further switches win (#415)",
+                    env["LARP_DISPLAY_MODE"] + " " + Settings.Environment_(Stored("window", "window"), opts, larp).ContainsKey("LARP_DISPLAY_MODE") + " " + Settings.Environment_(Stored("extra", "DISPLAY_MODE=windowed"), opts, larp)["LARP_DISPLAY_MODE"],
+                    "borderless False windowed");
                 Same("bindings: the Classic layout put in, the file kept", KeyBindings.Reset(shipped, true) + " " + KeyBindings.Classic(File.ReadAllText(shipped)) + " " + File.Exists(shipped + ".bak") + " " + KeyBindings.Reset(shipped, true), "True True True False");
             }
             finally { Directory.Delete(root, true); }
@@ -493,13 +512,14 @@ namespace Larp
             // tests of the warning itself set their own answer.
             OptionsPanel.AskRender = delegate (System.Windows.Forms.IWin32Window owner, string text, string title) { return true; };
             // 1.4 (one rule for defaults: the console's): only the monitor's size and the upscaler the card runs, no tier
-            // (no Series S, upscaler quality, texture detail or 30 fps by the card or the RAM); never 4K.
-            Check("NVIDIA GeForce RTX 4060", 8, 15.8, 12, 1080, "resolution=1920x1080 upscaler=dlss");
-            Check("AMD Radeon RX 6600", 8, 15.8, 6, 1440, "resolution=2560x1440 upscaler=fsr");
-            Check("NVIDIA GeForce RTX 5080", 15.9, 31.6, 16, 1440, "resolution=2560x1440 upscaler=dlss");
-            Check("NVIDIA GeForce RTX 4090", 24, 64, 32, 2160, "resolution=2560x1440 upscaler=dlss");
-            Check("NVIDIA GeForce GTX 1080 Ti", 11, 32, 12, 1440, "resolution=2560x1440 upscaler=fsr");
-            Check(null, 0, 16, 8, 0, "resolution=2560x1440");
+            // (no Series S, upscaler quality, texture detail or 30 fps by the card or the RAM). The Resolution is Auto,
+            // the monitor's own size, whatever its height (owner 12-15).
+            Check("NVIDIA GeForce RTX 4060", 8, 15.8, 12, 1080, "resolution=auto upscaler=dlss");
+            Check("AMD Radeon RX 6600", 8, 15.8, 6, 1440, "resolution=auto upscaler=fsr");
+            Check("NVIDIA GeForce RTX 5080", 15.9, 31.6, 16, 1440, "resolution=auto upscaler=dlss");
+            Check("NVIDIA GeForce RTX 4090", 24, 64, 32, 2160, "resolution=auto upscaler=dlss");
+            Check("NVIDIA GeForce GTX 1080 Ti", 11, 32, 12, 1440, "resolution=auto upscaler=fsr");
+            Check(null, 0, 16, 8, 0, "resolution=auto");
 
             // Clean old cache: larp.exe's line in the status, the cache's size beside the button.
             Same("cache clean: line", CacheClean.Said("some log\r\ncache: freed 3.10 GB (2 old set(s): ...); 9.00 GB left (cap 24.00 GB)\r\n", 0),
@@ -512,38 +532,41 @@ namespace Larp
             Same("cache size", CacheClean.SizeText(cacheDir), "Cache: 3 MB");
             Directory.Delete(cacheDir, true);
 
-            // Safe settings: rows that contradict each other, or need a card this PC lacks, are put right before Play.
-            Func<string, Store, string> fixedRows = (card, st) =>
+            // Rows that contradict each other, or need a card this PC lacks: never changed (the rework, owner 12-15; they
+            // were put right before Play until then). What the card runs in their place is said; larp.exe falls back.
+            Func<string, Store, string> keptRows = (card, st) =>
             {
-                Coherent.Fix(st, card);
-                return st.Get("upscaler", "dlss") + "," + st.Get("rr", "off") + "," + st.Get("framegen", "off") + "," + st.Get("framegen_by", "default");
+                string before = st.Get("upscaler", "dlss") + "," + st.Get("rr", "off") + "," + st.Get("framegen", "off") + "," + st.Get("framegen_by", "default");
+                Coherent.Says(st, card);
+                string after = st.Get("upscaler", "dlss") + "," + st.Get("rr", "off") + "," + st.Get("framegen", "off") + "," + st.Get("framegen_by", "default");
+                return before == after ? after : "CHANGED " + before + " -> " + after;
             };
-            Same("coherent: AMD, DLSS rows", fixedRows("AMD Radeon RX 7900 XTX", Stored("upscaler", "dlss", "rr", "on", "framegen", "2x", "framegen_by", "skodar")), "fsr,off,2x,default");
-            Same("coherent: AMD, the default upscaler", fixedRows("AMD Radeon RX 6600", Stored()), "fsr,off,off,default");
-            Same("coherent: GTX, no DLSS", fixedRows("NVIDIA GeForce GTX 1080 Ti", Stored("framegen_by", "dlss")), "fsr,off,off,default");
-            Same("coherent: Intel keeps MVFG", fixedRows("Intel(R) Arc(TM) A770", Stored("upscaler", "fsr", "framegen", "2x", "framegen_by", "mvfg")), "fsr,off,2x,mvfg");
-            Same("coherent: RTX keeps them", fixedRows("NVIDIA GeForce RTX 5080", Stored("upscaler", "dlss", "rr", "on", "framegen", "3x", "framegen_by", "skodar")), "dlss,on,3x,skodar");
-            Same("coherent: no card found, as chosen", fixedRows(null, Stored("upscaler", "dlss", "framegen_by", "dlss")), "dlss,off,off,dlss");
+            Same("coherent: AMD, DLSS rows kept", keptRows("AMD Radeon RX 7900 XTX", Stored("upscaler", "dlss", "rr", "on", "framegen", "2x", "framegen_by", "skodar")), "dlss,on,2x,skodar");
+            Same("coherent: AMD, the default upscaler kept", keptRows("AMD Radeon RX 6600", Stored()), "dlss,off,off,default");
+            Same("coherent: GTX, DLSS generator kept", keptRows("NVIDIA GeForce GTX 1080 Ti", Stored("framegen_by", "dlss")), "dlss,off,off,dlss");
+            Same("coherent: Intel keeps MVFG", keptRows("Intel(R) Arc(TM) A770", Stored("upscaler", "fsr", "framegen", "2x", "framegen_by", "mvfg")), "fsr,off,2x,mvfg");
+            Same("coherent: RTX keeps them", keptRows("NVIDIA GeForce RTX 5080", Stored("upscaler", "dlss", "rr", "on", "framegen", "3x", "framegen_by", "skodar")), "dlss,on,3x,skodar");
+            Same("coherent: no card found, as chosen", keptRows(null, Stored("upscaler", "dlss", "framegen_by", "dlss")), "dlss,off,off,dlss");
             // 1.3: frame generation runs with Upscaler off (the game's own TAA gives it its inputs).
-            Same("coherent: upscaler off keeps frame generation", fixedRows("NVIDIA GeForce RTX 5080", Stored("upscaler", "off", "framegen", "2x", "rr", "on")), "off,off,2x,default");
-            Same("coherent: FSR, no Ray Reconstruction", fixedRows("NVIDIA GeForce RTX 5080", Stored("upscaler", "fsr", "rr", "on")), "fsr,off,off,default");
-            Same("coherent: what changed is said", Coherent.Fix(Stored("upscaler", "off", "rr", "on"), "NVIDIA GeForce RTX 5080"), "Ray Reconstruction works only with NVIDIA DLSS: off.");
-            Same("coherent: native TAA with frame generation is left", Coherent.Fix(Stored("upscaler", "off", "taa_scale", "1/1", "framegen", "3x"), "NVIDIA GeForce RTX 5080"), "");
-            Same("coherent: nothing to put right", Coherent.Fix(Stored("upscaler", "dlss", "framegen", "2x"), "NVIDIA GeForce RTX 4070"), "");
-            // Frame generation (1.4): only the hardware's limits. A card with no RTX gets Automatic for DLSS and Skodar;
-            // RTX cards keep what was chosen (larp.exe asks NGX and Streamline, and runs Automatic's generator where
-            // the one named is not there), with or without the MFG Unlocker.
-            Same("coherent: RTX 30, Skodar kept", fixedRows("NVIDIA GeForce RTX 3080", Stored("upscaler", "dlss", "rr", "on", "framegen", "3x", "framegen_by", "skodar")), "dlss,on,3x,skodar");
-            Same("coherent: RTX 20, DLSS generator kept", fixedRows("NVIDIA GeForce RTX 2060", Stored("framegen", "2x", "framegen_by", "dlss")), "dlss,off,2x,dlss");
-            Same("coherent: RTX 30, nothing said", Coherent.Fix(Stored("framegen", "2x", "framegen_by", "dlss"), "NVIDIA GeForce RTX 3060"), "");
-            Same("coherent: GTX 16, DLSS rows", fixedRows("NVIDIA GeForce GTX 1660 SUPER", Stored("upscaler", "dlss", "rr", "on", "framegen", "2x", "framegen_by", "skodar")), "fsr,off,2x,default");
-            Same("coherent: GTX, what changed is said", Coherent.Fix(Stored("framegen", "2x", "framegen_by", "dlss"), "NVIDIA GeForce GTX 1080 Ti"),
-                "DLSS needs an NVIDIA RTX card: AMD FSR upscales. DLSS frame generation needs an NVIDIA RTX card: the frame generator is Automatic (FSR frame generation).");
-            Same("coherent: RTX 40, DLSS generator kept", fixedRows("NVIDIA GeForce RTX 4090", Stored("framegen", "2x", "framegen_by", "dlss")), "dlss,off,2x,dlss");
-            Same("coherent: RTX 40, 4x kept", fixedRows("NVIDIA GeForce RTX 4060 Laptop GPU", Stored("framegen", "4x", "framegen_by", "skodar")), "dlss,off,4x,skodar");
-            Same("coherent: RTX 30 + MFG Unlocker, Skodar kept", Coherent.Fix(Stored("framegen", "2x", "framegen_by", "skodar", "mfg_unlocker", "on"), "NVIDIA GeForce RTX 3090"), "");
-            Same("coherent: RTX 30 + MFG Unlocker, DLSS frame generation kept", Coherent.Fix(Stored("framegen", "2x", "framegen_by", "dlss", "mfg_unlocker", "on"), "NVIDIA GeForce RTX 3090"), "");
-            Same("coherent: RTX 30 + MFG Unlocker off, kept", fixedRows("NVIDIA GeForce RTX 3090", Stored("framegen", "2x", "framegen_by", "skodar", "mfg_unlocker", "off")), "dlss,off,2x,skodar");
+            Same("coherent: upscaler off keeps frame generation and the Ray Reconstruction row", keptRows("NVIDIA GeForce RTX 5080", Stored("upscaler", "off", "framegen", "2x", "rr", "on")), "off,on,2x,default");
+            Same("coherent: FSR keeps the Ray Reconstruction row", keptRows("NVIDIA GeForce RTX 5080", Stored("upscaler", "fsr", "rr", "on")), "fsr,on,off,default");
+            Same("coherent: what does nothing is said", Coherent.Says(Stored("upscaler", "off", "rr", "on"), "NVIDIA GeForce RTX 5080"), "Ray Reconstruction works only with NVIDIA DLSS: it does nothing with this upscaler.");
+            Same("coherent: native TAA with frame generation, nothing said", Coherent.Says(Stored("upscaler", "off", "taa_scale", "1/1", "framegen", "3x"), "NVIDIA GeForce RTX 5080"), "");
+            Same("coherent: nothing to say", Coherent.Says(Stored("upscaler", "dlss", "framegen", "2x"), "NVIDIA GeForce RTX 4070"), "");
+            // Frame generation (1.4): only the hardware's limits, and those are larp.exe's (it asks NGX and Streamline,
+            // and runs Automatic's generator where the one named is not there), with or without the MFG Unlocker.
+            Same("coherent: RTX 30, Skodar kept", keptRows("NVIDIA GeForce RTX 3080", Stored("upscaler", "dlss", "rr", "on", "framegen", "3x", "framegen_by", "skodar")), "dlss,on,3x,skodar");
+            Same("coherent: RTX 20, DLSS generator kept", keptRows("NVIDIA GeForce RTX 2060", Stored("framegen", "2x", "framegen_by", "dlss")), "dlss,off,2x,dlss");
+            Same("coherent: RTX 30, nothing said", Coherent.Says(Stored("framegen", "2x", "framegen_by", "dlss"), "NVIDIA GeForce RTX 3060"), "");
+            Same("coherent: GTX 16, DLSS rows kept", keptRows("NVIDIA GeForce GTX 1660 SUPER", Stored("upscaler", "dlss", "rr", "on", "framegen", "2x", "framegen_by", "skodar")), "dlss,on,2x,skodar");
+            Same("coherent: GTX, what runs in their place is said", Coherent.Says(Stored("framegen", "2x", "framegen_by", "dlss"), "NVIDIA GeForce GTX 1080 Ti"),
+                "DLSS needs an NVIDIA RTX card: on this card AMD FSR upscales in its place. DLSS frame generation needs an NVIDIA RTX card: on this card the Automatic generator's (FSR frame generation) runs in its place.");
+            Same("coherent: RTX 40, DLSS generator kept", keptRows("NVIDIA GeForce RTX 4090", Stored("framegen", "2x", "framegen_by", "dlss")), "dlss,off,2x,dlss");
+            Same("coherent: RTX 40, 4x kept", keptRows("NVIDIA GeForce RTX 4060 Laptop GPU", Stored("framegen", "4x", "framegen_by", "skodar")), "dlss,off,4x,skodar");
+            Same("coherent: RTX 30 + MFG Unlocker, nothing said", Coherent.Says(Stored("framegen", "2x", "framegen_by", "skodar", "mfg_unlocker", "on"), "NVIDIA GeForce RTX 3090"), "");
+            Same("coherent: RTX 30 + MFG Unlocker off, kept", keptRows("NVIDIA GeForce RTX 3090", Stored("framegen", "2x", "framegen_by", "skodar", "mfg_unlocker", "off")), "dlss,off,2x,skodar");
+            // What a run is given follows the rows as chosen: DLSS on an AMD card is written as DLSS.
+            Same("coherent: Push writes the row as chosen", Settings.Value(Stored("upscaler", "dlss"), Settings.Options(), "upscaler"), "dlss");
             foreach (string c in new string[] { "NVIDIA GeForce RTX 4060 Laptop GPU", "NVIDIA GeForce RTX 5090", "NVIDIA RTX 4000 Ada Generation", "NVIDIA RTX PRO 6000 Blackwell Workstation Edition" })
                 Same("DLSS frame generation: " + c, Coherent.DlssFg(c).ToString(), "True");
             foreach (string c in new string[] { "NVIDIA GeForce RTX 3090 Ti", "NVIDIA GeForce RTX 2080 Ti", "NVIDIA Quadro RTX 4000", "NVIDIA RTX A4000", "NVIDIA GeForce GTX 1650", "AMD Radeon RX 7900 XTX" })
@@ -581,13 +604,22 @@ namespace Larp
             Same("notes: RTX 40 + MFG Unlocker", notes("NVIDIA GeForce RTX 4070", 12, true).Split('|')[2].Trim(), "Up to 4x with the MFG Unlocker.");
             Same("notes: RTX 50", notes("NVIDIA GeForce RTX 5080", 16, false).Split('|')[2].Trim(), "Up to 4x on this card.");
             Same("notes: no card found, the rows' own", notes(null, 0, false), "RTX cards. | " + Coherent.AutoNote + " | " + Coherent.DlssNote + " | " + Coherent.SkodarNote);
-            // 3x and 4x: a tag where only MVFG makes them, or where larp.exe holds a card under 10 GB to 2x (safety net).
+            // 3x and 4x: a tag where only MVFG makes them. A card under 10 GB is not held to 2x (the rework): no tag, a note.
             Same("tags: RTX 50", tags("NVIDIA GeForce RTX 5080", 16, false), "- | Not needed on this card: DLSS makes up to 4x already.");
             Same("tags: RTX 40", tags("NVIDIA GeForce RTX 4070", 12, false), "MVFG | Unlocks DLSS 3x and 4x on this card.");
             Same("tags: RTX 40 + MFG Unlocker", tags("NVIDIA GeForce RTX 4070", 12, true), "- | -");
             Same("tags: RTX 30", tags("NVIDIA GeForce RTX 3080", 10, true), "MVFG | Unlocks DLSS frame generation (2x) on this card.");
             Same("tags: AMD", tags("AMD Radeon RX 7900 XTX", 24, false), "MVFG | Does nothing on this card: DLSS frame generation needs an NVIDIA RTX card.");
-            Same("tags: 8 GB RTX 50", tags("NVIDIA GeForce RTX 5060", 7.99, false), "2x here | Not needed on this card: DLSS makes up to 4x already.");
+            Same("tags: 8 GB RTX 50", tags("NVIDIA GeForce RTX 5060", 7.99, false), "- | Not needed on this card: DLSS makes up to 4x already.");
+            {
+                Opt[] o = Settings.Options();
+                Coherent.Notes(o, "NVIDIA GeForce RTX 5060", 7.99, false);
+                Opt fg = Array.Find(o, x => x.Key == "framegen");
+                Same("notes: under 10 GB, 3x and 4x are offered with their note", (fg.Notes[1] ?? "-") + " | " + fg.Notes[2] + " | " + fg.Notes[3] + " | " + fg.Hint.Contains("held"),
+                    "- | " + Coherent.SmallCardNote + " | " + Coherent.SmallCardNote + " | False");
+                foreach (string v in new string[] { "2x", "3x", "4x" })
+                    Same("under 10 GB: frame generation " + v + " runs as chosen", Settings.Value(Stored("framegen", v), o, "framegen"), v);
+            }
             Same("tags: no card found", tags(null, 0, false), "- | -");
             // 3x and 4x on RTX 40 through the MFG Unlocker: NVIDIA's own most is 2x there (#351); said again only while it applies.
             {
@@ -615,11 +647,10 @@ namespace Larp
                 Same("generators: names", string.Join(",", by.Names), "Automatic,DLSS,AMD FSR,MVFG,Ditto,Skodar");
                 Same("generators: values", string.Join(",", by.Values), "default,dlss,fsr,mvfg,ditto,skodar");
             }
-            // No frame generation row asks first or is held to Developer mode.
+            // No frame generation row asks first.
             foreach (Opt o in Settings.Options())
                 if (o.Group == Group.FrameGen)
                 {
-                    Same("frame generation row not held: " + o.Key, (o.Held == null && o.PlayerValues == null && !o.Locked).ToString(), "True");
                     foreach (string v in o.Values) Same("frame generation row asks nothing: " + o.Key + " " + v, (RenderMarks.Warning(o, v) == null).ToString(), "True");
                 }
 
@@ -653,35 +684,23 @@ namespace Larp
             // The F10 menu's About page: the version (three parts) and the log folder.
             Dictionary<string, string> about = Settings.Environment_(new Store(), opts, @"X:\pkg\bin\larp.exe");
             Same("env, F10's About", about["LARP_VERSION"].Split('.').Length + " " + (about["LARP_LOG_DIR"] == Store.LogDir), "3 True");
-            Same("env, nothing chosen", Env(new Store(), opts), "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+            Same("env, nothing chosen", Env(new Store(), opts), "LARP_DISPLAY_MODE=borderless LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("env, every row changed", Env(Stored("resolution", "1280x720", "vignette", "off", "lumasharpen", "0.65", "vibrance", "-0.3", "sharpen_mode", "cas", "log", "warn", "native_menus", "on", "vise", "off"), opts),
-                "LARP_GRAPHICS_MENU=1 LARP_LOG=warn LARP_LUMASHARPEN=0.65 LARP_MFG_UNLOCKER=0 LARP_NO_VIGNETTE=1 LARP_SHARPEN_MODE=cas LARP_VIBRANCE=-0.3 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+                "LARP_DISPLAY_MODE=borderless LARP_GRAPHICS_MENU=1 LARP_LOG=warn LARP_LUMASHARPEN=0.65 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=cas LARP_VIBRANCE=-0.3 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("env, values no list has", Env(Stored("resolution", "7680x4320", "lumasharpen", "off", "vignette", "menu"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+                "LARP_DISPLAY_MODE=borderless LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("further switches, several on a line", string.Join("|", Settings.ExtraItems("LARP_MEMORY_LINE=0 LARP_DRIVER_CACHE_PRESSURE_MB=0\nLARP_CACHE_DIR=C:\\My Games\\x\n# c=1\nreflex=boost")),
                 "LARP_MEMORY_LINE=0|LARP_DRIVER_CACHE_PRESSURE_MB=0|LARP_CACHE_DIR=C:\\My Games\\x|reflex=boost");
             Same("env, further switches", Env(Stored("extra", "reflex=boost\n# no\nLARP_RESOLUTION = 1920x1080"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_REFLEX=boost LARP_RESOLUTION=1920x1080 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
-            // The developer override: DEV=1 in Further switches is LARP_DEV=1, which unlocks every setting in larp.exe.
+                "LARP_DISPLAY_MODE=borderless LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_REFLEX=boost LARP_RESOLUTION=1920x1080 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+            // The developer override: DEV=1 in Further switches is LARP_DEV=1 (larp.exe's test switches; no setting needs it).
             Same("env, the developer override", Env(Stored("extra", "DEV=1"), opts).Contains("LARP_DEV=1").ToString(), "True");
-            // Locked settings are not shown unless Developer mode is on (owner, 1.3): a held row or one of a single
-            // value is hidden; a row with some values locked offers a player only the others; in Developer mode all.
-            Opt rtRow = Array.Find(opts, o => o.Key == "raytracing"), grad = Array.Find(opts, o => o.Key == "gradient"), vig = Array.Find(opts, o => o.Key == "vignette");
-            // Ray tracing: shown to every player with every preset (1.4: the structures are not held; 1.3.1 to 1.3.3 offered
-            // Auto, Low and Custom alone off-dev). Screen gradient (held On, #203, one value) is hidden unless Developer
-            // mode is on.
-            Same("locked: ray tracing shown (every value), screen gradient (one value) hidden off-dev and shown in dev; vignette always",
-                string.Join(",", rtRow.Shown(false).Values) + " " + (rtRow.Shown(true) == rtRow) + " " + rtRow.Locked + " " + (grad.Shown(false) == null) + " " + (grad.Shown(true) == grad) + " " + (vig.Shown(false) == vig),
-                "auto,ultra,high,medium,low,custom True False True True True");
-            Opt some = new Opt(Group.Picture, "test_quality", "Test quality", "low", new string[] { "low", "medium", "high", "ultra" }, new string[] { "Low", "Medium", "High", "Ultra" }, "")
-                { PlayerValues = new string[] { "low", "medium", "high" }, Notes = new string[] { "l", "m", "h", "u" } };
-            Opt shownSome = some.Shown(false);
-            Same("locked values: filtered off-dev", string.Join(",", shownSome.Values) + " " + string.Join(",", shownSome.Names) + " " + string.Join(",", shownSome.Notes) + " " + shownSome.Key, "low,medium,high Low,Medium,High l,m,h test_quality");
-            Same("locked values: all in dev", string.Join(",", some.Shown(true).Values), "low,medium,high,ultra");
-            Same("locked values: a stored locked value runs as the default off-dev, as stored in dev",
-                some.Of(Stored("test_quality", "ultra")) + " " + some.Of(Stored("test_quality", "ultra", "extra", "DEV=1")) + " " + some.Of(Stored("test_quality", "high")), "low ultra high");
-            Opt one = new Opt(Group.Picture, "test_one", "Test", "a", new string[] { "a", "b" }, new string[] { "A", "B" }, "") { PlayerValues = new string[] { "a" } };
-            Same("locked values: one left is a locked row", (one.Shown(false) == null) + " " + (one.Shown(true) == one), "True True");
+            // No row is locked, hidden or cut down, with Developer mode or without (the rework; until then a held row or one
+            // of a single value was hidden, and a row with some values locked offered a player only the others).
+            foreach (Store who in new Store[] { new Store(), Stored("extra", "DEV=1") })
+                foreach (Opt o in opts)
+                    foreach (string v in o.Values)
+                        Same(o.Key + " = " + v + ": a stored value runs as stored" + (Settings.Dev(who) ? " (DEV=1)" : ""), o.Of(Stored("extra", who.Get("extra", ""), o.Key, v)), v);
 
             // The Developer mode box: kept as DEV=1 in Further switches (one place), so the env follows it.
             Same("dev box: env on / off", Env(Stored("extra", Settings.WithDev("", true)), opts).Contains("LARP_DEV=1") + " " + Env(Stored("extra", Settings.WithDev("DEV=1", false)), opts).Contains("LARP_DEV"), "True False");
@@ -694,7 +713,7 @@ namespace Larp
             Same("dev box: typed shows ticked", Settings.Dev(Stored("extra", "dev=yes")) + " " + Settings.Dev(Stored("extra", Settings.WithDev("dev=yes", false))), "True False");
             // The warning: only when turning it on.
             Same("dev box: warns", "" + Settings.DevWarns(false, true) + Settings.DevWarns(true, false) + Settings.DevWarns(true, true) + Settings.DevWarns(false, false), "TrueFalseFalseFalse");
-            Same("dev box: the warning", (Settings.DevWarning.Contains("break the picture or crash the game") && Settings.DevWarning.EndsWith("Turn it on?")).ToString(), "True");
+            Same("dev box: the warning", (Settings.DevWarning.Contains("break the picture or crash the game") && Settings.DevWarning.Contains("Every setting can be chosen without it") && Settings.DevWarning.EndsWith("Turn it on?")).ToString(), "True");
 
             // DEV=1 (or LARP_DEV=1, a switch word that is on) in Further switches.
             Same("dev: the switch words", Settings.Dev(Stored("extra", "DEV=1")) + " " + Settings.Dev(Stored("extra", "LARP_DEV=on")) + " " + Settings.Dev(Stored("extra", "reflex=boost dev=yes"))
@@ -704,7 +723,7 @@ namespace Larp
             // player's run offers every preset since 1.4 (1.3.1 to 1.3.3: Auto, Low and Custom alone); F10 marks the
             // values neither console uses.
             Opt rays1 = Array.Find(opts, o => o.Key == "raytracing");
-            Same("ray tracing: Auto by default, not held", (rays1.Held ?? "(not held)") + " " + rays1.Otherwise, "(not held) auto");
+            Same("ray tracing: Auto by default", rays1.Otherwise, "auto");
             Same("ray tracing: the note says Auto is the console's", rays1.Hint.Contains("Auto is the game's own for the console chosen").ToString(), "True");
             foreach (string v in new string[] { "auto", "ultra", "high", "medium", "low", "custom" })
             {
@@ -712,18 +731,22 @@ namespace Larp
                 Same("ray tracing: DEV=1 keeps " + v, Settings.Value(Stored("raytracing", v, "extra", "DEV=1"), opts, "raytracing"), v);
             }
             Same("ray tracing: a stored value no list has reads as auto", Settings.Value(Stored("raytracing", "bogus"), opts, "raytracing"), "auto");
-            Opt[] heldOpts = Settings.Options();
-            Settings.Hold(heldOpts, new Store());
-            Same("ray tracing: offered in a player's run", Array.Find(heldOpts, o => o.Key == "raytracing").Disabled ?? "(offered)", "(offered)");
-            Same("no row is held", string.Join(",", Array.ConvertAll(Array.FindAll(heldOpts, o => o.Held != null), o => o.Key)), "");
+            // No row starts greyed out but one Windows itself would refuse (RT position fetch without Windows Developer
+            // Mode: shown only where its preview runtime is installed) and the HDR tone mapper, which comes back in a later
+            // version (ToneMapper.Later: greyed out unless a research folder of its files is named).
+            Same("no row is disabled", string.Join(",", Array.ConvertAll(Array.FindAll(Settings.Options(), o => o.Disabled != null && o.Key != "posfetch" && o.Key != "hdr_tonemap"), o => o.Key)), "");
+            Same("the HDR tone mapper: later, unless its files are named", (Array.Find(Settings.Options(), o => o.Key == "hdr_tonemap").Disabled == (ToneMapper.Available() ? null : ToneMapper.Later)).ToString(), "True");
             // "movies" is a row no more (green TV screens): an old saved choice sets nothing.
-            Same("env, the other rows changed", Env(Stored("gradient", "off", "overlay", "off", "flare", "off", "dof", "off", "hdr", "on", "mfg_unlocker", "on", "fg_backend", "streamline", "movies", "all", "prompts", "keys", "resolution", "3440x1440", "vignette", "off"), opts),
-                "LARP_FG_BACKEND=streamline LARP_HDR=1 LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=1 LARP_NO_DOF=1 LARP_NO_LENS_FLARE=1 LARP_NO_SCREEN_OVERLAY=1 LARP_NO_VIGNETTE=1 LARP_PROMPTS=keys LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
-            // #203: Screen gradient is held On (a stored Off sets nothing); its row says why.
+            Same("env, the other rows changed", Env(Stored("gradient", "off", "overlay", "off", "flare", "off", "dof", "off", "hdr", "on", "mfg_unlocker", "on", "fg_backend", "streamline", "movies", "all", "resolution", "3440x1440", "vignette", "off"), opts),
+                "LARP_DISPLAY_MODE=borderless LARP_FG_BACKEND=streamline LARP_HDR=1 LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=1 LARP_NO_DOF=1 LARP_NO_LENS_FLARE=1 LARP_NO_SCREEN_GRADIENT=1 LARP_NO_SCREEN_OVERLAY=1 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+            // #203: Screen gradient is a player's row again (held On from 1.3 until the rework): Off runs, with its known issue
+            // in the open list's note and the row's help; On is the default and sets nothing.
             Opt gradient = Array.Find(opts, o => o.Key == "gradient");
-            Same("screen gradient held on", gradient.Of(Stored("gradient", "off")) + " " + gradient.Names[0] + " " + (gradient.Disabled != null), "on On (held: #203) True");
+            Same("screen gradient: off and on", gradient.Of(Stored("gradient", "off")) + " " + string.Join(",", gradient.Names) + " " + (gradient.Disabled == null) + " " + gradient.Otherwise, "off Off,On True on");
+            Same("screen gradient: its known issue is a note", gradient.Notes[0] + " | " + gradient.Hint.Contains("Known issue with Off"), "Known issue: blocks in the sky around the sun for some players (#203). | True");
+            Same("screen gradient: on sets nothing", Env(Stored("gradient", "on"), opts).Contains("SCREEN_GRADIENT").ToString(), "False");
             Same("env, the mouse rows", Env(Stored("mouse_confine", "off", "vehicle_auto_center", "off"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_MOUSE_CONFINE=0 LARP_SHARPEN_MODE=nis LARP_VEHICLE_AUTO_CENTER=off LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+                "LARP_DISPLAY_MODE=borderless LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_MOUSE_CONFINE=0 LARP_SHARPEN_MODE=nis LARP_VEHICLE_AUTO_CENTER=off LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             ControlModeTests(opts);
             // The names of Upscaler quality: the render sizes larp makes (dlss.rs render_size), also of a wide size.
             Same("quality names, 1440p", string.Join("|", Settings.QualityNames("2560x1440")), "DLAA 100% \u00B7 2560x1440|Ultra quality 77% \u00B7 1968x1104|Quality 67% \u00B7 1712x960|Balanced 58% \u00B7 1488x832|Performance 50% \u00B7 1280x720|Ultra performance 33% \u00B7 848x480");
@@ -731,7 +754,8 @@ namespace Larp
             // Resolution: any size larp takes (resolution.rs fit) is kept, as larp would make it; others give the default.
             Opt res = Array.Find(opts, o => o.Key == "resolution");
             Same("resolution kept / made / refused", res.Of(Stored("resolution", "7680x4320")) + " " + res.Of(Stored("resolution", "3200x1800")) + " " + res.Of(Stored("resolution", "3441x1441")) + " " + res.Of(Stored("resolution", "banana")),
-                "7680x4320 3200x1800 2560x1440 2560x1440");
+                "7680x4320 3200x1800 auto auto");
+            Same("resolution's default is Auto, the display's own size", res.Otherwise + " " + res.Of(new Store()) + " " + (Settings.Resolved("auto") == Settings.Own()), "auto auto True");
             Same("sizes fitted", string.Join(",", new string[] { Settings.FitSize("3441x1441"), Settings.FitSize("1366x768"), Settings.FitSize("1600x1200"), Settings.FitSize("1280x1024"), Settings.FitSize("1024x768") ?? "null", Settings.FitSize("15360x4320") ?? "null", Settings.FitSize("2560 X 1600") }),
                 "3440x1440,1360x768,1600x896,1280x720,null,null,2560x1600");
             Same("sizes listed", string.Join(",", Settings.Listed(new string[] { "1920x1080", "800x600", "2560x1440", "1920x1080", "1366x768", "1360x768", "3840x2160", "3440x1440" }).ToArray()),
@@ -743,7 +767,7 @@ namespace Larp
             Same("shapes", Settings.Shape("2560x1440") + "," + Settings.Shape("3440x1440") + "," + Settings.Shape("2560x1080") + "," + Settings.Shape("5120x1440"), ",21:9,21:9,32:9");
             // The rows the F10 menu has are never given as variables (a variable fixes them there).
             Same("env, F10's rows", Env(Stored("upscaler", "fsr", "upscaler_mode", "dlaa", "framegen", "4x", "fps", "30", "textures", "2 levels down", "sharpening", "0.5", "framegen_by", "fsr", "exposure", "+1.0", "first_person", "on", "hud_scale", "150%", "hud_placement", "screen edges"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+                "LARP_DISPLAY_MODE=borderless LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("arguments", Settings.Arguments(Stored("game_exe", @"D:\g\game.exe", "console", "series-s"), opts), "run \"D:\\g\\game.exe\" --console series-s --execute -- -skipToIIS");
             Same("arguments, the intro played", Settings.Arguments(Stored("game_exe", "g.exe", "intro", "play"), opts), "run \"g.exe\" --console series-x --execute");
             Same("arguments, console not in the list", Settings.Arguments(Stored("game_exe", "g.exe", "console", "xbox"), opts), "run \"g.exe\" --console series-x --execute -- -skipToIIS");
@@ -754,9 +778,9 @@ namespace Larp
                 "9PN4LLBR8RCH,9PLVSSH8849X | bad-id, 9PN4LLBR8RC");
             Same("owned ids, none", Settings.OwnedIds("", out dropped) + "|" + dropped, "|");
             Same("env, owned add-ons", Env(Stored("owned_addons", "9pn4llbr8rch, nope"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_OWNED=9PN4LLBR8RCH LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+                "LARP_DISPLAY_MODE=borderless LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_OWNED=9PN4LLBR8RCH LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
             Same("env, owned add-ons, none valid", Env(Stored("owned_addons", "nope"), opts),
-                "LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
+                "LARP_DISPLAY_MODE=borderless LARP_LUMASHARPEN=0 LARP_MFG_UNLOCKER=0 LARP_SHARPEN_MODE=nis LARP_VIBRANCE=0 LARP_VISE=0 VISE_DISABLE_BOOTSTRAP=1");
 
             // The game folder check: shaders.rpf beside the game's .exe.
             string game = Path.Combine(Path.GetTempPath(), "larp-launcher-test-game-" + Guid.NewGuid().ToString("N"));
@@ -871,7 +895,7 @@ namespace Larp
                 // No file yet: one is made with the rows.
                 Settings.Push(Stored("synced", "1", "upscaler", "fsr"), opts, ini);
                 Same("a new settings.ini", File.ReadAllText(ini).Replace("\r\n", "|"),
-                    "[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = default|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|texture_detail = full|exposure = 0.0|upscaler_sharpening = off|first_person = off|rt_clarity = off|frame_rate = 60|frame_pacing = off|frame_generation = off|scaling_mode = default|upscaler_mode = performance|upscaler = fsr|hdr_tonemap = off|resolution = 2560x1440|");
+                    "[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = default|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|button_prompts = auto|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|texture_detail = full|exposure = 0.0|upscaler_sharpening = off|vignette = on|first_person = off|frame_rate = 60|frame_pacing = off|frame_generation = off|scaling_mode = default|upscaler_mode = performance|upscaler = fsr|hdr_tonemap = off|resolution = auto|");
                 File.WriteAllText(ini, "; larp's settings\n[picture]\nupscaler = dlss-rr ; mine\nupscaler_mode = default\nframe_rate = 40\ngamma = 12\ntexture_detail = 0.25\n[untested]\nwater_quality = high\n");
                 Store s = Stored("synced", "1", "upscaler_mode", "quality", "fps", "60");
                 Settings.Pull(s, opts, ini);
@@ -879,7 +903,7 @@ namespace Larp
                 s.Set("framegen", "2x");
                 Settings.Push(s, opts, ini);
                 Same("pushed", File.ReadAllText(ini).Replace("\r\n", "|"),
-                    "; larp's settings|[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = default|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|exposure = 0.0|upscaler_sharpening = off|first_person = off|rt_clarity = off|frame_pacing = off|frame_generation = 2x|scaling_mode = default|hdr_tonemap = off|resolution = 2560x1440|upscaler = dlss-rr ; mine|upscaler_mode = quality|frame_rate = 40|gamma = 12|texture_detail = full|[untested]|water_quality = high|");
+                    "; larp's settings|[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = default|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|button_prompts = auto|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|exposure = 0.0|upscaler_sharpening = off|vignette = on|first_person = off|frame_pacing = off|frame_generation = 2x|scaling_mode = default|hdr_tonemap = off|resolution = auto|upscaler = dlss-rr ; mine|upscaler_mode = quality|frame_rate = 40|gamma = 12|texture_detail = full|[untested]|water_quality = high|");
                 DateTime written = File.GetLastWriteTimeUtc(ini);
                 Settings.Push(s, opts, ini);
                 Same("nothing changed, nothing written", File.GetLastWriteTimeUtc(ini).Ticks.ToString(), written.Ticks.ToString());
@@ -906,25 +930,28 @@ namespace Larp
                 Same("haptics off again stays off", Settings.Value(carried, opts, "ds_haptics") + "," + GameIni.Read(ini)["ds_haptics"], "off,off");
                 Store fresh = Stored("synced", "1");
                 Same("haptics on for a new player", Settings.Value(fresh, opts, "ds_haptics"), "on");
-                // 1.4.1: 1.4's written default, crisp, becomes off once (launcher.ini and settings.ini) with a
-                // launcher.log line; crisp chosen after that stays; other keys are left alone.
-                File.WriteAllText(ini, "[picture]\nrt_clarity = crisp\nds_haptics = off\n");
+                // RT denoiser clarity is gone: its line is taken out of settings.ini once, with its comment and a
+                // launcher.log line; other keys and comments are left alone; after that the file is not touched for it.
+                File.WriteAllText(ini, "; larp's settings\n[picture]\nframe_rate = 60\n\n; RT denoiser clarity. How reflections are cleaned up.\n; Values: default, off, crisp.\nrt_clarity = crisp\n\n; Haptics.\nds_haptics = off\n");
                 Store crisp = Stored("synced", "1", "haptics_on_13", "1", "rt_clarity", "crisp");
+                Settings.Pull(crisp, opts, ini, false);
+                Same("clarity: --print-env writes and remembers nothing", GameIni.Read(ini).ContainsKey("rt_clarity") + "," + crisp.Get("clarity_removed", ""), "True,");
                 Settings.Pull(crisp, opts, ini);
                 string clarityLog = Path.Combine(Store.LogDir, "launcher.log");
-                Same("clarity carried off", Settings.Value(crisp, opts, "rt_clarity") + "," + GameIni.Read(ini)["rt_clarity"] + "," + GameIni.Read(ini)["ds_haptics"] + "," + crisp.Get("clarity_off_141", ""), "off,off,off,1");
-                Same("clarity carried off: logged", (File.Exists(clarityLog) && File.ReadAllText(clarityLog).Contains("RT denoiser clarity set to Off")).ToString(), "True");
-                File.WriteAllText(ini, "[picture]\nrt_clarity = crisp\n");
+                Same("clarity dropped", File.ReadAllText(ini).Replace("\r", "").Replace("\n", "|") + crisp.Get("clarity_removed", ""), "; larp's settings|[picture]|frame_rate = 60||; Haptics.|ds_haptics = off|1");
+                Same("clarity dropped: logged", (File.Exists(clarityLog) && File.ReadAllText(clarityLog).Contains("RT denoiser clarity was removed")).ToString(), "True");
+                File.WriteAllText(ini, "[picture]\nrt_clarity = max\n");
                 Settings.Pull(crisp, opts, ini);
-                Same("clarity crisp again stays crisp", Settings.Value(crisp, opts, "rt_clarity") + "," + GameIni.Read(ini)["rt_clarity"], "crisp,crisp");
-                Store offAlready = Stored("synced", "1", "rt_clarity", "off");
-                File.WriteAllText(ini, "[picture]\nrt_clarity = off\n");
-                Settings.Pull(offAlready, opts, ini);
-                Same("clarity off: flag set, still off", Settings.Value(offAlready, opts, "rt_clarity") + "," + offAlready.Get("clarity_off_141", ""), "off,1");
+                Same("clarity dropped once only", GameIni.Read(ini)["rt_clarity"], "max");
+                Store noKey = Stored("synced", "1");
+                File.WriteAllText(ini, "[picture]\nds_haptics = on\n");
+                DateTime untouched = File.GetLastWriteTimeUtc(ini);
+                Settings.Pull(noKey, opts, ini);
+                Same("clarity: no key, file untouched, flag set", File.ReadAllText(ini).Replace("\r", "").Replace("\n", "|") + (File.GetLastWriteTimeUtc(ini) == untouched) + noKey.Get("clarity_removed", ""), "[picture]|ds_haptics = on|True1");
                 // 1.4.1: 1.4's written default, smooth pacing, becomes off once (launcher.ini and settings.ini) with a
                 // launcher.log line; smooth chosen after that stays; cap (a player's choice) is left alone.
                 File.WriteAllText(ini, "[picture]\nframe_pacing = smooth\nrt_clarity = crisp\n");
-                Store smooth = Stored("synced", "1", "clarity_off_141", "1", "pacing", "smooth");
+                Store smooth = Stored("synced", "1", "clarity_removed", "1", "pacing", "smooth");
                 Settings.Pull(smooth, opts, ini);
                 Same("pacing carried off", Settings.Value(smooth, opts, "pacing") + "," + GameIni.Read(ini)["frame_pacing"] + "," + GameIni.Read(ini)["rt_clarity"] + "," + smooth.Get("pacing_off_141", ""), "off,off,crisp,1");
                 Same("pacing carried off: logged", File.ReadAllText(clarityLog).Contains("Frame pacing set to Off").ToString(), "True");
@@ -1002,7 +1029,7 @@ namespace Larp
                 Settings.Pull(s, opts, ini);
                 Settings.Push(s, opts, ini);
                 Same("an older launcher's choices", File.ReadAllText(ini).Replace("\r\n", "|"),
-                    "[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = dlss|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|texture_detail = 1 level down|exposure = 0.0|upscaler_sharpening = off|first_person = off|rt_clarity = off|frame_pacing = off|frame_generation = 3x|scaling_mode = default|hdr_tonemap = off|resolution = 2560x1440|upscaler = dlss|upscaler_mode = performance|frame_rate = 40|");
+                    "[picture]|prepare_shaders = auto|upscaler_auto_exposure = off|frame_generator = dlss|vram_limit = off|ds_lightbar = default|ds_haptics = on|ds_trigger_strength = 100%|ds_triggers = default|pad_first_person_hold = off|pad_rumble = on|button_prompts = auto|perf_size = 100%|perf_position = top left|hud_scale = 100%|hud_placement = centered|texture_detail = 1 level down|exposure = 0.0|upscaler_sharpening = off|vignette = on|first_person = off|frame_pacing = off|frame_generation = 3x|scaling_mode = default|hdr_tonemap = off|resolution = auto|upscaler = dlss|upscaler_mode = performance|frame_rate = 40|");
                 // From then on the file's (F10's) value comes in. (No rr choice in the old store: Ray Reconstruction's default,
                 // off since 1.4 as in 1.2.4.)
                 File.WriteAllText(ini, File.ReadAllText(ini).Replace("upscaler = dlss\r\n", "upscaler = off\r\n"));
@@ -1065,8 +1092,6 @@ namespace Larp
                 Store live = Store.Load();
                 live.Set("synced", "1");
                 Settings.Pull(live, opts, shared);
-                // As the main window holds them: the held rows (Ray tracing, at Auto) are greyed out, no pick of theirs.
-                Settings.Hold(opts, live);
                 foreach (Group g in (Group[])Enum.GetValues(typeof(Group)))   // every page of the sidebar
                 {
                     Opt[] rows = Settings.In(opts, g);
@@ -1077,8 +1102,8 @@ namespace Larp
                         // The Controls page shows the rows of its mode (Settings.ShownIn): a controller's rows with Controller.
                         live.Set("controls", o.Mode ?? "kbm");
                         // MVFG for the generator; else a value that is not the one shown (not Custom). The window's
-                        // list is the row as shown (Opt.Shown: a player's Ray tracing is Auto, Low and Custom).
-                        Opt view = o.Shown(Settings.Dev(live)) ?? o;
+                        // list is the row's own, every value.
+                        Opt view = o;
                         int at = o.Key == "framegen_by" ? Array.IndexOf(view.Values, "mvfg") : window.Picked(o.Key) == 0 ? 1 : 0;
                         window.Pick(o.Key, at);
                         Settings.Pull(live, opts, shared);
@@ -1090,6 +1115,29 @@ namespace Larp
                 }
                 try { Directory.Delete(Store.Dir, true); } catch (IOException) { }
 
+                // Every value of every row that writes settings.ini: chosen, written by Play, read back by a launcher
+                // started again, the same value (the rework: every option of every row is selectable and survives a save
+                // and a load unchanged). Ray tracing's Custom writes nothing, so it reads back as what the file holds.
+                string each = Path.Combine(dir, @"each\settings.ini");
+                Directory.CreateDirectory(Path.GetDirectoryName(each));
+                foreach (Opt o in opts)
+                {
+                    if (o.Ini == null && o.Inis == null) continue;
+                    foreach (string v in o.Values)
+                    {
+                        if (v == "custom") continue;
+                        if (File.Exists(each)) File.Delete(each);
+                        Store chose = Stored("synced", "1", o.Key, v);
+                        // Ray Reconstruction is the upscaler key's dlss-rr: with DLSS.
+                        Same(o.Key + " = " + v + ": written", Settings.Push(chose, opts, each) ?? "(written)", "(written)");
+                        // (The one-time carry-overs of older defaults are done: they are not this test's.)
+                        Store back = Stored("synced", "1", "haptics_on_13", "1", "clarity_off_141", "1", "pacing_off_141", "1");
+                        Settings.Pull(back, opts, each);
+                        Same(o.Key + " = " + v + ": survives a save and a load", o.Of(back), v);
+                        if (o.Ini != null && Array.IndexOf(Settings.Unwritten, o.Ini) < 0)
+                            Same(o.Key + " = " + v + ": settings.ini holds it", GameIni.Read(each)[o.Ini], v);
+                    }
+                }
                 // The logs button's folder: made if missing; a log file's own folder.
                 string logs = Path.Combine(dir, "logs");
                 Same("logs folder, missing", Settings.LogFolder(logs) + "," + Directory.Exists(logs), logs + ",True");
@@ -1173,7 +1221,7 @@ namespace Larp
                 + " " + Env(Stored("vise", "off"), opts).Contains("VISE_DISABLE_BOOTSTRAP=1") + " " + Env(Stored("vise", "off"), opts).Contains("LARP_VISE=0") + " " + Env(Stored("vise", "on"), opts).Contains("VISE_DISABLE")
                 + " " + Env(Stored("vise", "on", "extra", "LARP_VISE=0"), opts).Contains("VISE_DISABLE_BOOTSTRAP=1") + " " + Env(Stored("vise", "on"), opts).Contains("LARP_VISE=1"), "True True True True False True True");
             // 1.3's defaults: the hidden menus off (owner; LARP_GRAPHICS_MENU=1 for on), VISE off, the vignette on as the
-            // game ships (LARP_NO_VIGNETTE=1 only for off), the render scale the game's own.
+            // game ships (settings.ini's vignette = off for off), the render scale the game's own.
             Same("defaults: hidden menus, VISE, vignette, render scale", string.Join(" ", new string[] { Settings.Value(new Store(), opts, "native_menus"), Settings.Value(new Store(), opts, "vise"),
                 Settings.Value(new Store(), opts, "vignette"), Settings.Value(new Store(), opts, "taa_scale") }), "off off on default");
             Same("hidden menus: on", Env(Stored("native_menus", "on"), opts).Contains("LARP_GRAPHICS_MENU=1") + " " + Env(Stored("native_menus", "off"), opts).Contains("LARP_GRAPHICS_MENU"), "True False");
@@ -1181,7 +1229,29 @@ namespace Larp
             // neither On nor Off here sets it.
             Same("hidden menus on: no first person in the View cycle", Env(Stored("native_menus", "on"), opts).Contains("LARP_VIEW_FIRST_PERSON").ToString(), "False");
             Same("hidden menus off: first person in the View cycle untouched", Env(Stored("native_menus", "off"), opts).Contains("LARP_VIEW_FIRST_PERSON").ToString(), "False");
-            Same("vignette: off still turns it off", Env(Stored("vignette", "off"), opts).Contains("LARP_NO_VIGNETTE=1") + " " + Env(Stored("vignette", "on"), opts).Contains("LARP_NO_VIGNETTE"), "True False");
+            // The vignette is settings.ini's (the rework): the row sets no variable, which would win over the file and
+            // lock F10's row; Off is written to the file, where larp and F10 read it, and F10's change is read back.
+            Opt vignette = Array.Find(opts, o => o.Key == "vignette");
+            Same("vignette: settings.ini's key, no variable", vignette.Ini + " " + (vignette.Env ?? "(none)") + " " + Env(Stored("vignette", "off"), opts).Contains("LARP_NO_VIGNETTE") + " " + Env(Stored("vignette", "on"), opts).Contains("LARP_NO_VIGNETTE"),
+                "vignette (none) False False");
+            string vignetteDir = Path.Combine(Path.GetTempPath(), "larp-launcher-vignette-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(vignetteDir);
+            try
+            {
+                string vignetteIni = Path.Combine(vignetteDir, "settings.ini");
+                // A choice stored before the rework (launcher.ini's vignette=off, the file without the key) is kept and written.
+                File.WriteAllText(vignetteIni, "[picture]\nresolution = auto\n");
+                Store storedOff = Stored("synced", "1", "vignette", "off");
+                Settings.Pull(storedOff, opts, vignetteIni);
+                Settings.Push(storedOff, opts, vignetteIni);
+                Same("vignette: a stored Off is written to settings.ini", Settings.Value(storedOff, opts, "vignette") + " " + GameIni.Read(vignetteIni)["vignette"], "off off");
+                // F10 turned it on again: the launcher shows On and leaves the file's value.
+                File.WriteAllText(vignetteIni, "[picture]\nvignette = on\n");
+                Settings.Pull(storedOff, opts, vignetteIni);
+                Settings.Push(storedOff, opts, vignetteIni);
+                Same("vignette: F10's change is read back", Settings.Value(storedOff, opts, "vignette") + " " + GameIni.Read(vignetteIni)["vignette"], "on on");
+            }
+            finally { Directory.Delete(vignetteDir, true); }
 
             BugReportFiles();
             Tests14(opts, args.Length > 0 ? args[0] : ".");

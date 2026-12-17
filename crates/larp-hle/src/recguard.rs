@@ -504,7 +504,7 @@ pub(crate) fn differences(base: usize, size: usize, checks: &[(usize, &[u8], &st
 /// # Safety
 /// `base` is the mapped title image of `size` bytes and no title thread runs yet.
 pub unsafe fn install(base: usize, size: usize, known_build: bool) {
-    let Some(mode) = parse(std::env::var("LARP_RECSET_GUARD").ok().as_deref()) else {
+    let Some(mode) = parse(dilih_core::env::var("LARP_RECSET_GUARD").ok().as_deref()) else {
         return;
     };
     if !known_build {

@@ -38,7 +38,7 @@ fn parse(text: &str) -> u8 {
 fn bits() -> u8 {
     static BITS: OnceLock<u8> = OnceLock::new();
     *BITS.get_or_init(|| {
-        let bits = std::env::var("LARP_RR_FIXES").map_or(0, |t| parse(&t));
+        let bits = dilih_core::env::var("LARP_RR_FIXES").map_or(0, |t| parse(&t));
         if bits != 0 {
             let names: Vec<_> = [(Fix::Reset, "reset"), (Fix::Fallback, "fallback"), (Fix::Exposure, "exposure")]
                 .into_iter()

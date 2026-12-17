@@ -81,7 +81,7 @@ fn parse(value: Option<&str>) -> bool {
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let value = std::env::var("LARP_RR_SPECULAR").ok();
+        let value = dilih_core::env::var("LARP_RR_SPECULAR").ok();
         let on = parse(value.as_deref());
         if !on && let Some(v) = value.as_deref().map(str::trim).filter(|v| !matches!(v.to_ascii_lowercase().as_str(), "" | "0" | "off")) {
             tracing::warn!(value = v, "LARP_RR_SPECULAR: only `hitdist` is known (specular motion vectors are not made); off");
@@ -93,7 +93,8 @@ pub(crate) fn on() -> bool {
 /// Which of [`TRACES`] `p` runs, while the switch is on and ray
 /// reconstruction watches the G-buffer.
 pub(crate) fn trace_of(p: &crate::pipeline::host::HostPipeline) -> Option<usize> {
-    if !on() || !crate::gbuffer::watching() {
+    // (The layer's own denoiser takes the hit distance too, whatever the upscaler is.)
+    if !crate::denoise::active() && (!on() || !crate::gbuffer::watching()) {
         return None;
     }
     p.stages
@@ -216,10 +217,20 @@ fn fresh(seen: &[Option<(usize, u64)>], now: u64) -> Option<usize> {
         .map(|&(r, _)| r)
 }
 
+/// The hit distance texture of the last frame's trace, if one ran (`crate::denoise`): the
+/// title's resource, alive still.
+pub(crate) fn hit_now() -> Option<This> {
+    let found = {
+        let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        fresh(&*seen, crate::frame::current())?
+    };
+    crate::resource::is_resource(found as This).then_some(found as This)
+}
+
 /// The format the pass reads the trace texture through: a float one, typed
 /// where the texture is typeless; none for an integer or normalised format
 /// (not a distance).
-fn view_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn view_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     match format {
         DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT => Some(DXGI_FORMAT_R32_FLOAT),
         DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R16_FLOAT => Some(DXGI_FORMAT_R16_FLOAT),

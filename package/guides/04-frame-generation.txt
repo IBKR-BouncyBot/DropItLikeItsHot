@@ -30,7 +30,8 @@ Which cards can do what
   GTX, AMD, Intel   FSR                           FSR
 
 - FSR makes 2x and MVFG up to 4x on any card.
-- Cards with less than 10 GB are held to 2x (3x and 4x filled 8 GB cards until the driver reset them).
+- On cards with less than 10 GB, 3x and 4x can be chosen but can fill the card's memory until the driver
+  resets the card; 2x is the safe choice there.
 - RTX 40 without the add-on: F10 > Frame generation > "dlss_mfg_unlock" (off by default) offers 3x and
   4x with Skodar or the Streamline backend. RTX 40 has no hardware frame pacing past 2x.
 

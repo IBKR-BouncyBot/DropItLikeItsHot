@@ -18,11 +18,11 @@ const LINE: u64 = 1 << 16;
 /// with `LARP_FED_LEAD=0`.
 pub(crate) fn lead_lines() -> u64 {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if crate::perf_flags::env_bool(
-        &ON,
-        "LARP_FED_LEAD",
-        "fed heap lead lines for typed views in its first lines",
-    ) {
+    if *ON.get_or_init(|| {
+        let on = dilih_core::switch::on("LARP_FED_LEAD");
+        tracing::info!(on, "perf: fed heap lead lines for typed views in its first lines (LARP_FED_LEAD)");
+        on
+    }) {
         LEAD_LINES
     } else {
         0

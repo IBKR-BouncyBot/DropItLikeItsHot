@@ -284,7 +284,7 @@ static MADE_TARGETS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::n
 /// fps over three and four runs).
 fn water_clear() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_WATER_CLEAR").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_WATER_CLEAR"))
 }
 
 /// In place of `tex_water_targets_a_clear_cpu_q()` 0x145EBEA10. The title

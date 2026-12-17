@@ -481,7 +481,7 @@ fn submit_own(this: This, host: &crate::host::Host, list: crate::list::Detached)
 fn split_most() -> usize {
     static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| {
-        let most = std::env::var("LARP_SUBMIT_SPLIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let most = dilih_core::switch::num::<usize>("LARP_SUBMIT_SPLIT").unwrap_or(0);
         if most > 0 {
             tracing::info!(most, "queues: title submissions sent in parts of at most this many lists (LARP_SUBMIT_SPLIT)");
         }
@@ -505,7 +505,7 @@ fn split<T: PartialEq>(lists: &[T], most: usize) -> std::slice::Chunks<'_, T> {
 fn merge_mode() -> Option<bool> {
     static MODE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = std::env::var("LARP_SUBMIT_MERGE").ok().map(|v| v.trim() == "1");
+        let mode = dilih_core::env::var("LARP_SUBMIT_MERGE").ok().map(|v| v.trim() == "1");
         if let Some(on) = mode {
             tracing::info!(on, "queues: held parts whose waits memory meets go with the part before them (LARP_SUBMIT_MERGE)");
         }

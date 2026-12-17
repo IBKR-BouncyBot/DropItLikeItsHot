@@ -66,7 +66,7 @@ fn step(ask: Ask, borderless: bool, last: Option<Instant>, now: Instant) -> Step
 /// exclusive full screen shows nothing with this flip-model swap chain, so it
 /// is taken as borderless here).
 pub(super) fn start_borderless() -> bool {
-    let mode = std::env::var("LARP_DISPLAY_MODE")
+    let mode = dilih_core::env::var("LARP_DISPLAY_MODE")
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();

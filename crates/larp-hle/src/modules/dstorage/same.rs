@@ -30,7 +30,7 @@ use super::store::{FileId, Key};
 
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_DSTORAGE_SAME").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_DSTORAGE_SAME"))
 }
 
 /// A request's key, while on and its source is a file the store can tell

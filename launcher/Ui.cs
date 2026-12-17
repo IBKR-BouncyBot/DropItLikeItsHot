@@ -188,16 +188,14 @@ namespace Larp
         public string[][] Presets;   // with Inis: the keys' texts for each of Values (a null entry: the keys are left alone)
         public string Env;      // the variable larp reads it from (null: none)
         public string[] Sets;   // the variable's text for each of Values (null: the value itself; a null entry: not set)
-        public string Disabled; // why the row is greyed out and not used (null: it is not)
-        public string Held;     // the one value a player's run offers and runs at, the others held back until DEV=1 is in Further switches (null: every value)
-        public string HeldWhy;  // with Held: why, the greyed-out row's tooltip
+        public string Disabled; // why the row cannot run on this PC at all, greyed out and not used (null: it can): only what Windows itself refuses (RT position fetch without Windows Developer Mode)
+        public string Dim;      // why the row does nothing on this PC as it is (a DualSense's rows with a DualShock 4 alone): dimmed like an Idle row, its value still chosen, kept and given to the game (null: it does something)
         public Kind Kind;
         public string[] Notes;  // a line about each value, shown in the open list (null, or a null entry: none)
         public string[] Tags;   // a word beside each value ("RTX 50"); a list also tags the default (null: none)
         public Func<Store, string[]> NamesFor;   // names that depend on another row's value (null: Names stay)
         public Func<string, bool> Takes;   // a value outside Values the row also keeps (resolution's own WxH; null: none)
         public Func<string, string> Custom;   // asks for such a value when "custom" is picked: the new one, or null (kept)
-        public string[] PlayerValues;   // with some values locked in a player's run: the ones it takes (null: every value)
         public string Mode;     // the Controls page's mode it is shown in (Settings.ShownIn): "pad" for Controller only (null: either; Group.Keyboard's rows: Keyboard & Mouse only)
         // Why the row does nothing with the other rows as they are now (null: it does something). The row is greyed out
         // and its help starts with the reason; unlike Disabled its value is still given to the game. One rule for every
@@ -209,49 +207,13 @@ namespace Larp
             Kind = values.Length == 2 ? Kind.Segments : Kind.List;
         }
 
-        // The row's value: the stored one if the list has it, else the default; a held row's Held, unless DEV=1
-        // is in Further switches. What the list shows and what a run gets both come from here.
+        // The row's value: the stored one if the list has it, else the default. What the list shows and what a run
+        // gets both come from here. No row is held to a value and no value is kept from a player (the rework, owner
+        // 12-15: "remove all settings blockers"; before it Developer mode, DEV=1, unlocked the held rows and values).
         public string Of(Store s)
         {
-            bool dev = Settings.Dev(s);
-            if (Held != null && !dev) return Held;
             string v = s.Get(Key, Otherwise);
-            return Has(v) && Offers(v, dev) ? v : Otherwise;
-        }
-
-        // Locked in a player's run, so a player cannot change it: held to one value (Held: the launcher's mirror of
-        // what larp holds in a player's run; since the console defaults larp-game settings.rs holds no settings.ini
-        // value back, which the launcher tests check) or a list of one value (Screen gradient, held On for #203).
-        // Shown only in Developer mode (DEV=1), owner for 1.3: "if there is a locked setting dont advertise it unless
-        // in dev mode".
-        public bool Locked { get { return Held != null || Values.Length == 1; } }
-
-        // Whether `v` is offered: every value in Developer mode, else those of PlayerValues (null: all).
-        public bool Offers(string v, bool dev)
-        {
-            return dev || PlayerValues == null || Array.IndexOf(PlayerValues, v) >= 0 || (Takes != null && Takes(v));
-        }
-
-        // The row as it is shown: null when it is locked and Developer mode is off; with some values locked, a
-        // copy offering only the others; else the row itself. No hint or greyed entry says what is left out.
-        public Opt Shown(bool dev)
-        {
-            if (dev) return this;
-            if (Locked) return null;
-            if (PlayerValues == null) return this;
-            List<int> keep = new List<int>();
-            for (int n = 0; n < Values.Length; n++) if (Offers(Values[n], false)) keep.Add(n);
-            if (keep.Count == Values.Length) return this;
-            if (keep.Count <= 1) return null;
-            Func<string[], string[]> only = a => a == null ? null : keep.ConvertAll(n => a[n]).ToArray();
-            Opt full = this;
-            Opt o = new Opt(Group, Key, Label, Otherwise, only(Values), only(Names), Hint);
-            o.Ini = Ini; o.Inis = Inis; o.Env = Env; o.Sets = only(Sets); o.Disabled = Disabled; o.HeldWhy = HeldWhy;
-            o.Kind = Kind == Kind.Segments && keep.Count > 3 ? Kind.List : Kind; o.Notes = only(Notes); o.Tags = only(Tags);
-            o.Presets = Presets == null ? null : keep.ConvertAll(n => Presets[n]).ToArray();
-            o.NamesFor = NamesFor == null ? null : (Func<Store, string[]>)(st => only(full.NamesFor(st)));
-            o.Takes = Takes; o.Custom = Custom; o.PlayerValues = PlayerValues; o.Idle = Idle; o.Mode = Mode;
-            return o;
+            return Has(v) ? v : Otherwise;
         }
 
         // Whether the row keeps `v`: one of its values, or one it Takes.
@@ -1550,11 +1512,12 @@ namespace Larp
             return text.Substring(0, end + 1).Trim();
         }
 
-        // Why row `o` is greyed out now (null: it is not): held or not there on this PC (Disabled), else what makes it
-        // do nothing with the other rows as they are (Idle).
+        // Why row `o` is greyed out now (null: it is not): not there on this PC (Disabled), else what makes it do
+        // nothing on this PC (Dim) or with the other rows as they are (Idle).
         public static string Why(Opt o, Store s)
         {
             if (o.Disabled != null) return o.Disabled;
+            if (o.Dim != null) return o.Dim;
             return o.Idle == null ? null : o.Idle(s);
         }
 
@@ -1727,7 +1690,7 @@ namespace Larp
 
     // The rows of options: a label and the row's control each (a list, segments or a slider). A dot before a row says
     // it is not at its default; a right click on a row puts it back to its default. A row that does nothing with the
-    // other rows as they are (Opt.Idle) or is held (Opt.Disabled) is greyed out, its help saying why first.
+    // other rows as they are (Opt.Idle) or on this PC (Opt.Dim, Opt.Disabled) is greyed out, its help saying why first.
     class OptionsPanel : Panel
     {
         // The render-value warning's question (RenderMarks): a pop-up with Cancel the default; the launcher tests
@@ -1745,8 +1708,7 @@ namespace Larp
         readonly HelpPane help;   // the card with the text of the setting in hand: the window's
         readonly ToolTip tips = new ToolTip();
         readonly Dictionary<string, Label> labels = new Dictionary<string, Label>();
-        // Each row as it is shown (Opt.Shown: null while it is locked and Developer mode is off; else the row, or a
-        // copy with only the values a player's run takes).
+        // Each row as it is shown: null while it is one of the other control mode's (Settings.ShownIn), else the row.
         readonly Dictionary<string, Opt> shown = new Dictionary<string, Opt>();
         // The rows not at their default (a dot before them), and where each shown row's line is (for the dots and the
         // help under the mouse).
@@ -1755,7 +1717,7 @@ namespace Larp
         // In pixels of a 96-DPI screen at 100% text, scaled by H, Pitch and LabelW.
         public const int LabelWidth = 140, RowHeight = 28, RowPitch = 36, LabelGap = 8, DotWidth = 14;
         readonly Action changed;
-        // After the rows were laid out again with another height (a locked row shown or hidden): by how much.
+        // After the rows were laid out again with another height (the control mode's rows shown or hidden): by how much.
         public event Action<int> HeightChanged;
 
         // A row's height at the scaling and text size now: at least its 28 pixels, more for a larger text.
@@ -1794,7 +1756,7 @@ namespace Larp
                 Controls.Add(l);
                 labels[o.Key] = l;
                 shown[o.Key] = null;
-                Make(o, o.Shown(Settings.Dev(store)), reset);
+                Make(o, o, reset);
             }
             Resize += delegate { Lay(); };
             Lay();
@@ -1870,17 +1832,16 @@ namespace Larp
         }
         public string DotTip(string key) { return DotTip(Array.Find(options, o => o.Key == key)); }
 
-        // The rows shown (Opt.Shown) one under the other at the panel's width; the panel as tall as they are.
+        // The rows shown one under the other at the panel's width; the panel as tall as they are.
         void Lay()
         {
-            bool dev = Settings.Dev(store);
             int y = 0, n = 0, h = H, pitch = Pitch, labelW = LabelW(Width), dot = Theme.S(DotWidth), gap = Theme.S(LabelGap);
             lines.Clear();
             SuspendLayout();
             foreach (Opt o in options)
             {
                 // A row of the other control mode (Settings.ShownIn) is not shown either.
-                Opt view = Settings.ShownIn(o, store) ? o.Shown(dev) : null;
+                Opt view = Settings.ShownIn(o, store) ? o : null;
                 Opt had = shown[o.Key];
                 if (view != null && (had == null || had.Values.Length != view.Values.Length))
                     Make(o, view, (MouseEventHandler)((Control)picks[o.Key]).Tag);
@@ -1935,8 +1896,8 @@ namespace Larp
             e.Graphics.SmoothingMode = was;
         }
 
-        // Row `o` as HelpText.Why says now: held or not on this PC (Disabled) greyed out and disabled; doing nothing with
-        // the others as they are (Idle) dimmed but enabled, reached with Tab, its reason read first by a screen reader
+        // Row `o` as HelpText.Why says now: not on this PC (Disabled) greyed out and disabled; doing nothing on this PC
+        // (Dim) or with the others as they are (Idle) dimmed but enabled, reached with Tab, its reason read first by a screen reader
         // (as 1.3.4); else as it is. The label's tooltip says why.
         void Shade(Opt o)
         {
@@ -1992,8 +1953,8 @@ namespace Larp
             changed();
         }
 
-        // The rows shown or hidden again after Developer mode changed (a locked row: Opt.Shown) or the control mode did
-        // (Settings.ShownIn), and greyed out or not again (a row's Disabled changed: the Controls page, by the pad found).
+        // The rows shown or hidden again after the control mode changed (Settings.ShownIn), and dimmed or not again (a
+        // row's Dim changed: the Controls page, by the pad found).
         public void Grey()
         {
             Lay();
@@ -2005,7 +1966,7 @@ namespace Larp
         public void Pick(string key, int at) { picks[key].Picked = at; }
         // Whether a row is greyed out and whether it shows its dot, as the window shows them.
         public bool Greyed(string key) { return !((Control)picks[key]).Enabled || picks[key].Dimmed; }
-        // Whether a row's control can be reached with Tab (a dimmed row can; a held one cannot).
+        // Whether a row's control can be reached with Tab (a dimmed row can; a disabled one cannot).
         public bool Focusable(string key) { Control c = (Control)picks[key]; return c.Enabled && c.TabStop; }
         public string Described(string key) { return ((Control)picks[key]).AccessibleDescription; }
         public bool Dotted(string key) { bool on; return moved.TryGetValue(key, out on) && on; }

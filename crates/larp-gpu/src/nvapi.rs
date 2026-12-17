@@ -101,7 +101,7 @@ fn parse_env_bool(value: &str) -> Option<bool> {
 }
 
 pub(crate) fn cvv_asked() -> bool {
-    if let Ok(v) = std::env::var("LARP_CVV")
+    if let Ok(v) = dilih_core::env::var("LARP_CVV")
         && let Some(parsed) = parse_env_bool(&v)
     {
         return parsed;

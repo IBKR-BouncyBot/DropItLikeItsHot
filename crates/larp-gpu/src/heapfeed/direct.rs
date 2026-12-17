@@ -210,7 +210,7 @@ pub(super) fn start(heap_len: usize) {
 pub(super) fn may(from: usize, to: usize) -> bool {
     let Some(m) = MARKS.get() else { return false };
     let verdict = m.check(from, to, crate::host::finished(), CUT.load(Relaxed));
-    if larp_core::logging::summaries() {
+    if larp_core::logging::summaries() || crate::cardstamp::on() {
         let bytes = (to - from) as u64;
         match verdict {
             Verdict::InPlace => {}
@@ -230,7 +230,7 @@ pub(super) fn may(from: usize, to: usize) -> bool {
 /// Heap offsets `[from, to)` are to be written in place: marked, under the
 /// feed's lock. Counted while the log keeps its summaries.
 pub(super) fn wrote(from: usize, to: usize) {
-    if larp_core::logging::summaries() {
+    if larp_core::logging::summaries() || crate::cardstamp::on() {
         COUNTS[0].fetch_add(1, Relaxed);
         COUNTS[1].fetch_add((to - from) as u64, Relaxed);
         if crate::submitahead::busy() {
@@ -318,6 +318,7 @@ pub(super) fn line(frames: f64) {
     if MARKS.get().is_none() {
         return;
     }
+    crate::cardstamp::copied(crate::cardstamp::HEAP_IN_PLACE, c[0], c[1]);
     let all = c[0] + c[2] + c[4];
     tracing::info!(
         "the fed graphics heap written in place (LARP_HEAP_DIRECT, on by default (=0 turns it off)) per frame: {:.0} ranges ({:.2} MB), {:.1} of them while \

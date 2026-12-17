@@ -22,8 +22,8 @@ use std::io::Write;
 #[test]
 #[ignore = "a tool: needs LARP_KEYDUMP_DIR and LARP_KEYDUMP_OUT"]
 fn keydump() {
-    let dir = std::env::var_os("LARP_KEYDUMP_DIR").expect("LARP_KEYDUMP_DIR");
-    let out = std::env::var_os("LARP_KEYDUMP_OUT").expect("LARP_KEYDUMP_OUT");
+    let dir = dilih_core::env::var_os("LARP_KEYDUMP_DIR").expect("LARP_KEYDUMP_DIR");
+    let out = dilih_core::env::var_os("LARP_KEYDUMP_OUT").expect("LARP_KEYDUMP_OUT");
     super::blobs::use_pipeline_cache(dir.into());
     let list = super::created::list();
     let bytes = super::created::container_bytes();

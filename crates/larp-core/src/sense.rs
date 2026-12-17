@@ -15,6 +15,12 @@
 //! settings give me an override"): with `LARP_DEV=1` every guard lets the value or switch through.
 //! A guard asks [`refuse`] (or [`locked`]) before it holds a value back, so a new guard respects the
 //! override by default; what it lets through says so once ([`allowed`]).
+//!
+//! **No setting is guarded** (the rework, owner 2026-12-15: "remove all settings blockers"): every
+//! value of every row of settings.ini, F10 and the launcher runs as chosen, in every run, with a mark
+//! or a warning where it is known to look wrong. What is left behind `LARP_DEV=1` are test switches
+//! that have no settings row ([`BREAKING`], `LARP_JOIN_WAKE`, `LARP_SKIP_BINK`); what a card or the
+//! title cannot run still falls back, with [`fixed`]'s line.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -44,8 +50,8 @@ pub fn fixed(key: &str, asked: impl Display, why: &str, using: impl Display) {
     }
 }
 
-/// A developer's run (`LARP_DEV=1`): every guard is off ([`locked`]) and the switches in
-/// [`BREAKING`] take effect. Read once (a thread's [`dev_for_this_thread`] wins, for tests).
+/// A developer's run (`LARP_DEV=1`): every guard of a test switch is off ([`locked`]) and the switches in
+/// [`BREAKING`] take effect. No setting depends on it. Read once (a thread's [`dev_for_this_thread`] wins, for tests).
 pub fn dev() -> bool {
     static DEV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     DEV_HERE.with(Cell::get).unwrap_or_else(|| *DEV.get_or_init(|| crate::switch::on("LARP_DEV")))
@@ -97,14 +103,15 @@ pub fn allowed(key: &str, asked: impl Display, breaks: &str) {
 /// The start's line of a developer's run: one, at the start (`apps/larp` `main`).
 pub fn say_dev() {
     if dev() {
-        tracing::info!("LARP_DEV=1: every settings guard is off (developer override)");
+        tracing::info!("LARP_DEV=1: the test switches known to break the game take effect (developer override)");
     }
 }
 
 /// A `LARP_*` switch known to break the game, and the evidence.
 pub struct Breaking {
     pub name: &'static str,
-    /// The values that break; empty: any value that turns a switch on (not `0`/`off`/empty).
+    /// The values that break; empty: any value that turns an on/off switch on, as its reader
+    /// reads it (`dilih_core::switch`: anything but `0`, `off`, `false`, `no` and empty, trimmed).
     pub bad: &'static [&'static str],
     pub breaks: &'static str,
     pub evidence: &'static str,
@@ -114,13 +121,13 @@ pub struct Breaking {
 pub const BREAKING: &[Breaking] = &[
     Breaking {
         name: "LARP_NVIDIA_SHADOW_REPLACE",
-        bad: &["1"],
+        bad: &[],
         breaks: "the shadows: 16 x 16 blocks with soft or lamp shadows above Low; NVIDIA 616.x drivers run out of memory compiling it",
         evidence: "#180, 6049d96b2, gamingwithhomie/larp #249",
     },
     Breaking {
         name: "LARP_AMD_GLASS_PREPASS",
-        bad: &["1"],
+        bad: &[],
         breaks: "the game on AMD cards: amdxc64 crashes compiling the breakable-glass prepass",
         evidence: "c4d9f9c4f (gamingwithhomie dfb445b01)",
     },
@@ -130,26 +137,8 @@ pub const BREAKING: &[Breaking] = &[
         breaks: "speed: NVIDIA CPU-visible VRAM is slower than Windows' GPU upload heaps (23.3 against 25.5 fps on an RTX 5080)",
         evidence: "PERF-CM runs, 2026-12-03; removed as an option in 1.2.4 (owner)",
     },
-    // Held On until the bilateral-grid copy of the gradient is found for every player; the launcher's row too.
-    Breaking {
-        name: "LARP_NO_SCREEN_GRADIENT",
-        bad: &["1"],
-        breaks: "the sky: blocks around the sun for some players",
-        evidence: "#203",
-    },
-    // Not in 1.2.4 (perf/shader-overhead, d39461caf); here so they are held back the day they land.
-    Breaking {
-        name: "LARP_SHIFT_CLAMP",
-        bad: &[],
-        breaks: "the card: device removed at load",
-        evidence: "runs PERF-SO-arm1 and PERF-SO-arm2 (with LARP_CLAMP_RANGE), 2026-12-06",
-    },
-    Breaking {
-        name: "LARP_CLAMP_RANGE",
-        bad: &[],
-        breaks: "the card: device removed at load",
-        evidence: "runs PERF-SO-arm1 and PERF-SO-arm2 (with LARP_SHIFT_CLAMP), 2026-12-06",
-    },
+    // (`LARP_NO_SCREEN_GRADIENT` left this list with the rework: it is the launcher's Screen gradient row, a
+    // player's to choose, with its known issue #203 in the row's note.)
     // Modes 3 and 4 (uwutaube's PR #272): PREFER_FAST_BUILD on bottom levels. 1 and 2 (fast trace) pass.
     Breaking {
         name: "LARP_RT_FAST_TRACE",
@@ -183,35 +172,15 @@ fn held_back<'a>(env: impl Fn(&str) -> Option<String>) -> Vec<(&'a Breaking, Str
 /// # Safety
 /// Call at the start, before any other thread runs (it changes the environment).
 pub unsafe fn scrub_env() {
-    for (b, value) in held_back(|name| std::env::var(name).ok()) {
+    for (b, value) in held_back(|name| dilih_core::env::var(name).ok()) {
         let breaks = format!("{} ({})", b.breaks, b.evidence);
         if refuse(b.name, &value, &breaks, "it unset (LARP_DEV=1 lets a developer try it)") {
             // SAFETY: the caller's: no other thread yet.
             unsafe { std::env::remove_var(b.name) };
-        }
-    }
-}
-
-/// `value` of the variable `name` without the white space around it, when it is one of ours
-/// (`LARP_*`, `DARNER_*`) and has any.
-fn trimmed<'a>(name: &str, value: &'a str) -> Option<&'a str> {
-    let ours = name.starts_with("LARP_") || name.starts_with("DARNER_");
-    Some(value.trim()).filter(|t| ours && t.len() != value.len())
-}
-
-/// Takes the white space around the values of our variables out of this process's environment, so
-/// every switch reads `1 ` as `1`: cmd's `set LARP_X=1 && larp ...` stores the space before `&&`.
-///
-/// # Safety
-/// Call at the start, before any other thread runs (it changes the environment).
-pub unsafe fn trim_env() {
-    let vars: Vec<_> = std::env::vars_os().collect();
-    for (name, value) in &vars {
-        if let (Some(n), Some(v)) = (name.to_str(), value.to_str())
-            && let Some(t) = trimmed(n, v)
-        {
-            // SAFETY: the caller's: no other thread yet.
-            unsafe { std::env::set_var(name, t) };
+            if let Some(id) = b.name.strip_prefix("LARP_") {
+                // SAFETY: as above. The switch's other name (`dilih_core::switch`).
+                unsafe { std::env::remove_var(format!("DILIH_{id}")) };
+            }
         }
     }
 }
@@ -254,29 +223,26 @@ mod tests {
         assert_eq!(names(&[("LARP_NVIDIA_SHADOW_REPLACE", " 1 ")]), ["LARP_NVIDIA_SHADOW_REPLACE"]);
         assert!(names(&[("LARP_NVIDIA_SHADOW_REPLACE", "0")]).is_empty());
         assert_eq!(names(&[("LARP_AMD_GLASS_PREPASS", "1")]), ["LARP_AMD_GLASS_PREPASS"]);
-        assert_eq!(names(&[("LARP_NO_SCREEN_GRADIENT", "1")]), ["LARP_NO_SCREEN_GRADIENT"]);
-        assert!(names(&[("LARP_NO_SCREEN_GRADIENT", "0")]).is_empty());
+        // The launcher's Screen gradient row is a player's choice: its switch is never taken out.
+        for value in ["1", "on", "0", ""] {
+            assert!(names(&[("LARP_NO_SCREEN_GRADIENT", value)]).is_empty(), "{value:?}");
+        }
+        assert!(BREAKING.iter().all(|b| b.name != "LARP_NO_SCREEN_GRADIENT"));
+        // The guard holds back what the reader would read as on, and nothing else.
+        for name in ["LARP_NVIDIA_SHADOW_REPLACE", "LARP_AMD_GLASS_PREPASS"] {
+            for value in ["1", "1 ", " 1\r", "on", "TRUE", "yes", "maybe", "0", " 0 ", "off", "False", "no", ""] {
+                let on = dilih_core::switch::value_on(name, Some(std::ffi::OsStr::new(value)));
+                assert_eq!(!names(&[(name, value)]).is_empty(), on, "{name}={value:?}");
+            }
+        }
         // Any on word of a plain switch.
-        assert_eq!(names(&[("LARP_SHIFT_CLAMP", "on"), ("LARP_CLAMP_RANGE", "1")]), ["LARP_SHIFT_CLAMP", "LARP_CLAMP_RANGE"]);
-        assert!(names(&[("LARP_SHIFT_CLAMP", "0"), ("LARP_CLAMP_RANGE", "off"), ("LARP_RT_FAST_TRACE", "1")]).is_empty());
+        assert!(names(&[("LARP_RT_FAST_TRACE", "1")]).is_empty());
         // A mode of a switch: fast trace passes, fast build is held back.
         assert!(names(&[("LARP_RT_FAST_TRACE", "2")]).is_empty());
         assert!(names(&[("LARP_RT_FAST_TRACE", "0")]).is_empty());
         assert_eq!(names(&[("LARP_RT_FAST_TRACE", "3")]), ["LARP_RT_FAST_TRACE"]);
         assert_eq!(names(&[("LARP_RT_FAST_TRACE", " 4 ")]), ["LARP_RT_FAST_TRACE"]);
         assert!(names(&[]).is_empty());
-    }
-
-    #[test]
-    fn white_space_around_our_values_is_trimmed() {
-        // cmd's `set LARP_X=1 && ...` stores "1 "
-        assert_eq!(trimmed("LARP_DEV", "1 "), Some("1"));
-        assert_eq!(trimmed("LARP_STALL_S", " 30\t"), Some("30"));
-        assert_eq!(trimmed("DARNER_DS_TRIGGER_RUMBLE", "wall "), Some("wall"));
-        assert_eq!(trimmed("LARP_DEV", "1"), None);
-        assert_eq!(trimmed("LARP_CACHE_DIR", "C:\\a b"), None);
-        // not ours: left as it is
-        assert_eq!(trimmed("PATH", "C:\\x "), None);
     }
 
     #[test]

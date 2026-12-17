@@ -17,7 +17,7 @@ use std::time::Duration;
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_HEAPFEED_WAIT").is_ok_and(|v| v.trim() == "block");
+        let on = dilih_core::env::var("LARP_HEAPFEED_WAIT").is_ok_and(|v| v.trim() == "block");
         if on {
             tracing::info!("LARP_HEAPFEED_WAIT=block: a send waiting for the fed heap's bytes sleeps until they are taken");
         }

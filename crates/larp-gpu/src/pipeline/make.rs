@@ -49,7 +49,8 @@ mod playstat;
 /// `LARP_HOLD_LARGEST_FIRST`: at the menu, the queued ones compute first and the largest first.
 mod holdorder;
 pub(super) use chunked::{
-    Ahead, ahead, chunks_take_over, drop_ahead, graved, held_for_draws, holding, listed_queued, release_idle,
+    Ahead, ahead, cache_counts, cache_pass, chunks_take_over, drop_ahead, graved, held_for_draws, holding, listed_queued,
+    release_idle,
     release_oldest, title_waited, title_wants, usage, window,
 };
 
@@ -512,7 +513,7 @@ fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
 fn pipeline_wait_budget() -> Option<Duration> {
     static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
     *BUDGET.get_or_init(|| {
-        let budget = parse_wait_budget(std::env::var("LARP_PIPELINE_WAIT_MS").ok().as_deref());
+        let budget = parse_wait_budget(dilih_core::env::var("LARP_PIPELINE_WAIT_MS").ok().as_deref());
         if let Some(d) = budget {
             tracing::info!(
                 budget_ms = d.as_millis() as u64,
@@ -536,7 +537,7 @@ fn pipeline_wait_budget() -> Option<Duration> {
 fn skips_while_made(p: &Pending, cull: bool) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     let on = *ON.get_or_init(|| {
-        let on = crate::switch_on("LARP_COMPILE_ASYNC");
+        let on = dilih_core::switch::on("LARP_COMPILE_ASYNC");
         tracing::info!(on, "pipelines: a draw whose pipeline is not made yet is skipped while the workers make it (LARP_COMPILE_ASYNC)");
         on
     });
@@ -1180,7 +1181,10 @@ pub(super) fn held_of(keys: &HashSet<String>) -> (u64, u64) {
 /// the workers. The first creation starts the listed ones ([`listed`]).
 pub(crate) fn created(p: Pending) -> Arc<Pending> {
     static LISTED: std::sync::Once = std::sync::Once::new();
-    LISTED.call_once(listed);
+    LISTED.call_once(|| {
+        listed();
+        super::cache::start();
+    });
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
     if first_draw()
@@ -1207,7 +1211,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 fn first_draw() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_FIRST_DRAW").is_ok_and(|v| matches!(v.trim(), "verify" | "1"));
+        let on = dilih_core::env::var("LARP_FIRST_DRAW").is_ok_and(|v| matches!(v.trim(), "verify" | "1"));
         if on {
             tracing::info!("pipelines: creations in play are made at once and kept (LARP_FIRST_DRAW)");
         }
@@ -1362,7 +1366,7 @@ enum Warm {
 
 fn warm() -> Warm {
     static WARM: OnceLock<Warm> = OnceLock::new();
-    *WARM.get_or_init(|| match std::env::var("LARP_WARM").unwrap_or_default().trim() {
+    *WARM.get_or_init(|| match dilih_core::env::var("LARP_WARM").unwrap_or_default().trim() {
         "0" | "off" => Warm::Off,
         "all" => Warm::All,
         _ => Warm::Used,
@@ -1384,7 +1388,7 @@ enum QuadRule {
 
 fn quad_rule() -> QuadRule {
     static RULE: OnceLock<QuadRule> = OnceLock::new();
-    *RULE.get_or_init(|| match std::env::var("LARP_QUAD_WARM").unwrap_or_default().trim() {
+    *RULE.get_or_init(|| match dilih_core::env::var("LARP_QUAD_WARM").unwrap_or_default().trim() {
         "targets" => QuadRule::Targets,
         _ => QuadRule::Keys,
     })
@@ -1636,7 +1640,7 @@ fn progress() {
                             "pipelines: deferred compute at the end of the hold (LARP_DEFER_UNUSED_COMPUTE)"
                         );
                     }
-                    if preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()) {
+                    if dilih_core::switch::on("LARP_PRELOAD") {
                         preload_done(made);
                     }
                 }
@@ -1749,7 +1753,7 @@ fn run_with_frame_budget(
 fn budget_fix() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = budget_fix_from(std::env::var_os("LARP_PIPELINE_BUDGET_FIX").as_deref());
+        let on = budget_fix_from(dilih_core::env::var_os("LARP_PIPELINE_BUDGET_FIX").as_deref());
         if on {
             tracing::info!(
                 "LARP_PIPELINE_BUDGET_FIX (on by default, =0 turns it off): the pipeline wait budget is the newest frame's; \
@@ -2161,8 +2165,8 @@ fn worker_count() -> (usize, usize) {
     let logical = crate::cpus::usable();
     let auto = || crate::cpus::threads(crate::cpus::Pool::Pipelines);
     let menu = || crate::cpus::threads(crate::cpus::Pool::MenuPipelines);
-    let env_val = std::env::var("LARP_PRELOAD_THREADS")
-        .or_else(|_| std::env::var("LARP_PRELOAD_CPU"))
+    let env_val = dilih_core::env::var("LARP_PRELOAD_THREADS")
+        .or_else(|_| dilih_core::env::var("LARP_PRELOAD_CPU"))
         .ok();
     let workers = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("low") => (logical / 4).max(1),
@@ -2205,7 +2209,7 @@ fn capped_by_memory(menu: usize, play: usize, ram_gib: Option<u64>) -> (usize, u
 /// under Wine, the default elsewhere. Reserved, not committed: it costs
 /// address space, not memory.
 fn worker_stack() -> Option<usize> {
-    let mb = std::env::var("LARP_WORKER_STACK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
+    let mb = dilih_core::switch::num::<usize>("LARP_WORKER_STACK_MB");
     match mb {
         Some(0) => None,
         Some(mb) => Some(mb.min(1024) << 20),
@@ -2221,7 +2225,7 @@ fn workers() -> bool {
         let (workers, in_play) = worker_count();
         MENU_WORKERS.store(workers as u64, Ordering::Relaxed);
         PLAY_WORKERS.store(in_play as u64, Ordering::Relaxed);
-        let world = world_workers_asked(std::env::var("LARP_PLAY_COMPILERS").ok().as_deref());
+        let world = world_workers_asked(dilih_core::env::var("LARP_PLAY_COMPILERS").ok().as_deref());
         if world > 0 {
             WORLD_WORKERS.store(world, Ordering::Relaxed);
             tracing::info!(in_world = world, "LARP_PLAY_COMPILERS: at most {world} pipeline workers make pipelines at once once the world is in");
@@ -2359,7 +2363,7 @@ const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
 fn leave_out() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        std::env::var("LARP_LEAVE_OUT")
+        dilih_core::env::var("LARP_LEAVE_OUT")
             .unwrap_or_default()
             .split(',')
             .map(|h| h.trim().to_ascii_lowercase())
@@ -2370,7 +2374,7 @@ fn leave_out() -> &'static [String] {
 
 fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     static KEEP: OnceLock<bool> = OnceLock::new();
-    if *KEEP.get_or_init(|| std::env::var_os("LARP_AMD_GLASS_PREPASS").is_some_and(|v| v == "1")) {
+    if *KEEP.get_or_init(|| dilih_core::switch::on("LARP_AMD_GLASS_PREPASS")) {
         return false;
     }
     static IS_AMD: OnceLock<bool> = OnceLock::new();
@@ -2397,17 +2401,10 @@ fn preload_done(made: u64) {
     super::blobs::save_created();
     // The blobs are written by their own thread: give it time to drain.
     std::thread::sleep(Duration::from_secs(
-        std::env::var("LARP_PRELOAD_FLUSH_S").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(10),
+        dilih_core::switch::num::<u64>("LARP_PRELOAD_FLUSH_S").unwrap_or(10),
     ));
     tracing::info!(made, "pipelines: preload done, leaving");
     std::process::exit(0);
-}
-
-/// Whether `LARP_PRELOAD`'s value asks for a preload run, which leaves
-/// before any input: only `1` (or `on`, `true`, `yes`), case and
-/// surrounding spaces aside; `0`, empty or anything else is a normal run.
-fn preload_asked(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
 #[cfg(test)]
@@ -2467,17 +2464,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn preload_runs_only_when_asked_for() {
-        assert!(!preload_asked(None));
-        // `set LARP_PRELOAD=0 && larp ...` in cmd keeps the space before `&&`.
-        for off in ["0", "0 ", " 0", "", " ", "off", "OFF", "false", "no"] {
-            assert!(!preload_asked(Some(off)), "{off:?}");
-        }
-        for on in ["1", " 1 ", "on", "True", "yes"] {
-            assert!(preload_asked(Some(on)), "{on:?}");
-        }
-    }
 
     /// Background ones come after every other, at most
     /// [`background_makers`] at once and not while the title wants a make; one
@@ -2519,7 +2505,7 @@ mod tests {
     /// Off (the default), a compute pipeline is never put in the background.
     #[test]
     fn nothing_is_deferred_unless_asked() {
-        if std::env::var_os("LARP_DEFER_UNUSED_COMPUTE").is_none() {
+        if dilih_core::env::var_os("LARP_DEFER_UNUSED_COMPUTE").is_none() {
             assert!(!defer_unused());
             assert!(!background(&Pending::new(Vec::new(), None)));
         }
@@ -2613,7 +2599,7 @@ mod tests {
     /// between two of the newer one's, gets none.
     #[test]
     fn budget_switch_unset_is_the_fix() {
-        if std::env::var_os("LARP_PIPELINE_BUDGET_FIX").is_some() {
+        if dilih_core::env::var_os("LARP_PIPELINE_BUDGET_FIX").is_some() {
             return;
         }
         assert!(budget_fix());

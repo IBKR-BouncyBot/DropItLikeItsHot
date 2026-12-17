@@ -118,6 +118,7 @@ mod gpu {
     use windows::Win32::Graphics::Dxgi::*;
     use windows::core::Interface;
 
+    use super::super::binding::USER_TABLE_WORD as TABLE_WORD;
     use super::super::host::Host;
     use super::super::{HostShader, lower, validator};
     use crate::native::{ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource};
@@ -479,7 +480,8 @@ mod gpu {
                 .map_err(|e| e.to_string())?;
             let target = buffer(device, 256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             let zeros = buffer(device, 1 << 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
-            let back = buffer(device, 4 * n.max(1), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+            // (one dword more: the table words' counter of a program that verifies them)
+            let back = buffer(device, 4 * (n + 1), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
             let heap: ID3D12DescriptorHeap = device
                 .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -506,6 +508,13 @@ mod gpu {
             for k in 1..16 {
                 let at = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + k * step };
                 device.CreateUnorderedAccessView(&target, None, Some(&uav), at);
+            }
+            // For a program with a table word (`binding::USER_TABLE_WORD`, the case's last
+            // dword): heap slot 9 shows another buffer, so a word of 9 stores aside.
+            let aside = buffer(device, 256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            if shader.user_data.iter().any(|u| u.root == RootType::Other(TABLE_WORD)) {
+                let at = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + 9 * step };
+                device.CreateUnorderedAccessView(&aside, None, Some(&uav), at);
             }
             let strides = buffer(device, 1 << 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
             let mut p = std::ptr::null_mut();
@@ -574,7 +583,7 @@ mod gpu {
                     _ => {
                         let b = buffer(device, 1 << 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                         list.SetComputeRootUnorderedAccessView(param, b.GetGPUVirtualAddress());
-                        scratch.push(b);
+                        scratch.push((slot, b));
                     }
                 }
             }
@@ -586,6 +595,7 @@ mod gpu {
                         (RootType::Constants, 0) => case[u.dword as usize],
                         (RootType::Table, 1) | (RootType::ResourceHeap, 2) => 0,
                         (RootType::Other(crate::emit::USER_ZERO), 0) => 0,
+                        (RootType::Other(TABLE_WORD), 1) => case[3],
                         other => return Err(format!("unexpected user data {other:?}")),
                     };
                 }
@@ -603,6 +613,13 @@ mod gpu {
                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 )]);
             }
+            // The counter of the words that differed (`binding::SLOT_WORD_COUNTS`, dword 0),
+            // after the cases' results.
+            let counts = scratch.iter().find(|s| s.0 == super::super::binding::SLOT_WORD_COUNTS).map(|s| &s.1);
+            if let Some(counts) = counts {
+                list.ResourceBarrier(&[transition(counts, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                list.CopyBufferRegion(&back, 4 * n, counts, 0, 4);
+            }
             list.Close().map_err(|e| e.to_string())?;
             queue.ExecuteCommandLists(&[Some(list.cast().map_err(|e| e.to_string())?)]);
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(|e| e.to_string())?;
@@ -619,7 +636,7 @@ mod gpu {
             }
             let mut p = std::ptr::null_mut();
             back.Map(0, None, Some(&mut p)).map_err(|e| e.to_string())?;
-            let out = std::slice::from_raw_parts(p.cast::<u32>(), cases.len()).to_vec();
+            let out = std::slice::from_raw_parts(p.cast::<u32>(), cases.len() + usize::from(counts.is_some())).to_vec();
             back.Unmap(0, None);
             Ok(out)
         }
@@ -651,12 +668,77 @@ mod gpu {
                 }
             };
             let got = run(&host, shader, cases, typed).unwrap_or_else(|e| panic!("{label}: {e}"));
-            for (case, got) in cases.iter().zip(got) {
-                check(label, *case, got);
+            for (case, got) in cases.iter().zip(&got) {
+                check(label, *case, *got);
+            }
+            // (a program that verifies its table words: the counter, after its cases)
+            if let Some(&counted) = got.get(cases.len()) {
+                check(label, [u32::MAX; 4], counted);
             }
             ran += 1;
         }
         assert!(ran > 0, "no SM 6.6 device");
+    }
+
+    /// `LARP_TABLE_WORDS` end to end: the program makes its view of the word the host hands
+    /// in, and, guarded, of its list's word (slot 0 here) where the host hands in the
+    /// unresolved word.
+    #[test]
+    fn a_table_word_names_the_view_and_the_unresolved_word_sends_to_the_list() {
+        use dilih_abi::binding::{TableWord, WordRead};
+        const NONE: u32 = TableWord::UNRESOLVED.0;
+        for read in [WordRead::Guarded, WordRead::Free] {
+            super::super::binding::TEST_TABLE_WORDS.set(Some(Some(read)));
+            // v0 = s0, stored through the table's entry 0
+            let shader = build_valu_cs(&[vop1(0x001, 0, sgpr(0))]);
+            super::super::binding::TEST_TABLE_WORDS.set(None);
+            assert_eq!(shader.binding_plan().words.words.len(), 1, "{:?}", shader.user_data);
+            // (value stored, the word, what the target then holds): word 0 is the target's
+            // slot, word 9 another buffer's (the target keeps what it held).
+            let mut steps = vec![(11, 0, 11)];
+            if read == WordRead::Guarded {
+                steps.push((22, NONE, 22));
+            }
+            let held = steps.last().map_or(0, |s| s.2);
+            steps.extend([(33, 9, held), (44, 0, 44)]);
+            let cases: Vec<[u32; 4]> = steps.iter().map(|s| [s.0, 0, 0, s.1]).collect();
+            run_cases(&shader, &cases, |label, case, got| {
+                let want = steps.iter().find(|s| s.0 == case[0]).map(|s| s.2);
+                assert_eq!(Some(got), want, "{label}, {read:?}: stored {} with word {:#x}", case[0], case[3]);
+            });
+        }
+    }
+
+    /// `LARP_TABLE_WORDS=..-verify` on the card: the program counts a word that is not the
+    /// one its list holds (the list's is slot 0 here), once a word and thread, and nothing
+    /// for the list's own word or, guarded, for the unresolved word. The program does with
+    /// the word what it does without the check.
+    #[test]
+    fn a_program_that_verifies_counts_the_words_that_are_not_its_lists() {
+        use dilih_abi::binding::{TableWord, WordRead};
+        const NONE: u32 = TableWord::UNRESOLVED.0;
+        for read in [WordRead::Guarded, WordRead::Free] {
+            super::super::binding::TEST_TABLE_WORDS.set(Some(Some(read)));
+            super::super::binding::TEST_WORDS_VERIFY.set(true);
+            let shader = build_valu_cs(&[vop1(0x001, 0, sgpr(0))]);
+            super::super::binding::TEST_TABLE_WORDS.set(None);
+            super::super::binding::TEST_WORDS_VERIFY.set(false);
+            assert_eq!(shader.binding_plan().words.words.len(), 1, "{:?}", shader.user_data);
+            assert!(shader.root_uavs.contains(&super::super::binding::SLOT_WORD_COUNTS));
+            // (value stored, the word, what the target then holds): the words 9 differ from
+            // the list's, twice.
+            let mut steps = vec![(11, 0, 11), (33, 9, 11)];
+            if read == WordRead::Guarded {
+                steps.push((22, NONE, 22));
+            }
+            let held = steps.last().map_or(0, |s| s.2);
+            steps.extend([(55, 9, held), (44, 0, 44)]);
+            let cases: Vec<[u32; 4]> = steps.iter().map(|s| [s.0, 0, 0, s.1]).collect();
+            run_cases(&shader, &cases, |label, case, got| {
+                let want = if case == [u32::MAX; 4] { Some(2) } else { steps.iter().find(|s| s.0 == case[0]).map(|s| s.2) };
+                assert_eq!(Some(got), want, "{label}, {read:?}: stored {} with word {:#x}", case[0], case[3]);
+            });
+        }
     }
 
     /// Codes of the normalized formats sampled below: every code of up to
@@ -1016,6 +1098,40 @@ mod gpu {
         assert_eq!(on.dxil, off.dxil);
     }
 
+    /// A speed rule's [`Rule::HalfWaves`](super::super::by_hash::Rule::HalfWaves): a wave64
+    /// program that reads a lane of the other host wave (`v_readlane_b32` of lane 40) is
+    /// translated with each host wave on its own, before every other form: no exchange between
+    /// the host waves (fewer group barriers: the forms it tried have only the prologue's, where the
+    /// host waves number themselves), said approximate (the read is of the host wave's own lane 8). Without the rule
+    /// the two host waves exchange the lane's value and the translation is exact.
+    #[test]
+    fn a_half_waves_speed_rule_takes_each_host_wave_on_its_own() {
+        use super::super::by_hash::{Rule, TEST_SPEED_FORM};
+        let body = [
+            0xD400_0000 | 0x360 << 16 | 14, // v_readlane_b32 s14, v0, 40
+            256 | 168 << 9,
+            vop1(0x001, 0, sgpr(14)), // v_mov_b32 v0, s14
+        ];
+        let translate = |rule: Option<Rule>| {
+            let was = lower::TEST_HOST_WAVE32.replace(Some(true));
+            let before = TEST_SPEED_FORM.replace(rule);
+            let (shader, ops) = super::super::shader::recording(|| build_cs_with(&body, false, [64, 1, 1], true, true));
+            let approximate = super::super::last_approximate();
+            TEST_SPEED_FORM.set(before);
+            lower::TEST_HOST_WAVE32.set(was);
+            (shader, ops, approximate)
+        };
+        let barriers = |ops: &[String]| ops.iter().filter(|op| *op == "barrier").count();
+        let (plain, plain_ops, plain_approximate) = translate(None);
+        assert!(!plain_approximate);
+        let (half, half_ops, half_approximate) = translate(Some(Rule::HalfWaves));
+        assert!(barriers(&half_ops) < barriers(&plain_ops), "{half_ops:?} against {plain_ops:?}");
+        assert!(half_approximate);
+        assert_ne!(half.dxil, plain.dxil);
+        // (and the rule ends with the call)
+        assert_eq!(translate(None).0.dxil, plain.dxil);
+    }
+
     #[test]
     fn scalar_load_skip_to_a_final_exec_restore_is_not_an_early_out() {
         let mut body = scalar_load_skip_body().to_vec();
@@ -1142,12 +1258,24 @@ mod gpu {
     /// `v0` through `s[12:15]`. It exports nothing. Translated as `emit` does, and validated
     /// where `dxil.dll` is. The heap handles it made.
     fn mesh_handles_of(body: &[u32]) -> Vec<(bool, bool)> {
+        super::super::shader::HEAP_HANDLES.with(|h| h.borrow_mut().clear());
+        mesh_shader(body, 32, true);
+        let handles = super::super::shader::HEAP_HANDLES.with(|h| h.take());
+        assert!(!handles.is_empty(), "no heap handle made");
+        handles
+    }
+
+    /// [`mesh_handles_of`]'s program with `threads` threads, with or without its `store`:
+    /// its translation.
+    fn mesh_shader(body: &[u32], threads: u32, store: bool) -> HostShader {
         let mut words = vec![s_mov_b32(9, 0x80)];
         words.extend_from_slice(&s_load_dwordx4(12, 8));
         // v_mbcnt_lo_u32_b32 v0, -1, 0
         words.extend([0xD765_0000, 193 | 128 << 9]);
         words.extend_from_slice(body);
-        words.extend_from_slice(&buffer_store_dword(0, 12, 0));
+        if store {
+            words.extend_from_slice(&buffer_store_dword(0, 12, 0));
+        }
         words.push(S_ENDPGM);
         let native = NativeProgram {
             stage: HwStage::Ms,
@@ -1174,7 +1302,7 @@ mod gpu {
             io: StageIo::Ms(crate::native::MeshIo {
                 outputs: Vec::new(),
                 clip_cntl: 0,
-                threads: 32,
+                threads,
                 max_vertices: 3,
                 max_primitives: 1,
                 topology: 2,
@@ -1188,7 +1316,6 @@ mod gpu {
         let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
         let io = io::raise(&p, &native).expect("io::raise");
         let c = crate::dxbc::Container { digest: [0; 16], version: (0, 0), size: 0, parts: Vec::new(), raw: &[] };
-        super::super::shader::HEAP_HANDLES.with(|h| h.borrow_mut().clear());
         super::super::WIDENED.set(0);
         let shader = super::super::emit(&c, &native, &p, &st, &io, &res).expect("emit");
         assert_eq!(shader.stage, HwStage::Ms);
@@ -1197,9 +1324,77 @@ mod gpu {
             let mut copy = shader.dxil.clone();
             v.validate(&mut copy).expect("DXIL validation failed");
         }
-        let handles = super::super::shader::HEAP_HANDLES.with(|h| h.take());
-        assert!(!handles.is_empty(), "no heap handle made");
-        handles
+        shader
+    }
+
+    /// Thread 0 asks for 2 vertices and 1 primitive (`m0 = 2 | 1 << 12`, `s_sendmsg` 9 behind
+    /// `v0 == 0`).
+    fn mesh_count_request() -> [u32; 10] {
+        [
+            s_mov_b32(20, 128 + 2),
+            s_mov_b32(21, 128 + 1),
+            // s_lshl_b32 s22, s21, 12
+            0x8000_0000 | 0x1E << 23 | 22 << 16 | (128 + 12) << 8 | 21,
+            // s_or_b32 s23, s20, s22
+            0x8000_0000 | 0x10 << 23 | 23 << 16 | 22 << 8 | 20,
+            v_cmp_eq_v0(0),
+            s_and_saveexec_vcc(24),
+            s_cbranch_execz(2),
+            // s_mov_b32 m0, s23
+            s_mov_b32(124, 23),
+            // s_sendmsg 9 (the allocation request)
+            0xBF90_0009,
+            s_or_exec(24),
+        ]
+    }
+
+    /// `LARP_MESH_FOLD` (`bitcode::opt::mesh_fold`) through the lowering, on a host of 32-lane
+    /// waves: a mesh program of 64 to 128 threads folds (with `LARP_MESH_EXACT`'s own counts
+    /// in `dyn` alone, with the maxima in every form) and validates; one that stores to a
+    /// buffer, one of 32 threads and every program inside `without_mesh_fold` are byte for
+    /// byte the translation without the switch.
+    #[test]
+    fn mesh_fold_folds_through_the_lowering_and_the_plain_twin_is_the_translation_without_it() {
+        use super::super::bitcode::opt::mesh_fold::{Mode, TEST_MESH_FOLD, take_last};
+        use super::super::lower::meshexact::TEST_MESH_EXACT;
+        let body = mesh_count_request();
+        let with = |mode: Option<Mode>, exact: bool, threads: u32, store: bool| {
+            let was = (TEST_MESH_FOLD.replace(Some(mode)), TEST_MESH_EXACT.replace(Some(exact)), lower::TEST_HOST_WAVE32.replace(Some(true)));
+            take_last();
+            let shader = mesh_shader(&body, threads, store);
+            let said = take_last();
+            let twin = super::super::without_mesh_fold(|| mesh_shader(&body, threads, store));
+            assert!(take_last().is_none(), "the fold looked at the twin");
+            TEST_MESH_FOLD.set(was.0);
+            TEST_MESH_EXACT.set(was.1);
+            lower::TEST_HOST_WAVE32.set(was.2);
+            (shader, twin, said)
+        };
+        for exact in [false, true] {
+            for threads in [64, 96, 128] {
+                let (off, off_twin, said) = with(None, exact, threads, false);
+                assert!(said.is_none() && off == off_twin);
+                for mode in [Mode::V1, Mode::V2, Mode::Dyn] {
+                    let (on, twin, said) = with(Some(mode), exact, threads, false);
+                    assert!(twin == off, "{mode:?}, exact {exact}, {threads} threads: the twin is not the plain translation");
+                    let said = said.expect("a mesh program the fold looks at");
+                    assert_eq!(on.dxil != off.dxil, said.is_ok(), "{mode:?}, exact {exact}, {threads} threads");
+                    assert_eq!((&on.user_data, &on.root_srvs, &on.root_cbvs), (&off.user_data, &off.root_srvs, &off.root_cbvs));
+                    // (with its own counts `v1` folds only where they fold to constants in the entry block)
+                    assert!(said.is_ok() || (exact && mode != Mode::Dyn), "{mode:?}, exact {exact}, {threads} threads: {said:?}");
+                    if let Ok(f) = said {
+                        assert_eq!((f.threads, f.trips), (threads, mode == Mode::Dyn), "{mode:?}, exact {exact}");
+                        assert!(f.plain || exact, "{mode:?}, {threads} threads");
+                    }
+                }
+            }
+            // not folded: a buffer store, 32 threads
+            for (threads, store) in [(128, true), (32, false)] {
+                let (off, ..) = with(None, exact, threads, store);
+                let (on, twin, _) = with(Some(Mode::Dyn), exact, threads, store);
+                assert!(on == off && twin == off, "exact {exact}, {threads} threads, store {store}");
+            }
+        }
     }
 
     /// [`per_lane_skip`] in a mesh program (the descriptor `s[12:15]`, loaded again in the
@@ -1228,22 +1423,7 @@ mod gpu {
     #[test]
     fn a_mesh_program_takes_its_own_counts_with_mesh_exact() {
         use super::super::lower::meshexact::{TEST_MESH_EXACT, TEST_MESH_TOOK};
-        let body = [
-            s_mov_b32(20, 128 + 2),
-            s_mov_b32(21, 128 + 1),
-            // s_lshl_b32 s22, s21, 12
-            0x8000_0000 | 0x1E << 23 | 22 << 16 | (128 + 12) << 8 | 21,
-            // s_or_b32 s23, s20, s22
-            0x8000_0000 | 0x10 << 23 | 23 << 16 | 22 << 8 | 20,
-            v_cmp_eq_v0(0),
-            s_and_saveexec_vcc(24),
-            s_cbranch_execz(2),
-            // s_mov_b32 m0, s23
-            s_mov_b32(124, 23),
-            // s_sendmsg 9 (the allocation request)
-            0xBF90_0009,
-            s_or_exec(24),
-        ];
+        let body = mesh_count_request();
         for on in [false, true] {
             let was = TEST_MESH_EXACT.replace(Some(on));
             TEST_MESH_TOOK.set(None);
@@ -1367,7 +1547,7 @@ mod gpu {
     /// `LARP_TEST_GBV` is set: then an error if either cannot be turned on or the device has no
     /// info queue (no debug layer on it), rather than a device without them.
     fn checked_device(warp: bool) -> Result<Host, String> {
-        let gbv = std::env::var_os("LARP_TEST_GBV").is_some();
+        let gbv = dilih_core::switch::on("LARP_TEST_GBV");
         if gbv {
             // SAFETY: a plain D3D12 call with a valid out pointer, before any device is made.
             unsafe {
@@ -1552,7 +1732,7 @@ mod gpu {
     /// console's wave size.
     #[test]
     fn lanes_that_skipped_a_region_store_through_the_descriptor_it_loaded() {
-        let gbv = std::env::var_os("LARP_TEST_GBV").is_some();
+        let gbv = dilih_core::switch::on("LARP_TEST_GBV");
         const VCC_LO: u32 = 106;
         const EXEC_LO: u32 = 126;
         let body = [

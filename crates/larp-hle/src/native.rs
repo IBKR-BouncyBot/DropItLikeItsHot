@@ -34,7 +34,7 @@ static WHEEL: Mutex<(f32, f32)> = Mutex::new((0.0, 0.0));
 /// what native input misses shows as missing.
 pub fn enabled() -> bool {
     static ON: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("LARP_NATIVE_INPUT").is_some_and(|v| v == "1"));
+        LazyLock::new(|| dilih_core::switch::on("LARP_NATIVE_INPUT"));
     *ON
 }
 
@@ -44,7 +44,7 @@ pub fn enabled() -> bool {
 /// the 1:1 look feels better.
 pub fn native_camera() -> bool {
     static ON: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("LARP_NATIVE_CAMERA").is_some_and(|v| v == "1"));
+        LazyLock::new(|| dilih_core::switch::on("LARP_NATIVE_CAMERA"));
     *ON
 }
 
@@ -240,7 +240,7 @@ pub fn pad_stick(right: bool) -> [f32; 2] {
 }
 
 fn pads_stick(right: bool) -> [f32; 2] {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("LARP_NATIVE_PAD_STICKS").is_none_or(|v| v != "0"));
+    static ON: LazyLock<bool> = LazyLock::new(|| dilih_core::switch::on("LARP_NATIVE_PAD_STICKS"));
     if !*ON {
         return [0.0; 2];
     }
@@ -278,7 +278,7 @@ pub(crate) fn set_pad_triggers(triggers: [f32; 2]) {
 /// The host pads' left or right trigger for native input's sources (0 to 1, a resting trigger's
 /// noise 0); 0 with `LARP_NATIVE_PAD_TRIGGERS=0`.
 pub fn pad_trigger(right: bool) -> f32 {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("LARP_NATIVE_PAD_TRIGGERS").is_none_or(|v| v != "0"));
+    static ON: LazyLock<bool> = LazyLock::new(|| dilih_core::switch::on("LARP_NATIVE_PAD_TRIGGERS"));
     if !*ON {
         return 0.0;
     }
@@ -305,7 +305,7 @@ pub(crate) fn set_pad_buttons(buttons: u32) {
 
 /// Whether the title's pad holds `bit`; never with `LARP_NATIVE_PAD_BUTTONS=0`.
 pub fn pad_button(bit: u32) -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("LARP_NATIVE_PAD_BUTTONS").is_none_or(|v| v != "0"));
+    static ON: LazyLock<bool> = LazyLock::new(|| dilih_core::switch::on("LARP_NATIVE_PAD_BUTTONS"));
     *ON && PAD_BUTTONS.load(Relaxed) & bit != 0
 }
 

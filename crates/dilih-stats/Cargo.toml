@@ -1,0 +1,13 @@
+[package]
+name = "dilih-stats"
+description = "The dilih engine's counters, per-frame meters, card-time rows and run records."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -64,7 +64,7 @@ fn parse(value: Option<&str>) -> Mode {
 pub(super) fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = parse(std::env::var("LARP_EXPOSURE_READ_SYNC").ok().as_deref());
+        let mode = parse(dilih_core::env::var("LARP_EXPOSURE_READ_SYNC").ok().as_deref());
         match mode {
             Mode::Off => {}
             Mode::Wait => tracing::info!(
@@ -85,8 +85,7 @@ pub(super) fn mode() -> Mode {
 fn log_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = std::env::var("LARP_EXPOSURE_READ_LOG")
-            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"));
+        let asked = dilih_core::switch::on("LARP_EXPOSURE_READ_LOG");
         if asked && mode() == Mode::Off {
             tracing::info!("exposure reads (LARP_EXPOSURE_READ_LOG=1): counted, a line every 5 s; not changed");
         }

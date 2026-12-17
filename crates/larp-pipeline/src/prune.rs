@@ -76,7 +76,7 @@ pub enum Mode {
 
 impl Mode {
     pub fn from_env() -> Mode {
-        Mode::parse(std::env::var("LARP_CACHE_PRUNE").ok().as_deref())
+        Mode::parse(dilih_core::env::var("LARP_CACHE_PRUNE").ok().as_deref())
     }
 
     fn parse(value: Option<&str>) -> Mode {
@@ -91,7 +91,7 @@ impl Mode {
 /// `LARP_CACHE_MAX_GB` in bytes ([`DEFAULT_MAX_GB`] unset or unreadable; `0`:
 /// no cap).
 pub fn max_bytes_from_env() -> Option<u64> {
-    max_bytes(std::env::var("LARP_CACHE_MAX_GB").ok().as_deref())
+    max_bytes(dilih_core::env::var("LARP_CACHE_MAX_GB").ok().as_deref())
 }
 
 fn max_bytes(value: Option<&str>) -> Option<u64> {

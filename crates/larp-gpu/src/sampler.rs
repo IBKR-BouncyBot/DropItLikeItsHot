@@ -71,6 +71,31 @@ impl Fields {
     }
 }
 
+/// `LARP_SAMPLER_BIAS2=1` (off by default; issue #312), read once: the
+/// console sampler's secondary LOD bias (word 12) is added to its bias. The
+/// title sets it for its upscaled modes, where the host otherwise samples
+/// a mip or two too coarse.
+fn secondary_bias_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = larp_core::switch::on("LARP_SAMPLER_BIAS2");
+        if on {
+            tracing::info!("samplers: the secondary LOD bias is added (LARP_SAMPLER_BIAS2=1)");
+        }
+        on
+    })
+}
+
+/// `bias` with the console's `secondary` bias added: the secondary in steps
+/// of 1/16 as the hardware holds it, nothing for one that is no number, and
+/// the sum inside the host's range (-16 to 15.99).
+fn with_secondary(bias: f32, secondary: f32) -> f32 {
+    if !secondary.is_finite() || !bias.is_finite() {
+        return bias;
+    }
+    (bias + (secondary.clamp(-16.0, 15.9375) * 16.0).round() / 16.0).clamp(-16.0, 15.99)
+}
+
 /// The console's sampler description (27 words): flags, magnification,
 /// minification, mip and depth filters, filter mode, three address modes,
 /// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
@@ -85,10 +110,31 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
         address: [words[6], words[7], words[8]],
         min_lod: f(9),
         max_lod: f(10),
-        bias: f(11),
+        bias: if secondary_bias_on() { with_secondary(f(11), f(12)) } else { f(11) },
         anisotropy: words[13],
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
     }
     .host()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_secondary;
+
+    #[test]
+    fn the_secondary_bias_is_added_in_sixteenths_and_held_in_range() {
+        assert_eq!(with_secondary(0.0, -1.5625), -1.5625);
+        assert_eq!(with_secondary(-0.5, -1.0), -1.5);
+        // 1/16 steps: -0.3 is -5/16.
+        assert_eq!(with_secondary(0.0, -0.3), -0.3125);
+        assert_eq!(with_secondary(1.25, 0.0), 1.25);
+        // No number: the bias as it is.
+        assert_eq!(with_secondary(0.75, f32::NAN), 0.75);
+        assert_eq!(with_secondary(0.75, f32::INFINITY), 0.75);
+        assert!(with_secondary(f32::NAN, -1.0).is_nan());
+        // The host's range.
+        assert_eq!(with_secondary(-10.0, -100.0), -16.0);
+        assert_eq!(with_secondary(10.0, 100.0), 15.99);
+    }
 }

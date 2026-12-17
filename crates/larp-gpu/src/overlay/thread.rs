@@ -22,7 +22,7 @@ type Output = (u32, u32, (u32, u32), u32);
 pub(super) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_OVERLAY_THREAD").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_OVERLAY_THREAD");
         if on {
             tracing::info!("LARP_OVERLAY_THREAD=1: the performance panel and the top panels are drawn on the overlay's own thread");
         }

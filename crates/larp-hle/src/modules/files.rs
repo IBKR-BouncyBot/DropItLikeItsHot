@@ -59,17 +59,12 @@ static MOUNTED: AtomicU32 = AtomicU32::new(0);
 fn fast_drives() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = fast_drives_on(std::env::var("LARP_FILES_FAST_DRIVES").ok().as_deref());
+        let on = dilih_core::switch::on("LARP_FILES_FAST_DRIVES");
         if on {
             tracing::info!("files: paths on unmounted letters skip the drives' lock (LARP_FILES_FAST_DRIVES, on unless =0)");
         }
         on
     })
-}
-
-/// [`fast_drives`] from the switch's value: on unless `0`, `off`, `false` or `no`.
-fn fast_drives_on(value: Option<&str>) -> bool {
-    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "off" | "false" | "no"))
 }
 
 /// Whether ASCII `letter` may name a mounted drive: a letter, and with [`fast_drives`] a mounted one.
@@ -1018,11 +1013,6 @@ mod tests {
         assert_eq!(rewritten, format!(r"\\?\C:\Games\Title\{tail_str}"));
     }
 
-    #[test]
-    fn fast_drives_are_on_unless_turned_off() {
-        assert!(fast_drives_on(None) && fast_drives_on(Some("1")) && fast_drives_on(Some("")));
-        assert!(!fast_drives_on(Some("0")) && !fast_drives_on(Some(" OFF ")));
-    }
 
     #[test]
     fn mount_at_translates_wide_and_narrow_and_skips_unmounted() {

@@ -143,7 +143,7 @@ const CHUNK: u64 = 4 << 20;
 fn chunk() -> u64 {
     static CHOSEN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *CHOSEN.get_or_init(|| {
-        let asked = std::env::var("LARP_GEOMETRY_CHUNK_MB").ok();
+        let asked = dilih_core::env::var("LARP_GEOMETRY_CHUNK_MB").ok();
         let chunk = chunk_of(asked.as_deref());
         if asked.is_some() {
             tracing::info!(mb = chunk >> 20, "pieces: large buffers' memory mapped in chunks of this size (LARP_GEOMETRY_CHUNK_MB)");
@@ -214,6 +214,12 @@ pub fn holds(at: u64, len: u64) -> bool {
     let _ = len;
     let (base, size) = (RANGE[0].load(Relaxed), RANGE[1].load(Relaxed));
     at.wrapping_sub(base) < size
+}
+
+/// A watched range can start below the reservation and extend into it.
+pub(crate) fn meets_reservation(start: u64, end: u64) -> bool {
+    let (base, size) = (RANGE[0].load(Relaxed), RANGE[1].load(Relaxed));
+    start < end && size != 0 && end > base && start < base.saturating_add(size)
 }
 
 /// The classes of buffer objects a piece is counted by: the vtables of a
@@ -1375,7 +1381,7 @@ impl Askers {
                 (key != 0 && n > 0).then(|| (unsafe { &*(key as *const std::panic::Location<'static>) }.to_string(), n))
             })
             .collect();
-        v.sort_by(|x, y| y.1.cmp(&x.1));
+        v.sort_by_key(|x| std::cmp::Reverse(x.1));
         let all = v.iter().map(|a| a.1).sum::<u64>() as f64 / frames;
         let named = v.iter().take(8).map(|(at, n)| format!("{at} {:.1}", *n as f64 / frames)).collect::<Vec<_>>().join(", ");
         (all, named)

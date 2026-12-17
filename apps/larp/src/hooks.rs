@@ -1200,7 +1200,7 @@ thread_local! {
 fn global_table_striped() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_GLOBAL_TABLE_LOCKS").is_ok_and(|v| v.trim() == "64");
+        let on = dilih_core::env::var("LARP_GLOBAL_TABLE_LOCKS").is_ok_and(|v| v.trim() == "64");
         if on {
             tracing::info!("LARP_GLOBAL_TABLE_LOCKS=64: global tables' first binds under 64 locks by block");
         }
@@ -2385,7 +2385,7 @@ pub fn lod_scale(blake3_hex: &str, base: usize) {
         tracing::warn!("hook: none for this build (lod scale hold): {WITHOUT}");
         return;
     };
-    if !std::env::var_os("LARP_LOD_HOLD").is_some_and(|v| v == "1") {
+    if !dilih_core::switch::on("LARP_LOD_HOLD") {
         tracing::info!("settings: object detail distance not held (as in 1.2.4; LARP_LOD_HOLD=1 holds it): {WITHOUT}");
         return;
     }
@@ -2500,7 +2500,7 @@ pub fn turn_limit(blake3_hex: &str, base: usize) {
         tracing::warn!("hook: none for this build (turn limit): the motion vectors of fast turns stay short");
         return;
     };
-    if std::env::var_os("LARP_TURN_LIMIT").is_some_and(|v| v == "1") {
+    if dilih_core::switch::on("LARP_TURN_LIMIT") {
         tracing::info!("hook: the title's limit on the camera's turn between frames is left (LARP_TURN_LIMIT)");
         return;
     }
@@ -2928,14 +2928,14 @@ static SR_FRAME_UPDATE: AtomicUsize = AtomicUsize::new(0);
 static SR_DESTROY: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `sr_init_reset(arg)` (Ultra RT 2.0): the Ultra row's guard, decoupled Q3 probes,
-/// and GI High+ before the title reads its RT quality table, the clarity mode and full-res direct
-/// SR switch again after it wrote its own values.
+/// and GI High+ before the title reads its RT quality table, the full-res direct SR switch again
+/// after it wrote its own values.
 extern "system" fn sr_init_reset_hook(arg: usize) {
-    larp_hle::rt_clarity::before_sr_reset();
+    larp_hle::rt_tuning::before_sr_reset();
     // SAFETY: stored before the detour is enabled; the original's signature.
     let original: extern "system" fn(usize) = unsafe { std::mem::transmute(SR_INIT_RESET.load(Ordering::Acquire)) };
     original(arg);
-    larp_hle::rt_clarity::after_sr_reset();
+    larp_hle::rt_tuning::after_sr_reset();
 }
 
 /// A pre-hook in place of a title function whose arguments and result are not known (PR #282's
@@ -2989,17 +2989,17 @@ macro_rules! pre_hook {
     };
 }
 
-/// At the entry of `sr_frame_update` (PR #282), once a frame on the render thread: the clarity
-/// values and the Q3 upscale switch put back where the title's timecycle tick put its own back
-/// (`larp_hle::rt_clarity::on_sr_frame_update`; skipped for a frame while larp's own writer runs).
+/// At the entry of `sr_frame_update` (PR #282), once a frame on the render thread: the Q3
+/// upscale switch put back where the title's timecycle tick put its own back
+/// (`larp_hle::rt_tuning::on_sr_frame_update`; skipped for a frame while larp's own writer runs).
 extern "C" fn sr_frame_updating() {
-    larp_hle::rt_clarity::on_sr_frame_update();
+    larp_hle::rt_tuning::on_sr_frame_update();
 }
 
 /// At the entry of `sr_destroy` (PR #282): the Ultra row's aliased tile pointers cleared before
-/// the title frees both arrays (`larp_hle::rt_clarity::before_sr_destroy`).
+/// the title frees both arrays (`larp_hle::rt_tuning::before_sr_destroy`).
 extern "C" fn sr_destroying() {
-    larp_hle::rt_clarity::before_sr_destroy();
+    larp_hle::rt_tuning::before_sr_destroy();
 }
 
 pre_hook!(sr_frame_update_hook, sr_frame_updating, SR_FRAME_UPDATE);
@@ -3007,18 +3007,25 @@ pre_hook!(sr_destroy_hook, sr_destroying, SR_DESTROY);
 
 /// Ultra RT 2.0 ray-tracing tuning (sov87): detours `sr_init_reset`, `sr_frame_update`, and (when
 /// the Q3 guard is on) `sr_destroy` in the image at `base` only when a part of it is asked at the
-/// start (`rt_clarity`, `gi_high_plus`, `LARP_RT_Q3_NAN_GUARD`, on unless `=0` since 1.4,
+/// start (`gi_high_plus`, `LARP_RT_Q3_NAN_GUARD`, on unless `=0` since 1.4,
 /// `LARP_GI_ULTRA_PROBES`, `LARP_GI_BATCH`); else nothing is placed. Call before the title runs, after the settings
 /// are loaded.
-pub fn rt_clarity(blake3_hex: &str, base: usize) {
-    larp_hle::rt_clarity::read_env();
-    if !larp_hle::rt_clarity::asked() {
-        tracing::info!("rt tuning: nothing asked (rt_clarity off, gi_high_plus off, LARP_RT_Q3_NAN_GUARD=0, LARP_GI_ULTRA_PROBES and LARP_GI_BATCH unset); no hooks placed");
-        return;
+pub fn rt_tuning(blake3_hex: &str, base: usize) {
+    larp_hle::rt_tuning::read_env();
+    let update = place_rt_tuning(blake3_hex, base);
+    // Reflection resolution Full (#407) needs the frame update hook too: else Auto, said.
+    larp_hle::rt_tuning::configure_resolution(update);
+}
+
+/// [`rt_tuning`]'s hooks: whether `sr_frame_update` is hooked.
+fn place_rt_tuning(blake3_hex: &str, base: usize) -> bool {
+    if !larp_hle::rt_tuning::asked() {
+        tracing::info!("rt tuning: nothing asked (gi_high_plus off, LARP_RT_Q3_NAN_GUARD=0, LARP_GI_ULTRA_PROBES and LARP_GI_BATCH unset); no hooks placed");
+        return false;
     }
-    let Some(table) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.rt_clarity.as_ref()) else {
-        tracing::warn!("rt tuning: no table for this build; rt_clarity, gi_high_plus and the Q3 guard do nothing");
-        return;
+    let Some(table) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.rt_tuning.as_ref()) else {
+        tracing::warn!("rt tuning: no table for this build; gi_high_plus and the Q3 guard do nothing");
+        return false;
     };
     let f = &table.sr_init_reset;
     // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title code
@@ -3026,20 +3033,21 @@ pub fn rt_clarity(blake3_hex: &str, base: usize) {
     match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, sr_init_reset_hook as *const () as usize, &SR_INIT_RESET) } {
         Ok(()) => {
             // SAFETY: the image `table` is for.
-            unsafe { larp_hle::rt_clarity::hooked(base, table) };
+            unsafe { larp_hle::rt_tuning::hooked(base, table) };
             let fu = &table.sr_frame_update;
             // SAFETY: as above; `detour` checks the entry's bytes and that they are whole
             // instructions, and the thunk keeps every argument register.
-            match unsafe {
+            let update = unsafe {
                 larp_loader::detour(base + fu.rva, fu.entry, fu.rip_relative, sr_frame_update_hook as *const () as usize, &SR_FRAME_UPDATE)
-            } {
+            };
+            match &update {
                 Ok(()) => tracing::debug!("rt tuning: sr_frame_update at title+{:#x} hooked", fu.rva),
                 Err(e) => tracing::warn!(
-                    "rt tuning: sr_frame_update at title+{:#x} not placed: {e}; timecycle ticks may revert SR tuning",
+                    "rt tuning: sr_frame_update at title+{:#x} not placed: {e}; timecycle ticks may revert the Q3 upscale switch",
                     fu.rva
                 ),
             }
-            if larp_hle::rt_clarity::q3_guard_asked() {
+            if larp_hle::rt_tuning::q3_guard_asked() {
                 let fd = &table.sr_destroy;
                 // SAFETY: as above.
                 match unsafe {
@@ -3047,7 +3055,7 @@ pub fn rt_clarity(blake3_hex: &str, base: usize) {
                 } {
                     Ok(()) => tracing::debug!("rt tuning: sr_destroy at title+{:#x} hooked (Q3 double-free guard)", fd.rva),
                     Err(e) => {
-                        larp_hle::rt_clarity::disable_q3_guard();
+                        larp_hle::rt_tuning::disable_q3_guard();
                         tracing::warn!(
                             "rt tuning: sr_destroy at title+{:#x} not placed: {e}; Q3 guard disabled to avoid double-free",
                             fd.rva
@@ -3056,14 +3064,17 @@ pub fn rt_clarity(blake3_hex: &str, base: usize) {
                 }
             }
             tracing::info!(
-                clarity = larp_hle::rt_clarity::mode().label(),
-                q3_guard = larp_hle::rt_clarity::q3_guard_asked(),
-                q3_probes = larp_hle::rt_clarity::q3_probes().label(),
-                gi_batch = ?larp_hle::rt_clarity::gi_batch(),
+                q3_guard = larp_hle::rt_tuning::q3_guard_asked(),
+                q3_probes = larp_hle::rt_tuning::q3_probes().label(),
+                gi_batch = ?larp_hle::rt_tuning::gi_batch(),
                 "rt tuning: sr_init_reset at title+{:#x} hooked (Ultra RT 2.0; each value checked at the first reflection reset)",
                 f.rva
             );
+            update.is_ok()
         }
-        Err(e) => tracing::warn!("rt tuning: sr_init_reset at title+{:#x} not placed: {e}; nothing of Ultra RT 2.0 is applied", f.rva),
+        Err(e) => {
+            tracing::warn!("rt tuning: sr_init_reset at title+{:#x} not placed: {e}; nothing of Ultra RT 2.0 is applied", f.rva);
+            false
+        }
     }
 }

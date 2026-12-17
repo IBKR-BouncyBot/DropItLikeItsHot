@@ -9,6 +9,11 @@
 //! replacements that bind it (`crate::pipeline::host`) and fills at each
 //! draw (`crate::draw`).
 //!
+//! Not available without its replacement files ([`available`]): a package has none since the
+//! owner's rule of 2026-12-15 (no shader files made from the game's programs), so the launcher
+//! and F10 show the tone mapper as coming back in a later version, and the code stays for the
+//! translator's own (docs/dev/NATIVE-RULES.md, P6).
+//!
 //! Off by default (larp-dilih): only where HDR is on (`LARP_HDR=1`) and a
 //! tone mapper is asked for at the start (`hdr_tonemap` in settings.ini or
 //! F10's Display page, `LARP_HDR_TONEMAP`) are the replacements read at all
@@ -80,7 +85,7 @@ static STARTED: std::sync::Once = std::sync::Once::new();
 static FILE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn env_f32(name: &str) -> Option<f32> {
-    std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite())
+    dilih_core::switch::num::<f32>(name).filter(|v| v.is_finite())
 }
 
 /// The tone mapper's number for a name (`renodrt`, `aces`, `dice`,
@@ -108,7 +113,7 @@ fn get(field: Field) -> f32 {
 /// preset where none is given).
 fn start() {
     STARTED.call_once(|| {
-        let mapper = std::env::var("LARP_HDR_TONEMAP").unwrap_or_default();
+        let mapper = dilih_core::env::var("LARP_HDR_TONEMAP").unwrap_or_default();
         let off = tone_mapper_of(&mapper).is_none();
         put(Field::ToneMapper, tone_mapper_of(&mapper).unwrap_or(1.0));
         let peak = env_f32("LARP_HDR_PEAK_NITS").filter(|&n| n > 0.0);
@@ -148,19 +153,33 @@ fn start() {
 /// [`wanted`], once decided.
 static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
+/// Whether this build can tone map at all: only with the tone mapping's replacement files, which
+/// come only from a folder `LARP_SHADER_REPLACE` names (`crate::shader_replace::tone_mapping_files`;
+/// research). A package has none: the tone mapper comes back as the translator's own in a later
+/// version, and until then the launcher and F10 show it as not available ([`NOT_AVAILABLE`]) and
+/// nothing is looked for. HDR output itself (`crate::hdr`, `LARP_HDR=1`) does not need it.
+pub fn available() -> bool {
+    crate::shader_replace::tone_mapping_files()
+}
+
+/// What the launcher and F10 say of the tone mapper where it is not [`available`].
+pub const NOT_AVAILABLE: &str = "Not available in this version: the HDR tone mapper is coming back in a later version. HDR output itself works.";
+
 /// Whether the run loads the tone mapping's replacements (`<hash>.<stage>.hdr.dxil`,
-/// `crate::shader_replace`): HDR asked for (`LARP_HDR=1`) and a tone mapper asked for at the
-/// start (`LARP_HDR_TONEMAP`, else settings.ini's `hdr_tonemap`). Read once, before any program
+/// `crate::shader_replace`): HDR asked for (`LARP_HDR=1`), a tone mapper asked for at the
+/// start (`LARP_HDR_TONEMAP`, else settings.ini's `hdr_tonemap`), and the files there ([`available`]). Read once, before any program
 /// is translated; the settings change at any time after, but a tone mapper turned on from off
 /// in a run without them takes effect at the next start ([`shaders_read`]).
 pub(crate) fn wanted() -> bool {
     *WANTED.get_or_init(|| {
-        let asked = match std::env::var("LARP_HDR_TONEMAP") {
+        let asked = match dilih_core::env::var("LARP_HDR_TONEMAP") {
             Ok(v) => tone_mapper_of(&v).is_some(),
             Err(_) => FILE_ON.load(Relaxed),
         };
-        let on = crate::hdr::hdr_enabled() && asked;
-        if asked {
+        let on = crate::hdr::hdr_enabled() && asked && available();
+        if asked && !available() {
+            tracing::info!("HDR tone mapping before the interface: asked for, not available in this version (it comes back in a later version); the game's own HDR picture");
+        } else if asked {
             tracing::info!(on, "HDR tone mapping before the interface: asked for; on only with HDR (LARP_HDR=1)");
         }
         on
@@ -252,6 +271,9 @@ pub fn ask(field: u8, value: Option<f64>) {
 
 /// For the F10 menu: whether the tone mapping runs in this run, and with what.
 pub fn status() -> String {
+    if !available() {
+        return NOT_AVAILABLE.to_owned();
+    }
     if !crate::hdr::hdr_enabled() {
         return "Not in this run: it needs HDR on (the launcher's HDR, LARP_HDR=1).".to_owned();
     }

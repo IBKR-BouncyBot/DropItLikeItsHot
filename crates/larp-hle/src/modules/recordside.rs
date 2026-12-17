@@ -63,7 +63,7 @@ pub(super) enum Mode {
 
 pub(super) fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("LARP_RECORD_SIDE").as_deref().map(str::trim) {
+    *MODE.get_or_init(|| match dilih_core::env::var("LARP_RECORD_SIDE").as_deref().map(str::trim) {
         // On by default in larp-dilih 1.2.3 (PERF-GC-threads/threads2: long frames 20.6 and 15.5 a minute -> 0.4 and 2.6).
         Err(_) => Mode::Live,
         Ok("") | Ok("0") | Ok("off") => Mode::Off,
@@ -100,7 +100,7 @@ struct Parts {
 
 fn parts() -> Parts {
     static PARTS: OnceLock<Parts> = OnceLock::new();
-    *PARTS.get_or_init(|| match std::env::var("LARP_RECORD_SIDE_PARTS") {
+    *PARTS.get_or_init(|| match dilih_core::env::var("LARP_RECORD_SIDE_PARTS") {
         // (Unset: priority only, the part measured; `reserve` is asked by name.)
         Err(_) => Parts { priority: true, reserve: false },
         Ok(text) => {
@@ -150,7 +150,7 @@ fn live_reserve() -> bool {
 fn cycle() -> Option<u64> {
     static CYCLE: OnceLock<Option<u64>> = OnceLock::new();
     *CYCLE.get_or_init(|| {
-        let text = std::env::var("LARP_RECORD_SIDE_CYCLE").ok()?;
+        let text = dilih_core::env::var("LARP_RECORD_SIDE_CYCLE").ok()?;
         let text = text.trim();
         if text.is_empty() || text == "0" {
             return None;
@@ -203,7 +203,7 @@ fn arm_order() -> &'static [usize] {
 /// the title's calls left it in the others).
 pub(super) fn boost_cycle() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("LARP_RECORD_SIDE_BOOST").as_deref().map(str::trim) {
+    *ON.get_or_init(|| match dilih_core::env::var("LARP_RECORD_SIDE_BOOST").as_deref().map(str::trim) {
         Err(_) | Ok("") | Ok("0") => false,
         Ok("cycle") => {
             if cycle().is_none() {
@@ -237,7 +237,7 @@ static ARM_REFUSED_BOOST: [AtomicU64; ARMS] = [const { AtomicU64::new(0) }; ARMS
 /// slow processors (`wide`).
 fn pools_wide() -> bool {
     static WIDE: OnceLock<bool> = OnceLock::new();
-    *WIDE.get_or_init(|| match std::env::var("LARP_RECORD_SIDE_POOLS").as_deref().map(str::trim) {
+    *WIDE.get_or_init(|| match dilih_core::env::var("LARP_RECORD_SIDE_POOLS").as_deref().map(str::trim) {
         Err(_) | Ok("") | Ok("fast") => false,
         Ok("wide") => true,
         Ok(other) => {
@@ -414,7 +414,7 @@ fn cycle_exit() {
 /// The fast processors kept for the record side (`LARP_RECORD_SIDE_RESERVE`).
 fn reserve_count() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
-    *N.get_or_init(|| match std::env::var("LARP_RECORD_SIDE_RESERVE").as_deref().map(str::trim) {
+    *N.get_or_init(|| match dilih_core::env::var("LARP_RECORD_SIDE_RESERVE").as_deref().map(str::trim) {
         Err(_) | Ok("") => 10,
         Ok(text) => match text.parse::<u32>() {
             Ok(n) if (10..=12).contains(&n) => n,

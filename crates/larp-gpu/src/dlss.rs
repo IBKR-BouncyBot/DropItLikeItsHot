@@ -61,7 +61,7 @@ use crate::object::This;
 /// leaves the title's own, unhooked.
 pub fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| upscaler_value_wanted(std::env::var("LARP_UPSCALER").ok().as_deref()))
+    *ON.get_or_init(|| upscaler_value_wanted(dilih_core::env::var("LARP_UPSCALER").ok().as_deref()))
 }
 
 /// Whether a `LARP_UPSCALER` value leaves the title's upscaler hooked
@@ -286,13 +286,6 @@ pub fn render_thread_hooked() {
 /// Neither DLSS nor FSR can answer in this run: why, for [`status`].
 pub fn not_used(why: &str) {
     let _ = NOT_USED.set(why.to_owned());
-}
-
-/// DLSS Ray Reconstruction denoises this run's picture (its context watches the G-buffer and no
-/// ray reconstruction call failed): for `larp_hle::rt_clarity`'s `raw` and `auto` (as
-/// cuddlyblanket/larp-frontier's `dlss::rr_active`).
-pub fn rr_active() -> bool {
-    crate::gbuffer::watching() && !RR_BROKEN.load(Relaxed)
 }
 
 /// Whether DLSS or FSR is asked for and can answer in place of the title's
@@ -575,7 +568,7 @@ pub fn ask_auto_exposure(on: bool) {
 pub(crate) fn upscaler_auto_exposure() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let (on, by) = match std::env::var("LARP_UPSCALER_AUTO_EXPOSURE") {
+        let (on, by) = match dilih_core::env::var("LARP_UPSCALER_AUTO_EXPOSURE") {
             Ok(v) => (matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"), "LARP_UPSCALER_AUTO_EXPOSURE"),
             Err(_) => (ASKED_AUTO_EXPOSURE.load(std::sync::atomic::Ordering::Relaxed), "settings upscaler_auto_exposure"),
         };
@@ -980,12 +973,12 @@ pub fn prepare() -> Result<String, String> {
         )
     };
     // The model's folder, searched after the program's own.
-    let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
+    let model = dilih_core::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
     // Kept for the run: NGX may look in the folder after init returns.
     let paths: &'static [*const u16] = Box::leak(
         model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
     );
-    let log = std::env::var_os("LARP_DLSS_LOG").is_some_and(|v| v == "1");
+    let log = dilih_core::switch::on("LARP_DLSS_LOG");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {
         paths: if paths.is_empty() { std::ptr::null() } else { paths.as_ptr() },
         path_count: paths.len() as u32,
@@ -1059,7 +1052,7 @@ pub fn prepare() -> Result<String, String> {
             model.as_deref().unwrap_or("none: LARP_DLSS_PATH unset")
         ));
     }
-    let asked = std::env::var("LARP_DLSS_PRESET").ok();
+    let asked = dilih_core::env::var("LARP_DLSS_PRESET").ok();
     let device = crate::vendor::device();
     let cnn = crate::vendor::turing_or_ampere(crate::vendor::vendor(), device);
     let (preset, dlaa_preset) = presets(asked.as_deref(), cnn);
@@ -1071,7 +1064,7 @@ pub fn prepare() -> Result<String, String> {
         ),
         None => tracing::info!("DLSS preset M (transformer), K for DLAA; LARP_DLSS_PRESET names another"),
     }
-    let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
+    let negate_jitter = dilih_core::env::var("LARP_DLSS_JITTER").is_ok_and(|v| v.trim() == "negate");
     let rr_why = if rr_old_driver.is_some_and(|v| v != 0) {
         Some("DLSS Ray Reconstruction needs a newer driver".to_owned())
     } else if rr_available != Some(1) {
@@ -1085,7 +1078,7 @@ pub fn prepare() -> Result<String, String> {
     if let Some(why) = &rr_why {
         missing(DLSS_RR, why);
     }
-    let rr_preset = match std::env::var("LARP_DLSS_RR_PRESET") {
+    let rr_preset = match dilih_core::env::var("LARP_DLSS_RR_PRESET") {
         Ok(name) => rr_preset(&name).unwrap_or_else(|| {
             tracing::warn!("LARP_DLSS_RR_PRESET={name}: not one of default, d, e, f; the default taken");
             0
@@ -1195,7 +1188,7 @@ struct Feature {
 fn reuse() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_DLSS_REUSE").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_DLSS_REUSE");
         if on {
             tracing::info!("DLSS: features of destroyed contexts kept for the next context (LARP_DLSS_REUSE=1)");
         }
@@ -1809,7 +1802,7 @@ const ZONE: &str = "layer: upscaler (DLSS)";
 fn upscaler_reset_due() -> bool {
     static PERIOD_MS: OnceLock<u64> = OnceLock::new();
     let period = *PERIOD_MS.get_or_init(|| {
-        let ms = reset_period(std::env::var("LARP_UPSCALER_RESET_MS").ok().as_deref());
+        let ms = reset_period(dilih_core::env::var("LARP_UPSCALER_RESET_MS").ok().as_deref());
         if ms > 0 {
             tracing::info!(period_ms = ms, "upscaler: its history reset every so often (LARP_UPSCALER_RESET_MS)");
         }
@@ -1876,6 +1869,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let scale: [f32; 2] = [read(desc, 0x170), read(desc, 0x174)];
     let render: [u32; 2] = [read(desc, 0x178), read(desc, 0x17C)];
     let upscale: [u32; 2] = [read(desc, 0x180), read(desc, 0x184)];
+    // (`LARP_OWN_DENOISER`: what the title's motion vectors are measured in.)
+    crate::denoise::motion_scale_seen(scale, render, vectors as usize, ctx.flags & FFX_DEPTH_INVERTED != 0);
     let frame_ms: f32 = read(desc, 0x190);
     let pre_exposure: f32 = read(desc, 0x194);
     // `LARP_UPSCALER_RESET_MS`: a forced history reset every so often (off by default; DLSS and FSR).

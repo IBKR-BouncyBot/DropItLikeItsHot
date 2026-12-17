@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+dilih-core.workspace = true
 blake3.workspace = true
 zlib-rs.workspace = true
 tracing.workspace = true
@@ -17,7 +18,11 @@ anyhow.workspace = true
 fontdue.workspace = true
 larp-formats.workspace = true
 larp-pipeline.workspace = true
-larp-shader.workspace = true
+# (with `host`: the mesh prune count, `pipeline::meshprune::count`, makes pipelines of what it translates)
+larp-shader = { workspace = true, features = ["host"] }
+# The binding plan a stage is bound by (`descriptor::words`).
+dilih-abi.workspace = true
+dilih-pipeline.workspace = true
 windows-sys = { workspace = true, features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 windows = { workspace = true, features = [
     "Win32_Devices_Display",

@@ -124,7 +124,7 @@ pub(super) fn enabled() -> bool {
 /// `LARP_DS_TRIGGERS`, else the settings file's `ds_triggers`, as `1` / `0`; `None` when neither gives one.
 fn given_triggers() -> Option<&'static str> {
     static GIVEN: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
-        std::env::var("LARP_DS_TRIGGERS")
+        dilih_core::env::var("LARP_DS_TRIGGERS")
             .ok()
             .or_else(|| crate::settings::chosen("ds_triggers").map(|t| if t == "on" { "1" } else { "0" }.to_owned()))
     });
@@ -245,7 +245,7 @@ fn at_start() -> &'static [Sony] {
 
 fn trigger_mode_override() -> Option<&'static str> {
     static MODE: std::sync::LazyLock<Option<&'static str>> = std::sync::LazyLock::new(|| {
-        match std::env::var("LARP_DS_TRIGGERS").as_deref() {
+        match dilih_core::env::var("LARP_DS_TRIGGERS").as_deref().map(str::trim) {
             Ok("2") => Some("2"),
             Ok("3") => Some("3"),
             _ => None,
@@ -258,7 +258,7 @@ fn trigger_mode_override() -> Option<&'static str> {
 /// `ds_trigger_strength` (`100%`, `75%`, `50%`, `25%`); full by default.
 pub(super) fn strength() -> u8 {
     static STRENGTH: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| {
-        let given = std::env::var("LARP_DS_TRIGGER_STRENGTH").ok().or_else(|| crate::settings::chosen("ds_trigger_strength").map(str::to_owned));
+        let given = dilih_core::env::var("LARP_DS_TRIGGER_STRENGTH").ok().or_else(|| crate::settings::chosen("ds_trigger_strength").map(str::to_owned));
         parse_strength(given.as_deref())
     });
     *STRENGTH
@@ -305,7 +305,7 @@ pub(super) fn configured_lightbar() -> Option<([u8; 3], bool)> {
 /// `LARP_DS_LIGHTBAR`, else the settings file's `ds_lightbar`; `None` when neither gives one.
 fn given_lightbar() -> Option<&'static str> {
     static GIVEN: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
-        std::env::var("LARP_DS_LIGHTBAR").ok().or_else(|| crate::settings::chosen("ds_lightbar").map(str::to_owned))
+        dilih_core::env::var("LARP_DS_LIGHTBAR").ok().or_else(|| crate::settings::chosen("ds_lightbar").map(str::to_owned))
     });
     GIVEN.as_deref()
 }
@@ -576,7 +576,7 @@ fn vibration(level: f32) -> Trigger {
     if force == 0 {
         return [0u8; 11];
     }
-    if std::env::var("DARNER_DS_TRIGGER_RUMBLE").as_deref() == Ok("wall") {
+    if dilih_core::env::var("DARNER_DS_TRIGGER_RUMBLE").is_ok_and(|v| v.trim() == "wall") {
         zone_effect(0x21, force, 0)
     } else {
         let freq = (28.0 + clamped * 52.0).round() as u8;
@@ -693,7 +693,7 @@ pub(super) fn install_hook() {
             "adaptive triggers: hooks in standby until a DualSense connects (USB or Bluetooth)"
         );
     }
-    let log = std::env::var("LARP_PAD_EFFECTS_LOG").is_ok_and(|v| v.trim() == "1");
+    let log = dilih_core::switch::on("LARP_PAD_EFFECTS_LOG");
     // SAFETY: the mapped title image, before its code runs.
     unsafe {
         larp_loader::vehicle_notch::install(base, IMAGE_MAX, log, on);
@@ -1366,16 +1366,9 @@ pub(super) enum Mode {
 #[cfg(windows)]
 pub(super) fn hid_first() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        parse_hid_first(std::env::var("LARP_DS_HID").ok().as_deref()) && mode() != Mode::Off
+        dilih_core::switch::on("LARP_DS_HID") && mode() != Mode::Off
     });
     *ON
-}
-
-fn parse_hid_first(given: Option<&str>) -> bool {
-    let off = |v: &str| {
-        v == "0" || ["off", "false", "no"].iter().any(|w| v.eq_ignore_ascii_case(w))
-    };
-    given.map(str::trim).is_none_or(|v| !off(v))
 }
 
 /// `LARP_DUALSENSE`, named before the DualShock 4 was read and kept for
@@ -1384,7 +1377,7 @@ fn parse_hid_first(given: Option<&str>) -> bool {
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
     static MODE: std::sync::LazyLock<Mode> =
-        std::sync::LazyLock::new(|| match std::env::var("LARP_DUALSENSE").as_deref() {
+        std::sync::LazyLock::new(|| match dilih_core::env::var("LARP_DUALSENSE").as_deref().map(str::trim) {
             Ok("0") => Mode::Off,
             Ok("1") => Mode::Both,
             _ => Mode::Auto,
@@ -2465,17 +2458,6 @@ mod tests {
         assert!(r[2..].iter().all(|&b| b == 0));
     }
 
-    #[test]
-    fn hid_first_is_on_unless_turned_off() {
-        assert!(super::parse_hid_first(None));
-        assert!(super::parse_hid_first(Some("")));
-        assert!(super::parse_hid_first(Some("1 ")));
-        assert!(super::parse_hid_first(Some("on")));
-        assert!(!super::parse_hid_first(Some("0")));
-        assert!(!super::parse_hid_first(Some("0 ")));
-        assert!(!super::parse_hid_first(Some("off")));
-        assert!(!super::parse_hid_first(Some("FALSE")));
-    }
 
     #[test]
     fn strength_reads_percent_and_defaults_to_full() {
@@ -2658,9 +2640,9 @@ mod tests {
         for &id in &ids {
             rumble(id, 0, 0);
         }
-        let seconds = std::env::var("DARNER_PAD_SECONDS")
+        let seconds = dilih_core::env::var("DARNER_PAD_SECONDS")
             .ok()
-            .and_then(|s| s.parse().ok())
+            .and_then(|s| s.trim().parse().ok())
             .unwrap_or(20);
         let end = Instant::now() + Duration::from_secs(seconds);
         let mut last = Vec::new();

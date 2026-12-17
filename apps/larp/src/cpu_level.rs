@@ -118,7 +118,7 @@ pub fn say_run() {
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "larp".to_owned());
-    let line = run_line(&name, built_for(), std::env::var(SWITCH).ok().as_deref());
+    let line = run_line(&name, built_for(), dilih_core::env::var(SWITCH).ok().as_deref());
     println!("cpu build      {line}");
     tracing::info!("cpu build: {line}");
 }

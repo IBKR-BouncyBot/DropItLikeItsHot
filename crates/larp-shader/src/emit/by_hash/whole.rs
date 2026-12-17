@@ -31,9 +31,9 @@
     // from its code: the rule is tried first, and the translation goes on as before if it does
     // not take.
     (0xf0c9_1b4d_2578_f5bf, Rule::WaveWide),
-    // The one 64-lane program among the ray-traced local shadows' trace passes (its siblings
-    // 07c93bfb77fecebb, 96ccb14ef981fd85, 0e64f14fae060d04, 002e93a6cc2aa355 and
-    // dbdbf36298727135 have replacements; e6ac855a4cddb16d is a 32-lane program). One console
+    // The 64-lane program among the ray-traced local shadows' screen-space trace passes (of its
+    // siblings 07c93bfb77fecebb is below, 96ccb14ef981fd85, 0e64f14fae060d04, 002e93a6cc2aa355,
+    // dbdbf36298727135 and e6ac855a4cddb16d are 32-lane programs). One console
     // wave of 64 an 8 x 8 tile (64 x 1 x 1, indirect over a tile list): its lanes' ballots,
     // reductions and first-lane reads decide for the tile, and it writes the tile's word of the
     // per-light grid (11520 x 136, R32) the light passes read to take a flat value or an atlas
@@ -42,6 +42,16 @@
     // (8 x 4 blocks in local lights' shadows with ray-traced local shadows above Low). Same
     // source.
     (0xeb9a_057a_81d1_8c42, Rule::WaveWide),
+    // CS_TraceShadowRays_Full: the other 64-lane program of those trace passes, the one that traces
+    // (64 x 1 x 1 over the same tile list, the same tile word and grid, the same ballots, first-lane
+    // reads, minimum, maximum and sums over the tile). It had a replacement file whose text
+    // combined those across the two host waves by hand (larpcity/larp PR #521, ZerefDragnee1l:
+    // blocky or two-tone squares in ray-traced local shadows, the two halves of a tile
+    // disagreeing); as a translation it takes the same form as eb9a057a81d18c42 for the same
+    // reason. Not seen translated: the program reads structure memory through the light's own
+    // view and does not translate until that load is a rule (the ray-query table's work); the
+    // rule is tried first then, and the translation goes on as before if it does not take.
+    (0x07c9_3bfb_77fe_cebb, Rule::WaveWide),
     // CS_ProjDecalResolve_Vectorized (64 x 1 x 1: an 8 x 8 pixel tile). 0x398: s80 is the
     // number of lanes inside the target (`s_bcnt1_i32_b64` of EXEC after the bounds test).
     // Each round of the decal loop (0x1c30) takes the lowest decal of every lane's own mask

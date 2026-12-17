@@ -239,8 +239,7 @@ extern "system" fn create_queue(
 fn staging_override() -> Option<u64> {
     static BYTES: OnceLock<Option<u64>> = OnceLock::new();
     *BYTES.get_or_init(|| {
-        std::env::var("LARP_DSTORAGE_STAGING_MB")
-            .or_else(|_| std::env::var("DARNER_DSTORAGE_STAGING_MB"))
+        dilih_core::env::var("LARP_DSTORAGE_STAGING_MB")
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .map(|mb| mb.clamp(16, 512) << 20)
@@ -487,8 +486,7 @@ fn scheduler() -> Option<&'static Scheduler> {
     STARTED.call_once(|| {
         // `LARP_DSTORAGE_WORKERS` wins; else the pool's size from `cpus` (`LARP_THREADS_AUTO`),
         // capped by installed RAM (`larp_gpu::cpus::memory_cap`).
-        let workers = std::env::var("LARP_DSTORAGE_WORKERS")
-            .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
+        let workers = dilih_core::env::var("LARP_DSTORAGE_WORKERS")
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(1, 64))
@@ -545,7 +543,7 @@ fn depth_now() -> (usize, usize) {
 /// A two-valued switch, read where it is used: true for `default` (also
 /// unset, or neither value: one warning), false for `other`.
 fn switch_is(name: &str, default: &str, other: &str) -> bool {
-    match std::env::var(name).as_deref().map(str::trim) {
+    match dilih_core::env::var(name).as_deref().map(str::trim) {
         Ok(v) if v == other => false,
         Ok(v) if v != default => {
             tracing::warn!(
@@ -643,7 +641,7 @@ fn cost(request: &Request) -> u64 {
 /// The workers run below the title's threads (against stutter) unless `LARP_DSTORAGE_PRIORITY=normal`,
 /// an A/B (NoneNameDev/SomeRandomGame c7b0920: below normal, distant textures came in late).
 fn normal_priority() -> bool {
-    std::env::var("LARP_DSTORAGE_PRIORITY").is_ok_and(|v| v.trim().eq_ignore_ascii_case("normal"))
+    dilih_core::env::var("LARP_DSTORAGE_PRIORITY").is_ok_and(|v| v.trim().eq_ignore_ascii_case("normal"))
 }
 
 /// A worker: runs the next read of the most deserving queue.

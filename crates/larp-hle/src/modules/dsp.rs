@@ -175,6 +175,11 @@ mod thread;
 /// `LARP_DSP_AVX2`.
 mod mac;
 
+/// Whether `LARP_DSP_THREAD` is on, for the "audio switches" line.
+pub(crate) fn thread_on() -> bool {
+    thread::on()
+}
+
 /// The DSP thread's line for the audio minute line (`LARP_DSP_THREAD`).
 pub(crate) fn thread_line() -> Option<String> {
     thread::take_line()
@@ -256,7 +261,7 @@ pub mod conv {
     fn real_fft_on() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            let on = std::env::var("LARP_DSP_REAL_FFT").is_ok_and(|v| v.trim() == "1");
+            let on = dilih_core::switch::on("LARP_DSP_REAL_FFT");
             if on {
                 tracing::info!("audio DSP: reverb transforms as half-size real transforms (LARP_DSP_REAL_FFT=1)");
             }
@@ -724,7 +729,8 @@ pub extern "system" fn XDspActivate(
     }
     let partitions = conv.as_ref().map_or(0, |c| c.partitions() as u32);
     PARTITIONS.fetch_add(partitions, Ordering::Relaxed);
-    let threaded = conv.is_some() && thread::on();
+    // (A test sets `threaded` itself: its other streams compute where they submit.)
+    let threaded = conv.is_some() && !cfg!(test) && thread::on();
     {
         static SAID: AtomicU32 = AtomicU32::new(0);
         if SAID.fetch_add(1, Ordering::Relaxed) < 32 {

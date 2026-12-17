@@ -36,13 +36,14 @@ impl Strips {
 }
 
 /// The switches, read once: `LARP_NO_VIGNETTE`, `LARP_NO_SCREEN_OVERLAY`,
-/// `LARP_NO_SCREEN_GRADIENT`, `LARP_NO_DOF`, each on at `1`.
+/// `LARP_NO_SCREEN_GRADIENT`, `LARP_NO_DOF`, each on at `1` (the standard on/off words;
+/// `LARP_NO_VIGNETTE` is `1` or `tint`, trimmed, or settings.ini's `vignette = off`:
+/// [`vignette`]).
 pub(super) fn asked() -> Strips {
-    static ASKED: std::sync::OnceLock<Strips> = std::sync::OnceLock::new();
     *ASKED.get_or_init(|| {
-        let on = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
+        let on = dilih_core::switch::on;
         Strips {
-            vignette: on("LARP_NO_VIGNETTE"),
+            vignette: vignette() == Vignette::Off,
             overlay: on("LARP_NO_SCREEN_OVERLAY"),
             gradient: on("LARP_NO_SCREEN_GRADIENT"),
             dof: on("LARP_NO_DOF"),
@@ -50,14 +51,65 @@ pub(super) fn asked() -> Strips {
     })
 }
 
-/// `LARP_NO_VIGNETTE=tint`: the vignette's darkening alone is left out (the tint test of
-/// `by_hash/no_vignette.rs`); the radial edge colour behind [`vignette_branch`]'s guard stays.
-/// That block colours the picture by a 1-D ramp sampled at the distance from its own centre
-/// (constants 0x210..0x24c), which may be the focus mode's waves toward what it points at
-/// (player report on 1.2.3, Vignette Off; not confirmed). `1` leaves out both, as before.
-pub(super) fn vignette_tint_only() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_NO_VIGNETTE").is_some_and(|v| v == "tint"))
+static ASKED: std::sync::OnceLock<Strips> = std::sync::OnceLock::new();
+
+/// What is done with the title's vignette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vignette {
+    /// As the title draws it: no program changes.
+    Game,
+    /// Left out: the darkening (the tint test of `by_hash/no_vignette.rs`) and the radial edge
+    /// colour ([`vignette_branch`]).
+    Off,
+    /// `LARP_NO_VIGNETTE=tint`: the darkening alone is left out; the radial edge colour behind
+    /// [`vignette_branch`]'s guard stays. That block colours the picture by a 1-D ramp sampled
+    /// at the distance from its own centre (constants 0x210..0x24c), which may be the focus
+    /// mode's waves toward what it points at (player report on 1.2.3, Vignette Off; not
+    /// confirmed).
+    TintOnly,
+}
+
+/// settings.ini's `vignette = off` (the launcher's row and F10's), given before the first
+/// translation of the run ([`vignette_off_in_settings`]).
+static SETTINGS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says what settings.ini's `vignette` asks for (`off`: the vignette is left out), where
+/// `LARP_NO_VIGNETTE` does not fix it (the variable, set, wins: [`vignette_of`]). Call it before
+/// anything is translated and before the replacement shaders' folder is read: the choice is
+/// read once ([`vignette`]). Whether it came in time; `false` leaves the choice this run
+/// already made.
+pub fn vignette_off_in_settings(off: bool) -> bool {
+    if VIGNETTE.get().is_some() {
+        return false;
+    }
+    SETTINGS_OFF.store(off, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
+/// What this run does with the title's vignette, read once: `LARP_NO_VIGNETTE`, else
+/// settings.ini's `vignette` ([`vignette_off_in_settings`]). Every rule of the vignette's
+/// (here and by hash) and the replacement shaders' folder (`larp-gpu` `shader_replace`) go
+/// by it, so they cannot part.
+pub fn vignette() -> Vignette {
+    *VIGNETTE.get_or_init(|| {
+        let variable = dilih_core::env::var("LARP_NO_VIGNETTE").ok();
+        vignette_of(variable.as_deref(), SETTINGS_OFF.load(std::sync::atomic::Ordering::Relaxed))
+    })
+}
+
+static VIGNETTE: std::sync::OnceLock<Vignette> = std::sync::OnceLock::new();
+
+/// [`vignette`] for `LARP_NO_VIGNETTE`'s value (`None`: not set) and settings.ini's choice.
+/// The variable, set, wins: `1` leaves the vignette out, `tint` its darkening alone (each
+/// trimmed), any other value leaves the title's. Not set, settings.ini's `off` leaves it out.
+pub fn vignette_of(variable: Option<&str>, settings_off: bool) -> Vignette {
+    match variable.map(str::trim) {
+        Some("1") => Vignette::Off,
+        Some("tint") => Vignette::TintOnly,
+        Some(_) => Vignette::Game,
+        None if settings_off => Vignette::Off,
+        None => Vignette::Game,
+    }
 }
 
 /// `s_cbranch_scc1 +83` and the `s_branch +83` that replaces it.
@@ -434,6 +486,32 @@ mod tests {
         assert!(patches(&p, VIGNETTE).is_empty());
         apply(&mut p, DOF);
         assert_eq!(names(&p, &[found[0], found[3]]), ["v_mov_b32"; 2]);
+    }
+
+    /// The vignette's choice: the variable, set, wins over settings.ini's; `1` and `tint` are
+    /// its only words that leave anything out (trimmed: cmd's `set X=1 && ...` stores `"1 "`).
+    #[test]
+    fn the_vignette_goes_by_the_variable_then_by_the_settings_file() {
+        assert_eq!(vignette_of(None, false), Vignette::Game);
+        assert_eq!(vignette_of(None, true), Vignette::Off, "settings.ini's vignette = off");
+        assert_eq!(vignette_of(Some("1"), false), Vignette::Off);
+        assert_eq!(vignette_of(Some(" 1 "), false), Vignette::Off);
+        assert_eq!(vignette_of(Some("tint"), true), Vignette::TintOnly);
+        assert_eq!(vignette_of(Some("0"), true), Vignette::Game, "the variable wins over the file");
+        assert_eq!(vignette_of(Some(""), true), Vignette::Game);
+        assert_eq!(vignette_of(Some("on"), false), Vignette::Game);
+    }
+
+    /// Off takes out both parts of the vignette in a composite and nothing in any other
+    /// program; the darkening alone (`tint`) leaves the radial block's guard to the title.
+    #[test]
+    fn only_off_asks_for_the_radial_guard_and_only_in_a_composite() {
+        let asked = |v: Vignette| Strips { vignette: v == Vignette::Off, ..Strips::default() };
+        assert!(strips_for(b"PS_Composite", asked(Vignette::Off)).vignette);
+        assert!(strips_for(b"PS_LateComposite", asked(Vignette::Off)).vignette);
+        assert!(!strips_for(b"PS_Bloom", asked(Vignette::Off)).vignette);
+        assert!(!strips_for(b"PS_Composite", asked(Vignette::TintOnly)).vignette);
+        assert!(!strips_for(b"PS_Composite", asked(Vignette::Game)).vignette);
     }
 
     fn program(stage: HwStage, words: &[u32]) -> NativeProgram {

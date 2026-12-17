@@ -65,6 +65,12 @@ impl Meter {
     pub(super) fn frame(&mut self, hwnd: HWND) {
         // `LARP_LIVE_FILE`: switches the file changed come in force here, between frames.
         larp_core::live::frame();
+        crate::shader_replace::native_frame();
+        crate::descriptor::words::frame();
+        crate::meshfold::frame();
+        crate::tiledcb::frame();
+        crate::allocators::untouched_frame();
+        crate::lmbpasses::frame();
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
@@ -72,7 +78,9 @@ impl Meter {
             crate::abplace::presented(now, now - before); // `LARP_DRIVE_BENCH`: off the fly, one load
             crate::heartbeat::presented(now, now - before);
             crate::nancount::presented();
+            crate::descriptor::words::presented();
         }
+        crate::drawstats::presented();
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "larp_gpu::frame", token = crate::frame::current(), "present: counted");
         #[cfg(feature = "diagnostics")]
@@ -102,13 +110,17 @@ impl Meter {
         let [cpu, gpu] = [0, 1].map(|i| {
             SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
         });
-        let [copy_ms, copy_mb] = [0, 1].map(|i| {
-            let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
-            PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
-        });
-        let [back_ms, back_mb] = [0, 1].map(|i| {
-            COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
-        });
+        // (`LARP_CARD_STAMP`'s copy line takes the same sums.)
+        let [copy_ms, copy_mb] = {
+            let raw = [0, 1].map(|i| PREPARING[i].swap(0, Ordering::Relaxed));
+            crate::cardstamp::copied(crate::cardstamp::TITLE_MEMORY, raw[0], raw[1]);
+            [raw[0] as f64 / 1e3 / frames, raw[1] as f64 / 1e6 / frames]
+        };
+        let [back_ms, back_mb] = {
+            let raw = [0, 1].map(|i| COPY_BACK[i].swap(0, Ordering::Relaxed));
+            crate::cardstamp::copied(crate::cardstamp::COPY_BACK, raw[0], raw[1]);
+            [raw[0] as f64 / 1e3 / frames, raw[1] as f64 / 1e6 / frames]
+        };
         let dropped_n = crate::draw::take_dropped();
         let dropped = dropped_n as f64 / frames;
         self.plots.taken(&TAKEN_EACH_SECOND);

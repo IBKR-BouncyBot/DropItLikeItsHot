@@ -52,7 +52,7 @@ use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
 pub(crate) fn check() -> bool {
     static CHECK: OnceLock<bool> = OnceLock::new();
     cfg!(feature = "diagnostics")
-        && *CHECK.get_or_init(|| std::env::var_os("LARP_DSTORAGE_CACHE_CHECK").is_some_and(|v| v == "1"))
+        && *CHECK.get_or_init(|| dilih_core::switch::on("LARP_DSTORAGE_CACHE_CHECK"))
 }
 
 /// `LARP_DSTORAGE_HIT_DIRECT` (on unless `0`; from DropItLikeItsHot's
@@ -61,7 +61,7 @@ pub(crate) fn check() -> bool {
 /// the bytes there, instead of into a buffer and copied.
 pub(crate) fn direct() -> bool {
     static DIRECT: OnceLock<bool> = OnceLock::new();
-    *DIRECT.get_or_init(|| std::env::var_os("LARP_DSTORAGE_HIT_DIRECT").is_none_or(|v| v != "0"))
+    *DIRECT.get_or_init(|| dilih_core::switch::on("LARP_DSTORAGE_HIT_DIRECT"))
 }
 
 const MAGIC: &[u8; 16] = b"larp dstorage\0\0\0";
@@ -193,9 +193,7 @@ static STORE: OnceLock<Store> = OnceLock::new();
 /// Keeps decoded results in `dir` (a folder of the cache) across runs. The
 /// store is read on a thread of its own; until it is, nothing is served.
 pub(crate) fn open(dir: PathBuf) {
-    let cap = std::env::var("LARP_DSTORAGE_CACHE_GB")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
+    let cap = dilih_core::switch::num::<u64>("LARP_DSTORAGE_CACHE_GB")
         .unwrap_or(DEFAULT_CAP_GB)
         .saturating_mul(1 << 30);
     let store = Store {

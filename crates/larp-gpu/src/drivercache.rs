@@ -72,7 +72,7 @@ const QUIET_AFTER_WORLD: Duration = Duration::from_secs(120);
 fn quiet_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch_on("LARP_DRIVER_CACHE_QUIET");
+        let on = dilih_core::switch::on("LARP_DRIVER_CACHE_QUIET");
         if on {
             tracing::info!(
                 "driver shader cache: views taken out at quiet times only, at the menu after the warm-up or 120 s into the world (LARP_DRIVER_CACHE_QUIET on by default (=0 turns it off))"
@@ -110,18 +110,14 @@ fn quiet_now() -> bool {
 
 /// Seconds between looks, 0 for none.
 fn every() -> u64 {
-    std::env::var("LARP_DRIVER_CACHE_TRIM")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
+    dilih_core::switch::num::<u64>("LARP_DRIVER_CACHE_TRIM")
         .unwrap_or(DEFAULT_EVERY)
 }
 
 /// `LARP_DRIVER_CACHE_PRESSURE_MB`: available MB under which every view is
 /// taken out again at each look, 0 for never.
 fn low_mb() -> u64 {
-    std::env::var("LARP_DRIVER_CACHE_PRESSURE_MB")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
+    dilih_core::switch::num::<u64>("LARP_DRIVER_CACHE_PRESSURE_MB")
         .unwrap_or(DEFAULT_LOW_MB)
 }
 

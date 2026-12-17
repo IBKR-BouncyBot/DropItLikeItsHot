@@ -96,7 +96,7 @@ unsafe extern "C" {
 /// before every texture. `1`: both. The textures land where they did.
 fn fast() -> (bool, bool) {
     static ASKED: OnceLock<(bool, bool)> = OnceLock::new();
-    *ASKED.get_or_init(|| match std::env::var("LARP_TEXHEAP_FAST").as_deref().map(str::trim) {
+    *ASKED.get_or_init(|| match dilih_core::env::var("LARP_TEXHEAP_FAST").as_deref().map(str::trim) {
         Ok("1") => (true, true),
         Ok("cache") => (true, false),
         Ok("late") => (false, true),
@@ -113,7 +113,7 @@ extern "C" fn may_grow_late(bytes: u64) -> i32 {
 /// from the pools' heaps by best fit (the allocator's `STRATEGY_MIN_MEMORY`).
 fn pack() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_TEXHEAP_PACK").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_TEXHEAP_PACK"))
 }
 
 /// [`heap_of`] for a texture with a heap of its own.
@@ -167,7 +167,7 @@ static ACTIVE_BLOCK: OnceLock<u64> = OnceLock::new();
 /// The size of a heap of the pools' for this run ([`block_for`]).
 pub(crate) fn block(host: &crate::host::Host) -> u64 {
     *ACTIVE_BLOCK.get_or_init(|| {
-        block_for(std::env::var("LARP_TEX_BLOCK_MB").ok().as_deref(), host.video_memory().map(|[b, ..]| b))
+        block_for(dilih_core::env::var("LARP_TEX_BLOCK_MB").ok().as_deref(), host.video_memory().map(|[b, ..]| b))
     })
 }
 

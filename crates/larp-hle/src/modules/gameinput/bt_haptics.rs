@@ -192,16 +192,12 @@ fn ring() -> std::sync::MutexGuard<'static, Option<Ring>> {
 /// The pad's audio buffer length (`LARP_DS_BT_HAPTICS_BUFFER`, 16 to 255, default 48): lower plays sooner and
 /// drops out sooner on a busy radio.
 fn buffer_length() -> u8 {
-    parse_buffer(std::env::var("LARP_DS_BT_HAPTICS_BUFFER").ok().as_deref())
-}
-
-fn parse_buffer(given: Option<&str>) -> u8 {
-    given.and_then(|v| v.trim().parse::<u8>().ok()).filter(|v| *v >= 16).unwrap_or(DEFAULT_BUFFER)
+    dilih_core::switch::num::<u8>("LARP_DS_BT_HAPTICS_BUFFER").filter(|v| *v >= 16).unwrap_or(DEFAULT_BUFFER)
 }
 
 /// The gain over the USB path's (`LARP_DS_BT_HAPTICS_GAIN_DB`, -20 to +20, default 0), linear.
 fn extra_gain() -> f32 {
-    let db = std::env::var("LARP_DS_BT_HAPTICS_GAIN_DB")
+    let db = dilih_core::env::var("LARP_DS_BT_HAPTICS_GAIN_DB")
         .ok()
         .and_then(|v| v.trim().trim_end_matches("dB").trim().trim_start_matches('+').parse::<f32>().ok())
         .filter(|v| v.is_finite())
@@ -764,16 +760,6 @@ mod tests {
         assert_eq!(to_i8(-3.0), -127);
         assert_eq!(to_i8(0.5), 64);
         assert_eq!(to_i8(f32::NAN), 0);
-    }
-
-    #[test]
-    fn the_buffer_length_is_read_in_range() {
-        assert_eq!(parse_buffer(None), 48);
-        assert_eq!(parse_buffer(Some(" 32 ")), 32);
-        assert_eq!(parse_buffer(Some("255")), 255);
-        assert_eq!(parse_buffer(Some("8")), 48);
-        assert_eq!(parse_buffer(Some("300")), 48);
-        assert_eq!(parse_buffer(Some("lots")), 48);
     }
 
     #[test]

@@ -525,7 +525,7 @@ struct State {
 fn keep_pages() -> u32 {
     static PAGES: OnceLock<u32> = OnceLock::new();
     *PAGES.get_or_init(|| {
-        let mb: u64 = std::env::var("LARP_ARENA_KEEP").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let mb: u64 = dilih_core::switch::num::<u64>("LARP_ARENA_KEEP").unwrap_or(0);
         let pages = (mb.min(1 << 20) << 20) / PAGE as u64;
         if pages > 0 {
             tracing::info!(mb, "streamed memory: up to {mb} MB of the arena given back stays committed (LARP_ARENA_KEEP)");

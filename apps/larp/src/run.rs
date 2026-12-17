@@ -26,7 +26,7 @@ pub fn run(
     // data\ where they are missing, as the launcher does (larp_core::seed). The default data folder is the install's own
     // (larp_core::config), where this does nothing; it fills the 1.4 user folder while that is still the one used. The
     // harness and the launcher name their own.
-    if std::env::var_os("LARP_DATA_DIR").filter(|v| !v.is_empty()).is_none()
+    if dilih_core::env::var_os("LARP_DATA_DIR").filter(|v| !v.is_empty()).is_none()
         && let Some(root) = std::env::current_exe().ok().as_deref().and_then(larp_core::seed::install_root)
     {
         for line in larp_core::seed::seed_data(&root.join("data"), &cfg.data_dir) {
@@ -63,9 +63,13 @@ pub fn run(
         let manifest = std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
         let title = larp_hle::runtime::Title::from_manifest(&manifest);
         let storage = cfg.data_subdir(&format!("{:08X}/storage", title.id))?;
-        larp_hle::settings::early_hdr(&larp_hle::runtime::Title { storage, ..title }.settings_file());
+        let settings = larp_hle::runtime::Title { storage, ..title }.settings_file();
+        larp_hle::settings::early_hdr(&settings);
+        // And its `vignette`: Vignette Off is a rule of the translation, chosen once, before the first
+        // program is translated and before the replacement shaders' folder is read.
+        larp_hle::settings::early_vignette(&settings);
     }
-    // Our replacement shaders, before the title starts.
+    // The replacement shaders of a folder the run names (none otherwise), before the title starts.
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     larp_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
@@ -178,7 +182,7 @@ pub fn run(
     // Unset: settings.ini's button_prompts (the F10 menu's Controller page).
     {
         use larp_game::prompts::Style;
-        let prompts_env = std::env::var("LARP_PROMPTS").ok().or_else(|| larp_hle::settings::chosen("button_prompts").map(str::to_owned));
+        let prompts_env = dilih_core::env::var("LARP_PROMPTS").ok().or_else(|| larp_hle::settings::chosen("button_prompts").map(str::to_owned));
         let asked = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
         let bound = larp_hle::modules::gameinput::bound_prompt_keys();
         let choice = prompt_choice(asked.as_deref(), bound.is_some(), larp_hle::modules::gameinput::playstation_pad_present);
@@ -311,7 +315,7 @@ pub fn run(
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
-    crate::hooks::rt_clarity(&hash, image.base());
+    crate::hooks::rt_tuning(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
@@ -624,7 +628,7 @@ impl LoaderLock {
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.
 fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
-    if !std::env::var("LARP_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
+    if dilih_core::switch::on("LARP_TITLE_WATCHDOG") {
         return;
     }
     let Some(flag) = larp_loader::watchdog_quit_flag(base, hash) else {

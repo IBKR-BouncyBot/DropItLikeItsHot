@@ -31,17 +31,12 @@ pub(super) const SEQUENTIAL_SCAN: u32 = 0x0800_0000;
 pub(super) fn buffered() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = asked(std::env::var_os("LARP_FILES_BUFFERED").as_deref());
+        let on = dilih_core::switch::on("LARP_FILES_BUFFERED");
         if on {
             tracing::info!("files: the title's opens for reading go through the file cache (LARP_FILES_BUFFERED=1)");
         }
         on
     })
-}
-
-/// Whether `LARP_FILES_BUFFERED`'s value asks for buffered reads: `1` or `on`.
-fn asked(value: Option<&std::ffi::OsStr>) -> bool {
-    value.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on"))
 }
 
 /// Whether an open with `access` reads and does not write.
@@ -98,16 +93,6 @@ mod tests {
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const WRITE_THROUGH: u32 = 0x8000_0000;
-
-    #[test]
-    fn the_switch_is_off_unless_1_or_on() {
-        assert!(!asked(None));
-        assert!(!asked(Some("0".as_ref())));
-        assert!(!asked(Some("off".as_ref())));
-        assert!(!asked(Some("yes".as_ref())));
-        assert!(asked(Some("1".as_ref())));
-        assert!(asked(Some("ON".as_ref())));
-    }
 
     #[test]
     fn only_reads_lose_no_buffering_and_only_with_the_switch() {

@@ -68,30 +68,19 @@ const MOST_QUEUED: usize = 64;
 /// The most title lists a merged submission holds (`LARP_SUBMIT_AHEAD_MERGE`).
 const MOST_MERGED_LISTS: usize = 64;
 
-/// Whether an opt-in switch's value is on: `1`, `on`, `true`.
-fn opted(var: &str) -> bool {
-    std::env::var(var).is_ok_and(|v| {
-        let v = v.trim();
-        v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
-    })
-}
-
 /// Whether the title's queue calls run on the layer's thread (`LARP_SUBMIT_AHEAD`, on by default
 /// since the 1.3 playtest: a laptop CPU spent 10-20 ms a frame preparing submissions; `=0` turns it off).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        if std::env::var("LARP_SUBMIT_AHEAD").is_ok_and(|v| {
-            let v = v.trim();
-            v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false")
-        }) {
+        if !dilih_core::switch::on("LARP_SUBMIT_AHEAD") {
             return false;
         }
         if !crate::host::late() {
             tracing::warn!("submit ahead (LARP_SUBMIT_AHEAD): needs flights, and LARP_GPU_TIMING is set; off");
             return false;
         }
-        if std::env::var("LARP_SEND_AS_PREPARED").is_ok_and(|v| v.trim() == "1") {
+        if dilih_core::env::var("LARP_SEND_AS_PREPARED").is_ok_and(|v| v.trim() == "1") {
             tracing::warn!("submit ahead (LARP_SUBMIT_AHEAD): not with LARP_SEND_AS_PREPARED=1; off");
             return false;
         }
@@ -107,7 +96,7 @@ pub(crate) fn on() -> bool {
 /// `LARP_SUBMIT_AHEAD_MERGE=1`: calls right behind each other on one queue go as one.
 fn merge() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| opted("LARP_SUBMIT_AHEAD_MERGE"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SUBMIT_AHEAD_MERGE"))
 }
 
 /// A call for the thread.

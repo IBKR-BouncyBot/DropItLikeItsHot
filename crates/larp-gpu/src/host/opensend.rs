@@ -23,7 +23,7 @@ use crate::bufobj::Object;
 /// `LARP_OPEN_SEND_ONCE=1`.
 fn once() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_OPEN_SEND_ONCE").is_ok_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_OPEN_SEND_ONCE"))
 }
 
 /// Since the last [`line`]: sends not made as a repeat in one submission

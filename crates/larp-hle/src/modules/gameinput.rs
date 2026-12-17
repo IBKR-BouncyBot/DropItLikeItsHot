@@ -156,7 +156,7 @@ fn console_release() {
 /// `pad_rumble` (`LARP_RUMBLE`): the pads' motors, on unless `off` (or `0`).
 fn rumble_on() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
-        let given = std::env::var("LARP_RUMBLE").ok().or_else(|| crate::settings::chosen("pad_rumble").map(str::to_owned));
+        let given = dilih_core::env::var("LARP_RUMBLE").ok().or_else(|| crate::settings::chosen("pad_rumble").map(str::to_owned));
         !given.is_some_and(|v| matches!(v.trim(), "off" | "0"))
     });
     *ON
@@ -226,7 +226,7 @@ const HISTORY: usize = 32;
 fn history_len() -> usize {
     static LEN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *LEN.get_or_init(|| {
-        let Some(raw) = std::env::var_os("LARP_INPUT_HISTORY") else {
+        let Some(raw) = dilih_core::env::var_os("LARP_INPUT_HISTORY") else {
             return HISTORY;
         };
         match raw.to_str().and_then(|v| v.trim().parse::<usize>().ok()) {
@@ -643,7 +643,7 @@ fn menu_input(pad: PadState, keys: Vec<KeyState>, view_hold: bool) -> (PadState,
 /// none), e.g. where a mod menu (Kerosene) opens on F7 too.
 fn first_person_key() -> Option<u8> {
     static KEY: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
-    *KEY.get_or_init(|| first_person_key_of(std::env::var("LARP_FIRST_PERSON_KEY").ok().as_deref()))
+    *KEY.get_or_init(|| first_person_key_of(dilih_core::env::var("LARP_FIRST_PERSON_KEY").ok().as_deref()))
 }
 
 /// [`first_person_key`] for the variable's text (`None`: unset, F7).
@@ -891,7 +891,7 @@ struct TriggerLog {
 
 impl TriggerLog {
     fn on() -> bool {
-        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LARP_INPUT_LOG").is_some_and(|v| v == "1"));
+        static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| dilih_core::switch::on("LARP_INPUT_LOG"));
         *ON
     }
 
@@ -2233,10 +2233,7 @@ mod menu_share {
 
     static PAGE: LazyLock<Option<&'static Page>> = LazyLock::new(|| {
         // trimmed: cmd keeps the space in `set LARP_TRAINER=1 && larp ...`
-        let on = ["LARP_TRAINER", "DARNER_TRAINER"]
-            .iter()
-            .any(|v| std::env::var(v).is_ok_and(|v| v.trim() == "1"));
-        if on { map() } else { None }
+        if dilih_core::switch::on("LARP_TRAINER") { map() } else { None }
     });
     static BEAT: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
 

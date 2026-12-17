@@ -56,7 +56,7 @@ fn parse(text: &str) -> Option<Bias> {
 /// `LARP_RT_TMIN_BIAS`, read once ([`from_switch`]).
 pub(super) fn bias() -> Option<Bias> {
     static SET: std::sync::OnceLock<Option<Bias>> = std::sync::OnceLock::new();
-    *SET.get_or_init(|| from_switch(std::env::var("LARP_RT_TMIN_BIAS").ok().as_deref()))
+    *SET.get_or_init(|| from_switch(dilih_core::env::var("LARP_RT_TMIN_BIAS").ok().as_deref()))
 }
 
 /// The `TMin` a query traces with: the reference the emitted code follows, for the tests.

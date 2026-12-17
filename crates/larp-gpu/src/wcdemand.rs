@@ -193,7 +193,7 @@ fn keep_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         // On by default since 1.2.3 (PERF-GC-memory, with LARP_MEMORY_SAVER); `0`/`off` turns it off.
-        let on = !std::env::var("LARP_WC_KEEP").is_ok_and(|v| matches!(v.trim(), "0" | "off"));
+        let on = dilih_core::switch::on("LARP_WC_KEEP");
         if on {
             tracing::info!(
                 budget_mb = keep_budget() >> 20,
@@ -221,7 +221,7 @@ fn keep_on() -> bool {
 fn keep_budget() -> usize {
     static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *BUDGET.get_or_init(|| {
-        std::env::var("LARP_WC_KEEP_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(64).min(1 << 16) << 20
+        dilih_core::switch::num::<usize>("LARP_WC_KEEP_MB").unwrap_or(64).min(1 << 16) << 20
     })
 }
 

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 /// (`emit::rules_for`), and modules built only for tests.
 fn left_out(rel: &str) -> bool {
     rel.starts_with("emit/by_hash/")
+        || rel.starts_with("emit/sites/table/")
         || matches!(
             rel,
             "emit/sites/table.rs"
@@ -17,6 +18,9 @@ fn left_out(rel: &str) -> bool {
                 | "emit/f16host_tests.rs"
                 | "emit/user_zero_tests.rs"
                 | "emit/fastfp_tests.rs"
+                | "emit/binding_tests.rs"
+                | "emit/passes_golden_tests.rs"
+                | "emit/lds_fence_tests.rs"
         )
 }
 
@@ -60,11 +64,15 @@ fn files_left_out_exist() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for rel in [
         "emit/by_hash",
+        "emit/sites/table",
         "emit/sites/table.rs",
         "emit/approx_survey.rs",
         "emit/f16host_tests.rs",
         "emit/user_zero_tests.rs",
         "emit/fastfp_tests.rs",
+        "emit/binding_tests.rs",
+        "emit/passes_golden_tests.rs",
+        "emit/lds_fence_tests.rs",
     ] {
         assert!(src.join(rel).exists(), "{rel} is left out in tests/sources.rs but no longer exists");
     }

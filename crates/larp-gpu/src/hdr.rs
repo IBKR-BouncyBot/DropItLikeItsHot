@@ -24,16 +24,8 @@ static HDR_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub fn hdr_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("LARP_HDR").is_ok_and(|v| asked_on(&v))
-            || std::env::var("DARNER_HDR").is_ok_and(|v| asked_on(&v))
+        dilih_core::switch::on("LARP_HDR")
     })
-}
-
-/// Whether a `LARP_HDR` value asks for HDR10: `1`, the spaces around it
-/// left out (a cmd line's `set LARP_HDR=1 && ...` leaves `1 `, which kept
-/// HDR off with nothing said), as `LARP_HDR_PAPER_WHITE` is read.
-fn asked_on(value: &str) -> bool {
-    value.trim() == "1"
 }
 
 /// Whether the swap chain is currently presenting in HDR10 (PQ / BT.2020).
@@ -45,8 +37,7 @@ pub fn hdr_active() -> bool {
 pub fn paper_white() -> f32 {
     static NITS: OnceLock<f32> = OnceLock::new();
     *NITS.get_or_init(|| {
-        std::env::var("LARP_HDR_PAPER_WHITE")
-            .or_else(|_| std::env::var("DARNER_HDR_PAPER_WHITE"))
+        dilih_core::env::var("LARP_HDR_PAPER_WHITE")
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite())
@@ -167,8 +158,7 @@ pub fn display_info() -> Option<[f32; 3]> {
             larp_core::sense::fixed("LARP_HDR", "1", "Windows has the display in SDR, not HDR", "SDR");
             return None;
         }
-        let override_max = std::env::var("LARP_HDR_MAX_NITS")
-            .or_else(|_| std::env::var("DARNER_HDR_MAX_NITS"))
+        let override_max = dilih_core::env::var("LARP_HDR_MAX_NITS")
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())
             .map(|n| n.clamp(200.0, 10_000.0));
@@ -289,16 +279,5 @@ mod tests {
         assert_eq!(m.WhitePoint, [15635, 16450]);
         assert_eq!((m.MaxMasteringLuminance, m.MinMasteringLuminance), (1000, 50));
         assert_eq!((m.MaxContentLightLevel, m.MaxFrameAverageLightLevel), (1000, 600));
-    }
-
-    #[test]
-    fn hdr_is_asked_for_by_1_with_spaces_around_it() {
-        // `set LARP_HDR=1 && larp.exe ...` in cmd leaves `1 `.
-        for v in ["1", "1 ", " 1", "\t1\r\n"] {
-            assert!(asked_on(v), "{v:?} asks for HDR");
-        }
-        for v in ["", "0", " 0 ", "10", "on"] {
-            assert!(!asked_on(v), "{v:?} does not");
-        }
     }
 }

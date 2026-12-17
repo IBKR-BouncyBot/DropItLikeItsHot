@@ -36,6 +36,7 @@ mod allocators;
 mod nancount;
 /// `LARP_AMBIENT_BAND`: the bounce light band (DILIH port, 1.3; off by default).
 mod ambient;
+mod denoise;
 mod gametaa;
 mod askwhy;
 mod texheap;
@@ -45,6 +46,9 @@ pub mod nvprofile;
 mod pix;
 mod posfetch;
 mod made;
+mod meshfold;
+mod tiledcb;
+mod lmbpasses;
 mod heaps;
 mod sparse;
 pub mod cardmem;
@@ -77,6 +81,8 @@ mod texatlas;
 mod place;
 /// `LARP_DRAIN_COUNT=1` (off): what may drain the card, counted (C15-C31 from 1.2).
 mod drains;
+/// `LARP_DRAW_STATS=1` (off): pipeline / root / heap / target switches and same-pipeline runs, per frame.
+mod drawstats;
 mod bufobj;
 /// The title's freed view slots, held back from its pool while lists in flight can name them.
 pub mod slotfree;
@@ -129,6 +135,7 @@ mod fedlead;
 pub mod frame;
 mod finals;
 pub mod cardzones;
+mod cardstamp;
 mod gpuprof;
 // cnf-extras (GPL-3.0-or-later): `LARP_COPY_SLABS=0|report|verify|1` (on by default),
 // `LARP_ONE_MAKER=0|report|1` (on by default) (small host copies from standing heaps; one maker
@@ -302,11 +309,5 @@ pub use watch::{
     title_memory_remapping,
     title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
 };
-
-/// A switch that is on unless its variable is `0` (the DILIH ports' `LARP_*`
-/// switches, on by default).
-pub(crate) fn switch_on(name: &str) -> bool {
-    std::env::var(name).map_or(true, |v| v.trim() != "0")
-}
 
 pub mod hud_layout;

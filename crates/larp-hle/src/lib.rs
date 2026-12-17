@@ -53,10 +53,10 @@ mod registry;
 pub mod rainrange;
 /// `LARP_RECSET_GUARD=report|1` (cnf-extras): the record-set 16-bit overflow guard.
 pub mod recguard;
-/// PR #248's and PR #282's (sov87) ray-tracing tuning, each part off unless asked (`rt_clarity`,
-/// `gi_high_plus`, `LARP_GI_ULTRA_PROBES`) but the GI Ultra guard (`LARP_RT_Q3_NAN_GUARD`, on unless
+/// PR #248's and PR #282's (sov87) ray-tracing tuning, each part off unless asked
+/// (`gi_high_plus`, `LARP_GI_ULTRA_PROBES`) but the GI Ultra guard (`LARP_RT_Q3_NAN_GUARD`, on unless
 /// `=0` since 1.4).
-pub mod rt_clarity;
+pub mod rt_tuning;
 pub mod runtime;
 pub mod settings;
 pub mod spatial_fallback;

@@ -130,7 +130,7 @@ const DEATH_DRIFT: f32 = 50.0;
 const _: () = assert!(size_of::<MEMORY_BASIC_INFORMATION>() == 48);
 
 fn var(name: &str) -> Option<String> {
-    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    dilih_core::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
 /// Set when the fly's lap 1 starts (the first lap marker), for other code
@@ -140,7 +140,7 @@ pub static LAP_STARTED: AtomicBool = AtomicBool::new(false);
 /// `LARP_DRIVE_BENCH=1`. Read once.
 pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| var("LARP_DRIVE_BENCH").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_DRIVE_BENCH"))
 }
 
 /// The run's settings, from the switches.
@@ -187,8 +187,8 @@ fn plan() -> Plan {
         speed: number("LARP_DRIVE_SPEED", 20.0, 0.1, 200.0),
         step,
         up: number("LARP_DRIVE_UP", 6.0, -100.0, 1000.0),
-        taps: var("LARP_DRIVE_TAPS").is_none_or(|v| v != "0"),
-        god: var("LARP_DRIVE_GOD").is_some_and(|v| v == "1"),
+        taps: dilih_core::switch::on("LARP_DRIVE_TAPS"),
+        god: dilih_core::switch::on("LARP_DRIVE_GOD"),
         boot: Duration::from_secs(number("LARP_DRIVE_BOOT", 600.0, 30.0, 7200.0) as u64),
         dir,
         exit_file,

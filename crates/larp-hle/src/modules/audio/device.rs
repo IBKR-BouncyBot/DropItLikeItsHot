@@ -48,7 +48,7 @@ static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 fn raise_to() -> i64 {
     static AT: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *AT.get_or_init(|| {
-        let ms = std::env::var("LARP_AUDIO_DEVICE_MS").ok().and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
+        let ms = dilih_core::switch::num::<i64>("LARP_AUDIO_DEVICE_MS").unwrap_or(0);
         ms.clamp(0, 200) * 10_000
     })
 }

@@ -94,6 +94,8 @@ pub struct Bools {
     born: Vec<usize>,
     ids: Map<Atom, u32>,
     overflow: bool,
+    /// The most nodes the table holds ([`MAX_NODES`] unless [`Self::with_room`] raised it).
+    room: usize,
 }
 
 /// The tables below have small integer keys; SipHash dominated run time.
@@ -155,7 +157,16 @@ impl Bools {
             born: Vec::new(),
             ids: Map::default(),
             overflow: false,
+            room: MAX_NODES,
         }
+    }
+
+    /// The table with room for `nodes` nodes, if that is more than it has: for a caller that
+    /// builds many more conditions on a program's than its structure needed (the ray-query
+    /// sites' checks of a program with dozens of walks).
+    pub(crate) fn with_room(mut self, nodes: usize) -> Self {
+        self.room = self.room.max(nodes);
+        self
     }
 
     /// An empty table that has a variable for each atom of `self`, a later atom nearer
@@ -178,6 +189,7 @@ impl Bools {
             born: self.born.clone(),
             ids: self.ids.clone(),
             overflow: self.overflow,
+            room: self.room,
         }
     }
 
@@ -247,7 +259,7 @@ impl Bools {
         if let Some(&b) = self.unique.get(&(v, lo, hi)) {
             return b;
         }
-        if self.nodes.len() >= MAX_NODES {
+        if self.nodes.len() >= self.room {
             // The caller fails once it sees `overflow`.
             self.overflow = true;
             return Bool::FALSE;

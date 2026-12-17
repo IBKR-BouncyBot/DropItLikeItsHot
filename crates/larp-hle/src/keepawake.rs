@@ -14,11 +14,6 @@
 //! only while the game asks (cutscenes); this one is held for the whole run.
 //! From the earlier DILIH runtime (`DILIH_KEEP_AWAKE`, on there).
 
-/// Whether the switch asks for it: `1`, as every new switch.
-fn wanted(value: Option<&str>) -> bool {
-    value.map(str::trim) == Some("1")
-}
-
 /// The request held; let go when dropped.
 #[derive(Debug)]
 pub struct Awake {
@@ -42,7 +37,7 @@ unsafe impl Send for Awake {}
 /// guard is dropped; `None` unless `LARP_KEEP_AWAKE=1`, or when nothing
 /// could be asked (said in the log).
 pub fn hold() -> Option<Awake> {
-    if !wanted(std::env::var("LARP_KEEP_AWAKE").ok().as_deref()) {
+    if !dilih_core::switch::on("LARP_KEEP_AWAKE") {
         return None;
     }
     let awake = request().or_else(thread_state);
@@ -120,15 +115,6 @@ impl Drop for Awake {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn off_unless_asked() {
-        assert!(!wanted(None));
-        assert!(!wanted(Some("")));
-        assert!(!wanted(Some("0")));
-        assert!(!wanted(Some("on")));
-        assert!(wanted(Some("1")) && wanted(Some(" 1")));
-    }
 
     /// A request is made and let go (Windows takes it from any process, no rights needed).
     #[test]

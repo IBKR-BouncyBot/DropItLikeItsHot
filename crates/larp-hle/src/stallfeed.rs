@@ -76,7 +76,7 @@ pub fn our_waits_from(f: fn() -> bool) {
 /// Starts the watcher if `LARP_FEED_ON_STALL` is set, for the title's
 /// watchdog heartbeat at `heartbeat` (`larp_loader::watchdog_heartbeat`).
 pub fn start(heartbeat: usize) {
-    let Some(mode) = parse(std::env::var("LARP_FEED_ON_STALL").ok().as_deref()) else {
+    let Some(mode) = parse(dilih_core::env::var("LARP_FEED_ON_STALL").ok().as_deref()) else {
         return;
     };
     if heartbeat == 0 || STARTED.swap(1, Relaxed) != 0 {

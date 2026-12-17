@@ -19,8 +19,7 @@ namespace Larp
             Seed.Data(install, data, Seed.BuiltInIni());
             Settings.Pull(store, opts, ini);
             Defaults.ResetOnce(store, opts);
-            Coherent.Fix(store, card);
-            Settings.Hold(opts, store);
+            Coherent.Says(store, card);
             store.Save();
             Settings.Push(store, opts, ini);
             return ini;
@@ -80,14 +79,13 @@ namespace Larp
                 string freshIni = FirstStart(fresh, opts, null, freshData, card);
                 Store freshAgain = Store.Load();
                 Same("fresh install: Developer mode off", Settings.Dev(freshAgain) + " " + (Settings.FurtherOn(freshAgain, "DEV") == null) + " " + Env(freshAgain, opts).Contains("LARP_DEV"), "False True False");
-                Same("fresh install: no held row offered", Array.Exists(opts, o => o.Held != null && o.Disabled == null).ToString(), "False");
+                Same("fresh install: no row greyed out", Array.Exists(opts, o => o.Disabled != null && o.Key != "posfetch" && o.Key != "hdr_tonemap").ToString(), "False");
                 string written = File.ReadAllText(freshIni);
                 Same("fresh install: settings.ini has no DEV", (written.IndexOf("LARP_DEV", StringComparison.OrdinalIgnoreCase) < 0 && !System.Text.RegularExpressions.Regex.IsMatch(written, @"(?im)^\s*dev\s*=")).ToString(), "True");
                 Same("fresh install: the built-in settings.ini has no DEV", ((Seed.BuiltInIni() ?? "").IndexOf("LARP_DEV", StringComparison.OrdinalIgnoreCase) < 0).ToString(), "True");
             }
             finally
             {
-                Settings.Hold(opts, new Store());   // the held rows as a player's run has them, for any test after
                 try { Directory.Delete(Store.Dir, true); } catch (IOException) { }
                 try { Directory.Delete(top, true); } catch (IOException) { }
             }

@@ -2,10 +2,12 @@
 
 HLSL of our own for title programs whose translation is the wrong shape: written by hand, or made from
 the translation (below, "From a translation"). Each file here,
-`<hash>.<stage>.hlsl`, compiles to `target/shader-replace/<hash>.<stage>.dxil`; every run uses the compiled
-container in place of the translator's code for that program. The layer finds that folder from its executable's
-place (or `shader-replace` beside it, a distribution's), and `LARP_SHADER_REPLACE=<folder, as a Windows path>`
-names another. The mechanism, the folder's lookup and what it checks: `crates/larp-gpu/src/shader_replace.rs`.
+`<hash>.<stage>.hlsl`, compiles to `target/shader-replace/<hash>.<stage>.dxil`; a run that names the compiled
+folder (`LARP_SHADER_REPLACE=<folder, as a Windows path>`) uses the container in place of the translator's code
+for that program. **Research only since the rework (owner, 2026-12-15):** no package holds these files, and a
+run that names no folder reads none (no folder is looked for beside the executable). What a file fixes becomes a
+rule of the translator keyed by the program's hash (`docs/dev/NATIVE-RULES.md`), and the file is then the third
+arm of that rule's comparison. The mechanism, the folder's lookup and what it checks: `crates/larp-gpu/src/shader_replace.rs`.
 
 - `<hash>`: the program's 16 lower-case hex digits as the layer's log prints them (`hash=` in "first bind",
   "shader translated").

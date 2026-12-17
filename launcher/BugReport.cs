@@ -143,7 +143,7 @@ namespace Larp
         {
             StringBuilder s = new StringBuilder();
             s.AppendLine("Made: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"));
-            s.AppendLine("Developer mode: " + (dev ? "ON (LARP_DEV=1: every settings guard off)" : "off"));
+            s.AppendLine("Developer mode: " + (dev ? "ON (LARP_DEV=1: test switches known to break the game take effect)" : "off"));
             s.AppendLine("Launcher: " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
             try { if (buildTxt != null && File.Exists(buildTxt)) s.AppendLine("Build: " + File.ReadAllLines(buildTxt)[0]); } catch (Exception) { }
             s.AppendLine("larp.exe: " + (larp ?? "not found"));

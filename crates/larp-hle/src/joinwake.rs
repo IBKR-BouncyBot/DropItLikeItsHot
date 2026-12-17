@@ -83,7 +83,7 @@ fn refused(mode: Mode, locked: bool) -> Mode {
 
 /// `LARP_JOIN_WAKE` as it runs ([`refused`]).
 fn requested() -> Mode {
-    let mode = asked(std::env::var("LARP_JOIN_WAKE").ok().as_deref());
+    let mode = asked(dilih_core::env::var("LARP_JOIN_WAKE").ok().as_deref());
     if !mode.wakes() {
         return mode;
     }
@@ -546,10 +546,7 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     if !unsafe { verify_pools(base) } {
         return;
     }
-    if let Some(v) = std::env::var("LARP_JOIN_WAKE_MS")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-    {
+    if let Some(v) = dilih_core::switch::num::<u64>("LARP_JOIN_WAKE_MS") {
         MARK_MS.store(v.clamp(1, 1000), Relaxed);
     }
     let (t0, i0) = (tsc(), Instant::now());

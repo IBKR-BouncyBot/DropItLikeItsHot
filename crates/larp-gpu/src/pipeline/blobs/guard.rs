@@ -72,7 +72,7 @@ fn guard_on() -> bool {
     *ON.get_or_init(|| {
         let (on, why) = guard_for(
             crate::vendor::vendor(),
-            std::env::var("LARP_COMPILER_GUARD").ok().as_deref(),
+            dilih_core::env::var("LARP_COMPILER_GUARD").ok().as_deref(),
         );
         tracing::info!(
             "compiler guard: {} ({why}): a fault in the driver's shader compiler {}",
@@ -124,7 +124,7 @@ enum CompileLog {
 fn compile_log() -> &'static CompileLog {
     static LOG: OnceLock<CompileLog> = OnceLock::new();
     LOG.get_or_init(|| {
-        let Ok(raw) = std::env::var("LARP_LOG_PIPELINE_COMPILE") else {
+        let Ok(raw) = dilih_core::env::var("LARP_LOG_PIPELINE_COMPILE") else {
             return CompileLog::Off;
         };
         let v = raw.trim();

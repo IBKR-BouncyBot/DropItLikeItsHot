@@ -128,7 +128,7 @@ mod on {
     /// count, so it reads high) against all of them. Off: no clock reads.
     fn stages() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var("LARP_DSTORAGE_STAGES").is_ok_and(|v| v.trim() == "1"))
+        *ON.get_or_init(|| dilih_core::switch::on("LARP_DSTORAGE_STAGES"))
     }
 
     static CPU_NS: AtomicU64 = AtomicU64::new(0);

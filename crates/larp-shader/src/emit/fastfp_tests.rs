@@ -56,9 +56,8 @@ const MAD: u16 = 0x141;
 const FMA: u16 = 0x14B;
 const MED3: u16 = 0x157;
 
-/// The DXIL and the `dx.op`s of a compute program that loads its four root constants into
-/// v1..v4, runs `body` and stores v1, with `LARP_FAST_FP` on (`fast`) or off.
-fn lowered(body: &[u32], fast: bool) -> (Vec<u8>, Vec<String>) {
+/// The compute program [`lowered`] lowers: its four root constants in v1..v4, `body`, v1 stored.
+pub(super) fn native(body: &[u32]) -> NativeProgram {
     let mut words = vec![
         0xBE85_0380, // s_mov_b32 s5, 0
         0xF408_0202, // s_load_dwordx4 s[8:11], s[4:5], 0
@@ -71,7 +70,7 @@ fn lowered(body: &[u32], fast: bool) -> (Vec<u8>, Vec<String>) {
     words.extend_from_slice(body);
     words.extend([0xE070_0000, 0x8002_0100, S_ENDPGM]); // buffer_store_dword v1, off, s[8:11], 0
     let row = |root, sgprs, user_data, slot| RootParam { root, table_offset_dwords: 0, sgprs, base_register: 0, user_data, slot };
-    let native = NativeProgram {
+    NativeProgram {
         stage: HwStage::Cs,
         wave64: false,
         vgprs: 8,
@@ -89,7 +88,20 @@ fn lowered(body: &[u32], fast: bool) -> (Vec<u8>, Vec<String>) {
         io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
         code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         postfx: Vec::new(),
-    };
+    }
+}
+
+/// The DXIL and the `dx.op`s of a compute program that loads its four root constants into
+/// v1..v4, runs `body` and stores v1, with `LARP_FAST_FP` on (`fast`) or off. The switches
+/// turned on by default after it are off unless the test sets one
+/// (`levers::before_candidates_2`): these tests are about this switch.
+fn lowered(body: &[u32], fast: bool) -> (Vec<u8>, Vec<String>) {
+    super::levers::before_candidates_2(|| lowered_now(body, fast))
+}
+
+/// [`lowered`] with every other switch as the run has it.
+fn lowered_now(body: &[u32], fast: bool) -> (Vec<u8>, Vec<String>) {
+    let native = native(body);
     let p = ir::build(&native.code, false, native.vgprs).expect("ir::build");
     let st = structure::structure(&p).expect("structure");
     let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
@@ -121,7 +133,7 @@ fn count(ops: &[String], name: &str) -> usize {
 
 /// The programs [`OFF_1_4_1`] was taken of: one of each lowering the switch changes, then
 /// `RANDOM` random sequences of float operations.
-fn programs() -> Vec<Vec<u32>> {
+pub(super) fn programs() -> Vec<Vec<u32>> {
     let mut out: Vec<Vec<u32>> = vec![
         vec![vop2(ADD, 1, V1, 2)],
         vec![vop2(SUB, 1, V1, 2), vop2(MUL, 1, V1, 3)],
@@ -306,4 +318,150 @@ fn legacy_multiply_is_a_plain_product_unless_guarded() {
     // So in a program that tests a float's class.
     let class = vopc(CMP_CLASS, V1, 2);
     assert!(!plain(&[class, vop2(MUL_LEGACY, 1, V1, 2)], &[class, vop2(MUL, 1, V1, 2)]));
+}
+
+/// `LARP_DENOISER_EXACT_MUL` (on by default): in the denoisers larp-more-better keeps on its
+/// exact multiply (here `CS_Disocclusion`, `CS_UpdateHistory` and the sun shadow mask's
+/// `CS_DenoiseShadowMaskLDSPacked`) a legacy multiply of two values the program reads keeps the
+/// console's guard under `LARP_FAST_FP`; `=0` gives them the plain product as before, and any
+/// other program has the plain product either way. Off, the translation is the one from before
+/// the switch, and the rules digest of every program is too.
+#[test]
+fn denoisers_keep_the_consoles_legacy_multiply() {
+    use crate::emit::by_hash::{TEST_DENOISER_EXACT_MUL, denoiser_exact_mul_of, enter_hash};
+    const OTHER: u64 = 0x0123_4567_89ab_cdef;
+    let sound = [0x488b_12f5_81b3_7bfc, 0x6fad_2980_c277_4c90, 0x0ea6_fac3_8d09_6770];
+    let with = |hash: u64, on: bool, fast: bool, body: &[u32]| {
+        let _hash = enter_hash(hash);
+        let was = TEST_DENOISER_EXACT_MUL.replace(Some(on));
+        let dxil = lowered(body, fast).0;
+        TEST_DENOISER_EXACT_MUL.set(was);
+        dxil
+    };
+    let (legacy, mul) = ([vop2(MUL_LEGACY, 1, V1, 2)], [vop2(MUL, 1, V1, 2)]);
+    for h in sound {
+        assert_ne!(with(h, true, true, &legacy), with(h, true, true, &mul), "{h:016x}: guarded");
+        assert_eq!(with(h, false, true, &legacy), with(h, false, true, &mul), "{h:016x}: =0, the plain product");
+        assert_eq!(with(h, false, true, &legacy), with(0, true, true, &legacy), "{h:016x}: =0, as before the switch");
+        // Without `LARP_FAST_FP` the multiply is the guarded one anyway; the switch changes nothing.
+        assert_eq!(with(h, true, false, &legacy), with(h, false, false, &legacy), "{h:016x}: fast fp off");
+        let only = |on: bool, fast: bool| {
+            let was = (TEST_DENOISER_EXACT_MUL.replace(Some(on)), crate::emit::TEST_FAST_FP.replace(Some(fast)));
+            let r = denoiser_exact_mul_of(h);
+            TEST_DENOISER_EXACT_MUL.set(was.0);
+            crate::emit::TEST_FAST_FP.set(was.1);
+            r
+        };
+        assert_eq!((only(true, true), only(false, true), only(true, false)), (true, false, false), "{h:016x}: keyed only when it acts");
+    }
+    assert_eq!(with(OTHER, true, true, &legacy), with(OTHER, true, true, &mul), "another program: the plain product");
+    assert_eq!(with(OTHER, true, true, &legacy), with(OTHER, false, true, &legacy), "another program: the switch changes nothing");
+    let was = (TEST_DENOISER_EXACT_MUL.replace(Some(true)), crate::emit::TEST_FAST_FP.replace(Some(true)));
+    assert!(!denoiser_exact_mul_of(OTHER) && !denoiser_exact_mul_of(0));
+    TEST_DENOISER_EXACT_MUL.set(was.0);
+    crate::emit::TEST_FAST_FP.set(was.1);
+}
+
+/// `LARP_LMB_FLM3` in a program that tests a float's class: held back (the translation of a
+/// run without the pass) with `LARP_LMB_FLM3_CLASS=0`; on (the default), it makes the legacy product of
+/// two values the program reads the plain product; a factor that may be an infinity keeps
+/// its guard with it too.
+#[test]
+fn flm3_reaches_a_program_with_a_class_test_only_when_asked() {
+    use crate::emit::bitcode::opt::lmb;
+    let with = |passes: u8, class: bool, body: &[u32]| {
+        lmb::TEST_PASSES.set(Some(passes));
+        lmb::TEST_FLM3_CLASS.set(Some(class));
+        let dxil = lowered(body, true).0;
+        lmb::TEST_FLM3_CLASS.set(None);
+        lmb::TEST_PASSES.set(None);
+        dxil
+    };
+    let class = vopc(CMP_CLASS, V1, 2);
+    let (legacy, mul) = ([class, vop2(MUL_LEGACY, 1, V1, 2)], [class, vop2(MUL, 1, V1, 2)]);
+    let off = with(0, false, &legacy);
+    assert_eq!(with(lmb::FLM3, false, &legacy), off, "held back without the switch");
+    assert_eq!(with(0, true, &legacy), off, "the switch alone does nothing");
+    let on = with(lmb::FLM3, true, &legacy);
+    assert_ne!(on, off);
+    assert_eq!(on, with(lmb::FLM3, true, &mul), "the plain product");
+    // A logarithm may be an infinity: guarded as before, on the one factor that may be.
+    let log = [class, vop1(LOG, 2, V2), vop2(MUL_LEGACY, 1, V1, 2)];
+    assert_ne!(with(lmb::FLM3, true, &log), with(lmb::FLM3, true, &[class, vop1(LOG, 2, V2), vop2(MUL, 1, V1, 2)]));
+    // A plain twin (`LARP_LMB_PASSES_LIVE`) is the translation without either.
+    lmb::TEST_PASSES.set(Some(lmb::FLM3));
+    lmb::TEST_FLM3_CLASS.set(Some(true));
+    let twin = lmb::without(|| lowered(&legacy, true).0);
+    lmb::TEST_FLM3_CLASS.set(None);
+    lmb::TEST_PASSES.set(None);
+    assert_eq!(twin, off);
+}
+
+/// `LARP_SHIFTED_RAW` (on by default): three dword reads of one record through a raw view
+/// that begins early share one bounded base (two `UMin`s for the three, where each had its
+/// own), and the translation with the switch off is the one from before it.
+#[test]
+fn shifted_raw_bounds_a_records_base_once() {
+    // buffer_load_dword v5/v6/v7, v2, s[8:11], 0 offen offset:0/4/8; v1 = v5 + v6 + v7
+    let body = [
+        0xE030_1000, 0x8002_0502, 0xE030_1004, 0x8002_0602, 0xE030_1008, 0x8002_0702,
+        vop2(ADD, 1, 256 + 5, 6), vop2(ADD, 1, V1, 7),
+    ];
+    let with = |on: bool| {
+        let was = super::levers::TEST_SHIFTED_RAW.replace(Some(on));
+        let r = lowered(&body, true);
+        super::levers::TEST_SHIFTED_RAW.set(was);
+        r
+    };
+    let (off, off_ops) = with(false);
+    let (on, on_ops) = with(true);
+    assert_eq!(lowered(&body, true).0, off, "off is the translation as it was");
+    assert_ne!(on, off);
+    // (the run's environment leaves the switch unset; no pass of `opt::lmb` reaches these reads)
+    let unset = {
+        use crate::emit::bitcode::opt::lmb;
+        let was = lmb::TEST_PASSES.replace(Some(0));
+        let r = lowered_now(&body, true).0;
+        lmb::TEST_PASSES.set(was);
+        r
+    };
+    assert_eq!(unset, on, "on by default");
+    assert_eq!(count(&off_ops, "rawBufferLoad.f32"), count(&on_ops, "rawBufferLoad.f32"));
+    assert_eq!(count(&off_ops, "binary.i32"), count(&on_ops, "binary.i32") + 1, "one bound per read, against two for the record");
+}
+
+/// `LARP_NATIVE_CLASS_TESTS` (`bitcode/class_test.rs`): a class test of a constant mask (v2 set
+/// from a literal) is the spans' compares with the switch on, the general test with it off (the
+/// same bytes as with the switch never read), and validates either way. A mask held in a
+/// register the code loads (v2 from a root constant) keeps the general test.
+#[test]
+fn class_tests_of_a_known_mask_are_spans() {
+    const MOV: u16 = 0x001;
+    const CNDMASK: u16 = 0x001;
+    let with = |on: Option<bool>, body: &[u32]| {
+        let was = crate::emit::TEST_CLASS_TESTS.replace(on);
+        let out = lowered(body, false);
+        crate::emit::TEST_CLASS_TESTS.set(was);
+        out
+    };
+    let validate = |dxil: &[u8]| {
+        if let Ok(mut v) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
+            let mut copy = dxil.to_vec();
+            v.validate(&mut copy).expect("DXIL validation failed");
+        }
+    };
+    for mask in [0x003u32, 0x204, 0x207, 0x1F8, 0x060, 0x001, 0x200, 0x2AA, 0x3FF, 0] {
+        // v_mov_b32 v2, mask; v_cmp_class_f32 vcc, v1, v2; v_cndmask_b32 v1, 0, v3, vcc
+        let body = [vop1(MOV, 2, 255), mask, vopc(CMP_CLASS, V1, 2), vop2(CNDMASK, 1, K0, 3)];
+        let (unset, _) = with(None, &body);
+        let (off, _) = with(Some(false), &body);
+        let (on, _) = with(Some(true), &body);
+        assert_eq!(off, unset, "mask {mask:#x}");
+        assert_ne!(on, off, "mask {mask:#x}");
+        assert!(on.len() < off.len(), "mask {mask:#x}: {} -> {} bytes", off.len(), on.len());
+        validate(&on);
+        validate(&off);
+    }
+    let loaded = [vopc(CMP_CLASS, V1, 2), vop2(CNDMASK, 1, K0, 3)];
+    assert_eq!(with(Some(true), &loaded).0, with(Some(false), &loaded).0);
 }

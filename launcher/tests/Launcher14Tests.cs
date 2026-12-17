@@ -175,7 +175,7 @@ namespace Larp
             Same("defaults: the console's", Defaults.Of(fps, new Store()) + " " + Defaults.Of(up, new Store()) + " " + Defaults.Of(Array.Find(opts, o => o.Key == "raytracing"), new Store()), "60 performance auto");
             Store moved = Stored("fps", "120", "upscaler_mode", "quality", "hud_scale", "125%");
             Same("defaults: dots", Defaults.Moved(fps, moved) + " " + Defaults.Moved(up, moved) + " " + Defaults.Moved(fps, new Store()), "True True False");
-            Same("defaults: a held row has no dot", Defaults.Moved(Array.Find(opts, o => o.Key == "gradient"), Stored("gradient", "off")).ToString(), "False");
+            Same("defaults: screen gradient off has its dot (no row is held)", Defaults.Moved(Array.Find(opts, o => o.Key == "gradient"), Stored("gradient", "off")).ToString(), "True");
             List<string> reset = Defaults.ResetPage(moved, Settings.In(opts, Group.FrameGen));
             Same("defaults: Reset page", string.Join(",", reset.ToArray()) + " " + moved.Get("fps", "") + " " + moved.Get("upscaler_mode", "") + " " + moved.Get("hud_scale", ""), "Frame rate cap 60 quality 125%");
             // The tiers, the Low-end button and the small-card question are gone.
@@ -189,12 +189,34 @@ namespace Larp
             Same("greyed: RR with DLSS", why("rr", Stored("upscaler", "dlss")), "(active)");
             Same("greyed: RR model, RR off", why("rr_model", Stored("upscaler", "dlss", "rr", "off")), "Ray Reconstruction is off.");
             Same("greyed: render scale with an upscaler", why("taa_scale", new Store()).StartsWith("the Upscaler is NVIDIA DLSS") + " " + why("taa_scale", Stored("upscaler", "off")), "True (active)");
-            Same("greyed: tone mapper without HDR", why("hdr_tonemap", new Store()) + " " + why("hdr_tonemap", Stored("hdr", "on")), "HDR is off. (active)");
+            // The tone mapper's files are in no package (rule of 2026-12-15): greyed out with HDR on or off, coming back
+            // later; with them (a research folder) only HDR off greys it out.
+            if (!ToneMapper.Available())
+                Same("greyed: tone mapper not in this version", why("hdr_tonemap", new Store()) + " | " + why("hdr_tonemap", Stored("hdr", "on")), ToneMapper.Later + " | " + ToneMapper.Later);
+            Same("tone mapper: later, in plain words", ToneMapper.Later.Contains("coming back in a later version").ToString(), "True");
+            {
+                Opt toneMapper = Array.Find(opts, o => o.Key == "hdr_tonemap");
+                Opt withFiles = new Opt(toneMapper.Group, toneMapper.Key, toneMapper.Label, toneMapper.Otherwise, toneMapper.Values, toneMapper.Names, toneMapper.Hint) { Idle = toneMapper.Idle };
+                Func<Store, string> active = st => HelpText.Why(withFiles, st) ?? "(active)";
+                Same("greyed: tone mapper with its files, without HDR", active(new Store()) + " " + active(Stored("hdr", "on")), "HDR is off. (active)");
+                string dir = Path.Combine(Path.GetTempPath(), "larp-tonemap-files-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(dir);
+                try
+                {
+                    string none = ToneMapper.FilesIn(dir).ToString();
+                    File.WriteAllText(Path.Combine(dir, "0123456789abcdef.pixel.dxil"), "");
+                    File.WriteAllText(Path.Combine(dir, "0123456789abcdef.pixel.hdr.hlsl"), "");
+                    string others = ToneMapper.FilesIn(dir).ToString();
+                    File.WriteAllText(Path.Combine(dir, "0123456789abcdef.pixel.hdr.dxil"), "");
+                    Same("tone mapper: files", none + " " + others + " " + ToneMapper.FilesIn(dir) + " " + ToneMapper.FilesIn(dir + "-missing"), "False False True False");
+                }
+                finally { Directory.Delete(dir, true); }
+            }
             Same("greyed: HUD rows at 16:9", why("hud_scale", Stored("resolution", "2560x1440")).StartsWith("the Resolution is 16:9") + " " + why("hud_scale", Stored("resolution", "3440x1440")), "True (active)");
             // The frame rate cap works with Cap pacing only; Off (the default since 1.4.1) and Smooth are uncapped.
             Same("greyed: frame rate cap with Off, Smooth", why("fps", new Store()) + " " + why("fps", Stored("pacing", "smooth")) + " " + why("fps", Stored("pacing", "cap")), Settings.FpsNeedsCap + " " + Settings.FpsNeedsCap + " (active)");
             Same("pacing: Off by default, settings.ini's frame_pacing", Settings.Value(new Store(), opts, "pacing") + " " + Array.Find(opts, o => o.Key == "pacing").Ini + " " + string.Join(",", Array.Find(opts, o => o.Key == "pacing").Values), "off frame_pacing off,smooth,cap");
-            Same("rt clarity: off by default (1.4.1), crisp a choice", Settings.Value(new Store(), opts, "rt_clarity") + " " + Array.Find(opts, o => o.Key == "rt_clarity").Ini + " " + string.Join(",", Array.Find(opts, o => o.Key == "rt_clarity").Values), "off rt_clarity crisp,off");
+            Same("rt clarity: no row (removed)", (Array.Find(opts, o => o.Key == "rt_clarity" || o.Ini == "rt_clarity") == null).ToString(), "True");
             // The help says why first; a greyed row's value still goes to the game (unlike a held one).
             string w, summary, rest;
             List<string> lines;
@@ -278,14 +300,13 @@ namespace Larp
                 Touch(Path.Combine(root, @"game\shaders.rpf"), "", 0);
                 string larp = Path.Combine(root, @"pkg\bin\larp.exe");
                 Touch(larp, "", 0);
-                Touch(Path.Combine(root, @"pkg\bin\shader-replace\0123456789abcdef.pixel.dxil"), "", 0);
                 SystemChecks.Facts f = new SystemChecks.Facts { Card = "NVIDIA GeForce RTX 4070", CardGb = 12, Driver = "32.0.15.6614", DriverDate = new DateTime(2026, 10, 1), Now = new DateTime(2026, 12, 11),
-                    Larp = larp, GameExe = game, ShaderFiles = 1, Heap = "set" };
-                Same("system: base checks", judged(f), "Graphics driver:OK | Game files:OK | Replacement shaders:OK | NVIDIA shader heap:OK");
+                    Larp = larp, GameExe = game, Heap = "set" };
+                Same("system: base checks", judged(f), "Graphics driver:OK | Game files:OK | NVIDIA shader heap:OK");
                 Same("system: all good", SystemChecks.Summary(SystemChecks.Judge(f)), "All good");
                 f.Full = true; f.Hags = 1; f.Present = new List<string> { "Intel(R) UHD Graphics 770", "NVIDIA GeForce RTX 4070" }; f.RamGb = 16; f.CommitGb = 24; f.PageAuto = false;
                 f.Free.Add(new KeyValuePair<string, double>("C:", 12)); f.Overlays = SystemChecks.OverlaysIn(new string[] { "explorer", "RTSS", "Discord" }); f.CacheDir = @"C:\x\cache";
-                Same("system: full checks", judged(f), "Graphics driver:OK | Game files:OK | Replacement shaders:OK | NVIDIA shader heap:OK | GPU scheduling:Warning:hags | Graphics for larp:Warning:gpu | RAM:Warning"
+                Same("system: full checks", judged(f), "Graphics driver:OK | Game files:OK | NVIDIA shader heap:OK | GPU scheduling:Warning:hags | Graphics for larp:Warning:gpu | RAM:Warning"
                     + " | Page file:Warning:pagefile | Free disk:Warning:clean | Overlays:Warning | Controller remappers:OK | Card memory:OK");
                 Same("system: n to fix", SystemChecks.Summary(SystemChecks.Judge(f)), "6 to fix");
                 f.GpuPreference = "GpuPreference=2;"; f.Hags = 2; f.PageAuto = true;
@@ -346,7 +367,9 @@ namespace Larp
                     "True Not known True True True | OK True True False | 2 Checking… | All good");
                 Same("system: no game", judged(new SystemChecks.Facts { Card = "AMD Radeon RX 7900 XTX", GameExe = "" }), "Graphics driver:OK | Game files:Problem:game");
                 Same("system: no card", judged(new SystemChecks.Facts { GameExe = game }), "Graphics driver:Problem | Game files:OK");
-                Same("system: no shader folder", judged(new SystemChecks.Facts { Card = "AMD Radeon RX 7900 XTX", GameExe = game, Larp = larp, ShaderFiles = -1 }).Contains("Replacement shaders:Problem").ToString(), "True");
+                // No replacement shaders is how a package is (native rules); an older version's files left in the folder are said.
+                Same("system: no shader folder", judged(new SystemChecks.Facts { Card = "AMD Radeon RX 7900 XTX", GameExe = game, Larp = larp, ShaderFiles = -1 }).Contains("Replacement shaders").ToString(), "False");
+                Same("system: old shader files", judged(new SystemChecks.Facts { Card = "AMD Radeon RX 7900 XTX", GameExe = game, Larp = larp, ShaderFiles = 306 }).Contains("Replacement shaders:Warning").ToString(), "True");
             }
             finally { Directory.Delete(root, true); }
             Same("system: NVIDIA's driver version", SystemChecks.DriverName("NVIDIA GeForce RTX 4070", "32.0.15.6614") + " " + SystemChecks.DriverName("NVIDIA GeForce RTX 5080", "32.0.16.2147") + " " + SystemChecks.DriverName("AMD Radeon", "31.0.24033.1003"),
@@ -359,6 +382,9 @@ namespace Larp
             File.WriteAllText(hookLog, "x\n2026-12-12T09:00:00Z  WARN larp_gpu::hooks: overlay hooked into the game: Discord (DiscordHook64.dll): its in-game overlay is on\n"
                 + "2026-12-12T09:00:00Z  WARN larp_gpu::hooks: overlay hooked into the game: Steam (GameOverlayRenderer64.dll): x\n");
             Same("system: overlays in the game", string.Join(", ", SystemChecks.Hooked(hookLog).ToArray()) + " | " + SystemChecks.Hooked(null).Count, "Discord, Steam | 0");
+            Same("system: the run a log is of, from its name (#417)", SystemChecks.RunTime(@"C:\x\larp-20261214-182501.log") + "|" + SystemChecks.RunTime(hookLog) + "|" + SystemChecks.RunTime(null), "14 Dec 18:25||");
+            Same("system: the overlay line names the run", SystemChecks.Judge(new SystemChecks.Facts { Card = "NVIDIA GeForce RTX 4070", Full = true, Hooked = new List<string> { "NVIDIA overlay" }, HookedRun = "14 Dec 18:25" }).Find(c => c.Name == "Overlays").Value,
+                "In the last run's game (14 Dec 18:25): NVIDIA overlay.");
             Same("system: an overlay in the game warns", judged(new SystemChecks.Facts { Card = "NVIDIA GeForce RTX 4070", Full = true, Hooked = new List<string> { "Discord" } }).Contains("Overlays:Warning").ToString(), "True");
             Same("system: remappers", string.Join(", ", SystemChecks.RemappersIn(new string[] { "x360ce_x64", "DSX", "joytokey", "BetterJoyForCemu", "antimicrox", "XOutput", "InputMapper", "steam", "notepad" }).ToArray()),
                 "DSX, x360ce, InputMapper, JoyToKey, BetterJoy, XOutput, AntiMicroX");

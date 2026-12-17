@@ -70,7 +70,7 @@ fn by_offset(device: &ID3D12Device) -> Option<&'static ByOffset> {
     static BY_OFFSET: OnceLock<Option<ByOffset>> = OnceLock::new();
     BY_OFFSET
         .get_or_init(|| {
-            if std::env::var("LARP_BYTE_VIEWS").is_ok_and(|v| matches!(v.trim(), "0" | "off")) {
+            if !dilih_core::switch::on("LARP_BYTE_VIEWS") {
                 tracing::info!(
                     "buffer views by byte offset: off (LARP_BYTE_VIEWS=0), every buffer view is made by element"
                 );
@@ -196,7 +196,7 @@ pub(crate) fn srv_at_bytes(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
 ) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var("LARP_SRV_EXACT_OFFSET").is_ok_and(|v| v.trim() == "1")) || element == 0 {
+    if !*ON.get_or_init(|| dilih_core::switch::on("LARP_SRV_EXACT_OFFSET")) || element == 0 {
         return false;
     }
     let Some(by_offset) = by_offset(device) else { return false };

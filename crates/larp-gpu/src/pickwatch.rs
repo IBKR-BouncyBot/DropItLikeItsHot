@@ -72,7 +72,7 @@ pub(crate) fn wanted() -> Option<&'static Watch> {
     static WANTED: OnceLock<Option<Watch>> = OnceLock::new();
     WANTED
         .get_or_init(|| {
-            let text = std::env::var("LARP_WATCH_PICKS").ok()?;
+            let text = dilih_core::env::var("LARP_WATCH_PICKS").ok()?;
             let watch = parse(text.trim());
             match &watch {
                 Some(w) => tracing::debug!(
@@ -154,7 +154,7 @@ pub(crate) fn say_pick(program: &str, table: u64, offset: u32, slot: u32, holds:
 /// they are all 1 or more again.
 pub(crate) fn floats(program: &str, table: u64, values: [f32; 4]) {
     let bits = values.map(f32::to_bits);
-    let below = values.iter().any(|v| !(*v >= 1.0));
+    let below = values.iter().any(|v| *v < 1.0 || v.is_nan());
     let mut said = FLOATS.lock().unwrap_or_else(|e| e.into_inner());
     let said = said.get_or_insert_with(HashMap::new);
     let changed = match (below, said.get(&table)) {

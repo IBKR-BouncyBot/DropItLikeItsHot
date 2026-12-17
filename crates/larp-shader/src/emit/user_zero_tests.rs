@@ -7,10 +7,10 @@ use crate::emit::USER_ZERO;
 use crate::native::{ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource};
 use crate::{io, ir, resource, structure};
 
-const S_ENDPGM: u32 = 0xBF81_0000;
+pub(super) const S_ENDPGM: u32 = 0xBF81_0000;
 
 /// SOP1 `s_mov_b32 sdst, src0`.
-const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+pub(super) const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
     0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
 }
 
@@ -20,19 +20,19 @@ const fn s_load_dwordx4(dst: u8, base: u8) -> [u32; 2] {
 }
 
 /// VOP1 `op vdst, src0` (`src0`: 0..105 = SGPR, 256..511 = VGPR).
-const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+pub(super) const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
     0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
 }
 
 /// MUBUF `buffer_store_dword vdata, off, s[srsrc:srsrc+3], 0 offset:byte_off`.
-const fn buffer_store_dword(vdata: u8, srsrc: u8, byte_off: u16) -> [u32; 2] {
+pub(super) const fn buffer_store_dword(vdata: u8, srsrc: u8, byte_off: u16) -> [u32; 2] {
     [
         0x38 << 26 | 0x1C << 18 | (byte_off as u32 & 0xFFF),
         0x80 << 24 | ((srsrc as u32 >> 2) & 0x1F) << 16 | (vdata as u32) << 8,
     ]
 }
 
-fn lower_native(native: &NativeProgram, outputs: Vec<SigElement>) -> Lowered {
+pub(super) fn lower_native(native: &NativeProgram, outputs: Vec<SigElement>) -> Lowered {
     let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
     let st = structure::structure(&p).expect("structure");
     let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
@@ -53,7 +53,7 @@ fn lower_native(native: &NativeProgram, outputs: Vec<SigElement>) -> Lowered {
 
 /// A compute program that reads its four root constants (user data 0 to 3, row 0) and its
 /// UAV table (user data 4, row 1), and stores to the UAV.
-fn lower_cs() -> Lowered {
+pub(super) fn lower_cs() -> Lowered {
     let mut words = vec![s_mov_b32(5, 0x80)];
     words.extend_from_slice(&s_load_dwordx4(8, 4));
     words.extend((0..4u8).map(|i| vop1(0x001, i + 1, u16::from(i))));
@@ -95,7 +95,7 @@ fn lower_cs_with_user_zero(wanted: bool) -> Lowered {
 /// A pixel program that reads its four root constants (user data 0 to 3, `s0..s3`) and
 /// writes them to its target, lowered on a host that is NVIDIA's (`nvidia`) or not: the
 /// stage and vendor go through `user_zero_wanted` as on a real host.
-fn lower_user_data_ps(nvidia: bool) -> Lowered {
+pub(super) fn lower_user_data_ps(nvidia: bool) -> Lowered {
     // v_mov_b32 v4..v7, s0..s3; exp mrt0 v4, v5, v6, v7 done vm
     let mut words: Vec<u32> = (0..4u8).map(|i| vop1(0x001, 4 + i, u16::from(i))).collect();
     words.extend_from_slice(&[0xF800_180F, 0x0706_0504, S_ENDPGM]);

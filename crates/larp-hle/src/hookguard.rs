@@ -59,7 +59,7 @@ pub(crate) fn parse(v: Option<&str>) -> Mode {
 /// `LARP_HOOK_CATCH`, read once.
 pub fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| parse(std::env::var("LARP_HOOK_CATCH").ok().as_deref()))
+    *MODE.get_or_init(|| parse(dilih_core::env::var("LARP_HOOK_CATCH").ok().as_deref()))
 }
 
 /// Panics caught in hook bodies (all modes).

@@ -22,11 +22,6 @@ use super::super::bitcode::{Attr, pred};
 use crate::gfx10::{Fields, Operand};
 use crate::ir::{Exit, M0, Program, Reg, Value};
 
-/// `LARP_MESH_EXACT`'s value: on unless `0` or `off` (`crate::emit::on_by_default`).
-fn parse(v: Option<&str>) -> bool {
-    crate::emit::on_by_default(v)
-}
-
 #[cfg(test)]
 thread_local! {
     /// The switch on this thread, over the environment (tests).
@@ -43,7 +38,7 @@ pub(super) fn mesh_exact_on() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| parse(std::env::var("LARP_MESH_EXACT").ok().as_deref()))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_MESH_EXACT"))
 }
 
 /// Where the counts are and where the call goes.
@@ -290,13 +285,4 @@ impl Lower<'_> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_switch_is_on_unless_turned_off() {
-        assert!(super::parse(None));
-        assert!(super::parse(Some(" 1 ")));
-        assert!(super::parse(Some("on")));
-        assert!(!super::parse(Some("0")));
-        assert!(!super::parse(Some(" 0 ")));
-        assert!(!super::parse(Some("off")));
-    }
 }

@@ -218,7 +218,7 @@ extern "system" fn written_back(address: usize, len: usize) -> u64 {
 fn writeback_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("LARP_WRITEBACK_SKIP").is_some_and(|v| v == "1");
+        let on = dilih_core::switch::on("LARP_WRITEBACK_SKIP");
         if on {
             tracing::info!("heap events: xmem_cache_writeback_range skipped after its range is announced (LARP_WRITEBACK_SKIP=1)");
         }

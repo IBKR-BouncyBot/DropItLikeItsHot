@@ -59,7 +59,7 @@ pub(crate) const LIVE: u8 = 3;
 pub(crate) fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let text = std::env::var("LARP_RT_STRUCT_CACHE").unwrap_or_default();
+        let text = dilih_core::env::var("LARP_RT_STRUCT_CACHE").unwrap_or_default();
         let mode = match text.trim() {
             "" | "0" | "off" => OFF,
             "report" => REPORT,
@@ -85,14 +85,14 @@ pub(crate) fn mode() -> u8 {
 fn bound() -> u64 {
     static MB: OnceLock<u64> = OnceLock::new();
     *MB.get_or_init(|| {
-        std::env::var("LARP_RT_STRUCT_CACHE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(64)
+        dilih_core::switch::num::<u64>("LARP_RT_STRUCT_CACHE_MB").unwrap_or(64)
     }) << 20
 }
 
 fn age() -> std::time::Duration {
     static SECS: OnceLock<u64> = OnceLock::new();
     std::time::Duration::from_secs(*SECS.get_or_init(|| {
-        std::env::var("LARP_RT_STRUCT_CACHE_SECS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30)
+        dilih_core::switch::num::<u64>("LARP_RT_STRUCT_CACHE_SECS").unwrap_or(30)
     }))
 }
 

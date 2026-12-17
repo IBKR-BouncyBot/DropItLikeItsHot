@@ -96,7 +96,7 @@ static CELL_XY_PACKED: AtomicU64 = AtomicU64::new(u64::MAX);
 /// Whether the point ahead is on (`LARP_CHUNKS_LEAD=0` turns it off).
 fn lead_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_CHUNKS_LEAD").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_CHUNKS_LEAD"))
 }
 
 /// Where a vehicle will be in [`LEAD_S`] seconds at `vel` (m/s), from the

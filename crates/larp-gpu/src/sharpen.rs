@@ -128,7 +128,7 @@ fn parse_mode(text: Option<&str>) -> (Mode, bool) {
 pub fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let text = std::env::var("LARP_SHARPEN_MODE").ok();
+        let text = dilih_core::env::var("LARP_SHARPEN_MODE").ok();
         let (mode, known) = parse_mode(text.as_deref());
         if !known {
             tracing::warn!("LARP_SHARPEN_MODE={}: takes nis or cas; NIS is used", text.unwrap_or_default());

@@ -66,6 +66,8 @@ struct State {
     /// The pass made and not sent: its host list, still open (closed by whoever takes it,
     /// [`close`]).
     ready: Option<Detached>,
+    /// GPU buffer registrations already visible when the worker started.
+    taken_seq: u64,
     /// The frame's pass could not be made after it was counted on: the first submission that
     /// asked makes it itself ([`before`]).
     failed: bool,
@@ -84,6 +86,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     running: false,
     covered: false,
     ready: None,
+    taken_seq: 0,
     failed: false,
     again: false,
 });
@@ -133,17 +136,12 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `LARP_VIEW_PASS_CATCHUP`: on unless `0`, `off` or `false`.
-fn parse_catch_up(value: Option<&str>) -> bool {
-    !matches!(value.map(str::trim), Some(v) if v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"))
-}
-
 /// Whether slots written after the pass's look are caught up (`LARP_VIEW_PASS_CATCHUP`, on
 /// unless `=0`, read once).
 fn catch_up_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = parse_catch_up(std::env::var("LARP_VIEW_PASS_CATCHUP").ok().as_deref());
+        let on = dilih_core::switch::on("LARP_VIEW_PASS_CATCHUP");
         tracing::info!(
             on,
             "view pass ahead: buffer views the title writes after the pass took its look are made, and their memory \
@@ -289,13 +287,13 @@ fn parse(value: Option<&str>) -> (bool, bool) {
 #[inline]
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse(std::env::var("LARP_VIEW_PASS_AHEAD").ok().as_deref()).0 && started())
+    *ON.get_or_init(|| parse(dilih_core::env::var("LARP_VIEW_PASS_AHEAD").ok().as_deref()).0 && started())
 }
 
 /// Whether its line goes with the frame line (`LARP_VIEW_PASS_AHEAD=1`, read once).
 fn said() -> bool {
     static SAID: OnceLock<bool> = OnceLock::new();
-    *SAID.get_or_init(|| parse(std::env::var("LARP_VIEW_PASS_AHEAD").ok().as_deref()).1)
+    *SAID.get_or_init(|| parse(dilih_core::env::var("LARP_VIEW_PASS_AHEAD").ok().as_deref()).1)
 }
 
 /// `LARP_VIEW_PASS_PRIORITY=above` (off; with `LARP_VIEW_PASS_AHEAD=1`): the
@@ -304,7 +302,7 @@ fn said() -> bool {
 /// the title's threads keep every processor busy (LarpCeption 2a03005, which
 /// runs its pass thread so).
 fn raised() -> bool {
-    let on = std::env::var("LARP_VIEW_PASS_PRIORITY").is_ok_and(|v| v.trim() == "above");
+    let on = dilih_core::env::var("LARP_VIEW_PASS_PRIORITY").is_ok_and(|v| v.trim() == "above");
     if on {
         tracing::info!("LARP_VIEW_PASS_PRIORITY=above: the view pass thread runs above normal priority");
     }
@@ -351,6 +349,7 @@ fn serve() {
             }
             st.asked = false;
             st.running = true;
+            st.taken_seq = crate::shadow::taken_seq();
             hold(&st)
         };
         let began = Instant::now();
@@ -525,11 +524,17 @@ pub(crate) fn before_asked() -> Option<Detached> {
         }
     }
     let list = st.ready.take();
+    let taken_seq = st.taken_seq;
     let failed = list.is_none() && std::mem::take(&mut st.failed);
     let heap = hold(&st);
     drop(st);
     let list = match list {
         Some(list) => {
+            // Only the detached pass, while exclusively ours. A buffer
+            // taken since recording may now own a queued window's bytes.
+            if crate::regions::taken_view_guard() && crate::shadow::taken_seq() != taken_seq {
+                list.host().recheck_taken_windows(taken_seq);
+            }
             // `LARP_VIEW_PASS_CATCHUP`: what the title wrote since the pass's look.
             catch_up_at_submit(heap, &list);
             Some(list)
@@ -625,19 +630,9 @@ mod tests {
         crate::object::release(this)
     }
 
-    #[test]
-    fn the_catch_up_is_on_unless_turned_off() {
-        assert!(parse_catch_up(None));
-        assert!(parse_catch_up(Some("")));
-        assert!(parse_catch_up(Some("1")));
-        assert!(!parse_catch_up(Some("0")));
-        assert!(!parse_catch_up(Some(" 0 ")));
-        assert!(!parse_catch_up(Some("off")));
-        assert!(!parse_catch_up(Some("FALSE")));
-    }
 
     fn idle(heap: usize) -> State {
-        State { heap, asked: false, running: false, covered: false, ready: None, failed: false, again: false }
+        State { heap, asked: false, running: false, covered: false, ready: None, taken_seq: 0, failed: false, again: false }
     }
 
     #[test]

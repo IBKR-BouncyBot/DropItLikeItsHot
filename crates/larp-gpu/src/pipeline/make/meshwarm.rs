@@ -21,7 +21,7 @@ use crate::pipeline::host::HostPipeline;
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_MESH_WARM").is_ok_and(|v| v.trim() == "0");
+        let on = dilih_core::switch::on("LARP_MESH_WARM");
         if on {
             tracing::info!("pipelines: mesh pipelines made in play are drawn with once on the worker that made them (LARP_MESH_WARM=1)");
         }

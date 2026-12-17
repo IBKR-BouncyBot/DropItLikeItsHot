@@ -14,6 +14,12 @@ Third-party code shipped by larp:
 - NVIDIA Image Scaling (NVIDIA, MIT): `crates/larp-gpu/src/nis/NIS_Scaler.h`.
 - AMD FidelityFX CAS 1.20190610 (AMD, MIT): `crates/larp-gpu/src/cas/ffx_a.h`, `ffx_cas.h` (`cas/LICENSE.txt`),
   from GPUOpen-Effects/FidelityFX-CAS, unchanged but for `ffx_a.h`'s CPU-only half float tables, cut out (marked there).
+- AMD FidelityFX Denoiser 1.2 (AMD, MIT): `third-party/ffx-denoiser/` (`LICENSE.txt`), the five header files of its
+  reflection denoiser from GPUOpen-Effects/FidelityFX-Denoiser (`ffx-reflection-dnsr/` at commit
+  d7dfecbabe7b9523b14e7b067216e06b86e8d189), unchanged; its common header carries a second MIT notice (Playdead, 2015)
+  for the history clipping function. Three of the five passes of `LARP_OWN_DENOISER` are these. Their bindings and
+  the two passes around them (`crates/larp-gpu/src/denoise/reflections.hlsl`), the denoise table and the hook
+  (`crates/larp-gpu/src/denoise.rs`, `denoise/`, `crates/larp-shader/src/emit/by_hash/denoise.rs`) are ours.
 - `xtask/` (asset-policy check, git hook) is ours, from DropItLikeItsHot.
 - fontdue 0.9.5 (MIT OR Apache-2.0 OR Zlib) with ttf-parser, core_maths and libm (MIT), compiled into larp.exe for
   the overlay's text; the fonts the package ships in `bin\fonts` (Chakra Petch, Inter, JetBrains Mono: SIL OFL 1.1).
@@ -166,6 +172,11 @@ Third-party code shipped by larp:
   and `set_host_min_wave` in `larp-shader`) are ours, from DropItLikeItsHot (branch `fix/larp-refused-pipelines`),
   after a player's report on a larp fork; shared with other larp forks as a patch under GPL-3.0-or-later.
 
+- `LARP_MESH_STRICT_TRI` and `LARP_MESH_PRUNE_OUTPUTS` (`crates/larp-shader/src/emit/meshprune.rs`, the corner
+  compares in `lower.rs` `emit_indices`, `crates/larp-gpu/src/pipeline/meshprune.rs`): ours, after the ideas of a
+  community report (dropping bad mesh triangles; leaving out mesh outputs the paired pixel program does not read).
+  No code was copied.
+
 Ported into larp's translator (`crates/larp-shader/src/emit/levers.rs`, each off unless its switch is `1`):
 - From DropItLikeItsHot (RicerBoy/DropItLikeItsHot, GPL-3.0-or-later), `crates/dilih-shader/src/emit/`:
   - `LARP_MINMAX_NONZERO` (its `minmax_nz.rs`, after Darner de329bf `DARNER_MINMAX_NONZERO`, GPL-3.0);
@@ -227,6 +238,10 @@ prompts, b8c34eb5a). Hand-ported parts, credited in their commits:
   (d416116ad, 0c5888c9d from Broadside-RT, 45faf75ff #129 by trustno1-coder);
 - the DirectStorage and preload tuning switches (`LARP_DSTORAGE_STAGING_MB`, `LARP_DSTORAGE_WORKERS`,
   `LARP_PRELOAD_THREADS`): gamingwithhomie, 6ad6d8778.
+- the group-shared memory fence before the LDS accesses of a console wave that runs as one host wave
+  (`LARP_LDS_WAVE_FENCE`, here for the lamp shadows' checkerboard mask programs on every card): gamingwithhomie/larp
+  388f3b245 (Intel cards there), after MaxiMaster3557's cnf-larp-arc-b580 0fbca5ac; written again here, not
+  cherry-picked (this tree has no Intel forms).
 - full keyboard and mouse without `bindings.ini` (`LARP_CONTROLS`, the Raw Input mouse look and `controls.ini`,
   `crates/larp-hle/src/modules/gameinput/mouse.rs`): gamingwithhomie, 6ad6d8778.
 - the direct 1:1 mouse camera for `controls.ini`'s keyboard and mouse (`LARP_MOUSE_MODE`): the look hook is larp's
@@ -280,6 +295,11 @@ From gamingwithhomie/larp (GPL-3.0-or-later; branch `port/community-features`), 
   dxgi mode, the pillarboxed UI plane and the frontend viewport in `draw.rs`): 8e0097f14 by j, itself Darner's native
   output profile (GPL-3.0-or-later); here for every size wider than 16:9. The swap chain at the native size after
   3bde1023c by yyc160.
+- The interface's black rows carried to the sides of an output wider than 16:9 (`planes.rs` `wide_bars`,
+  `texel_bars`, `LARP_WIDE_BARS`): the idea of larpcity/larp's a15a72785 and 3e01edd88 by jonathansigg
+  (GPL-3.0-or-later; drawing the 16:9 interface plane over the whole width and keeping only rows black at both of
+  its ends beside it), written anew here: by the rows' alpha instead of a threshold, as its own pipeline, and with
+  the radar at the screen's edge.
 - Ultrawide HUD placement and scale (`crates/larp-gpu/src/hud_layout.rs`, the radar viewports in `draw.rs`,
   `hud_placement`, `hud_scale`): 1558f093c by Kassadd (its experimental virtual HUD not ported).
 - `LARP_DISPLAY_MODE` (borderless at start): after 6ad6d8778 by gamingwithhomie and bd01a134e.
@@ -472,10 +492,27 @@ From LarpCeption (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or
 behind a global barrier (LarpCeption 4489814; ours: `LARP_AMD_COPY_BARRIER_GUARD`, off). Written anew on our merge
 passes and `Host::copies_send`.
 
-From LarpCeption v2 (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later), commit a521335, for 1.4.2,
-written anew on our code: `LARP_SYNC_AFTER_GUARD` (on), the guard that narrows a barrier's SyncAfter before a
+From LarpCeption v2 (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later), commit a521335, for 1.4.2
+(branch `redesign/m4-native`): `LARP_NATIVE_DRAWS` (off) reads its hand-written pixel programs for the game's draw
+programs (`shaders/replace`: the prop foliage, terrain and material G-buffer programs, the alpha cut-out depth
+program and the deferred lighting programs, with their shared `.hlsli` files) as `<hash>.pixel.native.dxil`. Those
+shader sources are translations of the game's own programs and stay local: none is in this repository or in a
+release (docs/asset-policy.md). Locally each is changed to read its user data at its row plus the host's zero
+(LarpCity #2811, cafeoh), as our translations do. The registry and its interface check
+(`crates/larp-gpu/src/shader_replace/native.rs`) are our own code, after the binding contract of their
+`shaders/replace/README.md` and the retired list of skuza-oss/vodka's `shader_replace.rs` (GPL-3.0-or-later).
+
+From LarpCeption v2 (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later), commit a521335, for 1.4.2
+(branch `redesign/s1-fixed`), written anew on our code: `LARP_RT_POLICY` (off), its ray-tracing build flags
+(`crates/larp-gpu/src/rt.rs` `fast_trace_flags` mode 5, after their `traversal_flags`: `LARP_RT_FAST_BUILD_TLAS`
+and `LARP_RT_PREFER_STATIC_TRACE`) with the compaction of rehydrated bottom levels (theirs: `compact_own`,
+`LARP_RT_OWN_COMPACTION`; here our own `rt/slim.rs` does the copies); `LARP_TWIN_GATE` (off), depth twins copied
+only once asked for and not around a discarding barrier (`resource.rs` `Twin::asked`, `host.rs` `twin_copies`,
+`barriers.rs` `twin_copy`, after their `LARP_TWIN_ASKED_GATE` and `twin_barrier_actions`); `LARP_BARRIER_MERGE`
+(off), the same-sync merge of a call's global barriers (`barriers.rs` `Read::merge_globals`, after the first pass of
+their `dedup_global`); and `LARP_SYNC_AFTER_GUARD` (on), the guard that narrows a barrier's SyncAfter before a
 dispatch only after compute's unordered writes (`barriers/loom.rs` `narrow_sync_after_for_dispatch`, after theirs in
-`barriers.rs`). The test is ours.
+`barriers.rs`). The tests are ours.
 
 A community patch via nullpaste.org/rAgI_uV_eEkj (author not known; branch `fix/shadow-blocks`): the whole-wave
 rules for the deferred lighting pass and the ray-traced local shadows trace pass, `OPT_PASSES`,
@@ -601,6 +638,56 @@ From vodka 0.6.1 by skuza-oss (github.com/skuza-oss/vodka, commit a3afc7a; GPL-3
   and the lookup loop is shared over the lanes that run and keeps its first round;
 - a mesh program's own counts, `LARP_MESH_EXACT` (its `crates/larp-shader/src/emit/meshexact.rs` and
   `meshcounts.rs`, the live form only; here `crates/larp-shader/src/emit/meshexact.rs`).
+
+From larp-more-better v0.4.1 (github.com/larp-more-better/larp-more-better; GPL-3.0-or-later; its corresponding
+source, branch `source-v0.4.1`, tag `v0.4.1-src`, commit 97d0b6f, engine ba57a1d: the "Epoch-3" line of the
+LarpCeption authors).
+
+Branch `port/mesh-fold`, read from its source and ported by hand, off by default:
+`LARP_MESH_FOLD`, its mesh work-group fold (`W14-MESH-WORKGROUP-FOLD`, `-V2` and `LARP_E3_MESH_FOLD_DYN`; its
+`crates/larp-shader/src/emit/bitcode/mesh_fold.rs`, `emit/bitcode/opt/mesh_fold_v2.rs`, `try_fold_mesh_wave32` of
+`emit/shader.rs`, and of its register-occupancy model what the fold uses: `opt/trial.rs`, `opt/pressure.rs` and the
+register peak of `opt/gfx_flow.rs`; here `crates/larp-shader/src/emit/bitcode/opt/mesh_fold.rs` and `mesh_fold/`,
+with `Shader::fold_mesh` in `emit/shader.rs`). Its source names an earlier origin of the fold only by a private
+tracker number. Ours gives each refusal a reason, takes the fold back if it leaves the module malformed, and makes
+the plain twin and the live arm (`LARP_MESH_FOLD_LIVE`, `crates/larp-gpu/src/meshfold.rs`) beside it. Also after it,
+on by default since the rework's second candidates: `LARP_TILED_CB_LOCAL`, the idea of not opening the loops of the two tiled cascade shadow programs with
+the constant buffer (its `crates/larp-shader/src/emit/by_hash.rs`, where the tiled shadow programs' loops open only
+with `LARP_TILED_SHADOWS_OPEN=1`; here one condition of `loops_open_of` in `crates/larp-shader/src/emit/by_hash.rs`,
+no code of theirs, with the live arm `LARP_TILED_CB_LOCAL_LIVE`, `crates/larp-gpu/src/tiledcb.rs`).
+
+Branch `redesign/m8-lmb-passes`, read from its source and ported to the clean-up's pass manager,
+each off by default but `LARP_LMB_FLM3`, `LARP_LMB_FLM3_CLASS`, `LARP_LMB_GUARD_SELECTS` and `LARP_SHIFTED_RAW`, on
+since the rework's second candidates (docs/SWITCHES.md, "Clean-up passes from larp-more-better v0.4.1"; here
+`crates/larp-shader/src/emit/bitcode/opt/lmb.rs` and `opt/lmb/`):
+- `LARP_LMB_DOM_LOADS`: its `DOM_LOADS` pass (`memory_regions` and the region-keyed reads of `merge` in its
+  `crates/larp-shader/src/emit/bitcode/opt.rs`);
+- `LARP_LMB_LOOP_READS`: its loop-invariant code motion with constant buffer reads (`licm`, `can_hoist`,
+  `split_preheader`, `LARP_LICM_CBUF=1`; the same file), narrower here where it moved handles and reads to where
+  they had not run;
+- `LARP_LMB_SINK`: its `LARP_SHADER_SINK_LCA` (`sink_to_lca`, `is_lca_sinkable_op`; the same file); ours also leaves
+  in place what a derivative, an implicit-level sample or a wave or quad operation reads;
+- `LARP_LMB_BOUNDED_LOOPS`: its `LARP_BOUNDED_LOOPS` (`emit/bitcode/opt/bounded_loops.rs`, whose proofs are its code;
+  the file names "Native-Runtime-AMD (xlate/src/emit/bitcode/opt.rs)" as its own origin); ours also reads the
+  limit test where `LARP_LOOP_EXIT` puts it;
+- `LARP_LMB_FLM3`: its `LARP_FLM3` (`emit/bitcode/opt/flm3.rs`, whose analysis is its code, and `bounded` of
+  `opt.rs`; the file names "Native-Runtime-AMD (xlate/src/emit/bitcode/opt.rs)" as its own origin), with its list of
+  programs kept guarded (`SOUND_LEGACY_MULS` of `emit/by_hash.rs`). Not ported: its `FMad` fusion and
+  `LARP_E3_FMAD_CONTRACT`, which do not run as it ships, and its sound mode (`flm_bounds.rs`).
+- `LARP_LMB_FLM3_CLASS` (branch `rework/translator-round1`): its lowering asks that analysis for every legacy
+  multiply, whatever the program tests (`legacy_mul` and `legacy_mul_is_plain` of its `emit/lower.rs`); ours held it
+  back in programs with a float class test, and this switch lifts the hold;
+- `LARP_LMB_GUARD_SELECTS` (the same branch; here `opt/lmb/guards.rs`): its `narrow_guarded_selects` and
+  `is_safe_guard_passthrough` (`emit/bitcode/opt.rs`), `simplify_guarded_uses` (`emit/bitcode/opt/guarded_facts.rs`)
+  and `remove_guarded_selects` (`emit/bitcode/opt/vodka_passes.rs`, which names vodka `dc1f203` as its origin);
+  ours passes nothing through an integer division in any of the three;
+- `LARP_SHIFTED_RAW` (the same branch; `Lower::shifted_raw` in `crates/larp-shader/src/emit/lower.rs`): its
+  `shifted_raw` (`emit/lower.rs`) with the skip of the outer bound in its `Shader::bound` (`emit/shader.rs`); ours
+  keeps the bounded base per block, marks as not wrapping only the adds whose operands it bounds itself, and takes
+  a table list's offset in the heap view as unbounded.
+The plain twin and the live arm (`LARP_LMB_PASSES_LIVE`, `crates/larp-gpu/src/lmbpasses.rs`) are ours. larp-more-better's
+own README credits upstream larp, Marvisak/VIctory, larpcity/larp, cuddlyblanket/larp-frontier, LarpCeption, sov87,
+dasidk/bandaid, RicerBoy/DropItLikeItsHot and fxceless/bbc-mods.
 
 From vodka 0.6.1 by skuza-oss (github.com/skuza-oss/vodka, main at a3afc7a9efc494d1eb05b530003071f0ca55211d (a shallow
 copy: the earlier commits are not named), with 0.4.0's water foam fix and the later skin Z-fighting fix; GPL-3.0-or-later; branch
@@ -756,6 +843,17 @@ its author:
   replacements (made locally as `<hash>.compute.atlas.hlsl`, not in the repository) and its test
   (`crates/larp-shader/tests/shadow_atlas.rs`, adapted). The switch, the `.atlas` variants' loading
   (`crates/larp-gpu/src/shader_replace.rs`, `apps/larp/build.rs`) and the 6-bit clamp of the denoisers are ours.
+  Since the rework (docs/dev/NATIVE-RULES.md) the layout of those seven programs is rules of the translator too,
+  still after this PR: the code rules at the end of `shadow_atlas.rs` (ours, made from each program's own code) and
+  the denoisers' clamp as operations (`emit/by_hash/ops.rs`, `emit/ops.rs`).
+- #521 by ZerefDragnee1l (the same change is SaymonMaster14/larp e4ad62310; GPL-3.0-or-later; for 1.3 it was
+  carried in local replacement shader files, not in the repository): of its fixes, the ones the translated
+  programs themselves need are rules since the rework. Theirs: the finding that a neighbour whose depth is not
+  finite must not count as a match in `CS_TraceShadowRays_Checkerboard`'s fill (shadow speckles), and that
+  `CS_TraceShadowRays_Full` must decide over both host waves of its tile (blocky or two-tone squares). Ours: the
+  forms they take here, the compare's sense as four `Guard` operations (`crates/larp-shader/src/emit/by_hash/ops.rs`,
+  `emit/ops.rs`) and the whole-wave form (`by_hash/whole.rs`), and the check that its early-return and
+  single-lane-write fixes are not needed by the translations (docs/dev/NATIVE-RULES.md).
 - #3092 by muffincobra (head 852b90639, for 1.3, branch `port/perfstack`): `LARP_TEX_EARLY`, mip handles' textures
   made early on one thread with count and byte caps (`crates/larp-gpu/src/texearly.rs`: `Ahead`, `Early`,
   `Undrained`, `EarlyTrack` and their tests; `crates/larp-gpu/src/texevents.rs` `Hosted::make_texture`,
@@ -1099,8 +1197,8 @@ For 1.3 (branch `port/rain-rt-ultra`):
   longer-rain options are not ported.
 - sov87, PR #248 (RicerBoy/DropItLikeItsHot, on 1.2.4.2; reference github.com/sov87/larp-rt-ultra and its
   `docs/IMPLEMENTATION_GUIDE.md`): the RT quality table's addresses and values (`crates/larp-game/src/hooks.rs`
-  `RtClarity`, as in the PR), the Ultra QNaN guard, GI High+ and the clarity modes' values
-  (`crates/larp-hle/src/rt_clarity.rs`, after the PR's), `bvh_quality = ultra+`, the three DLSS Ray Reconstruction
+  `RtTuning`, as in the PR), the Ultra QNaN guard, GI High+ and the clarity modes' values
+  (`crates/larp-hle/src/rt_tuning.rs`, after the PR's), `bvh_quality = ultra+`, the three DLSS Ray Reconstruction
   fixes (`crates/larp-gpu/src/rrfixes.rs` and their places in `dlss.rs`, `gbuffer.rs`) and the full pool's warning
   (`rt.rs`); the reason global illumination Ultra is held at High. Ours: every part off unless asked, the checks of
   each address before writing, the restore of only what was changed, `gi_high_plus` apart from the clarity mode.
@@ -1110,8 +1208,8 @@ For 1.3 (branch `port/rain-rt-ultra`):
 - sov87, PR #282 (RicerBoy/DropItLikeItsHot, "rt_clarity: upgrade 1.3 PR #248 port to Ultra RT 2.0", head
   350e90bf1, GPL-3.0; reference github.com/sov87/larp-rt-ultra v2.0.0): the `sr_frame_update` and `sr_destroy`
   addresses and entries, the Ultra row's roughness, probe and tile addresses, the active GI tier and upscale switch
-  (`crates/larp-game/src/hooks.rs` `RtClarity`), the v2.0 clarity values, GI High+ without the roughness cutoff,
-  the full Q3 guard, the decoupled Ultra probes and the tile pointer guard (`crates/larp-hle/src/rt_clarity.rs`),
+  (`crates/larp-game/src/hooks.rs` `RtTuning`), the v2.0 clarity values, GI High+ without the roughness cutoff,
+  the full Q3 guard, the decoupled Ultra probes and the tile pointer guard (`crates/larp-hle/src/rt_tuning.rs`),
   and the Ultra-only indirect splits (`crates/larp-gpu/src/indirect.rs` `OVER_Q3`). Ours: the register-keeping
   entry thunks for its two new hooks (its forwarders took four integers and dropped float arguments), the frame's
   put-back under a lock it never waits for and only over the build's own values (one atomic access each), the
@@ -1122,10 +1220,13 @@ For 1.3 (branch `port/rain-rt-ultra`):
   - cuddlyblanket, larp-frontier (github.com/cuddlyblanket/larp-frontier, GPL-3.0, at d6f82f3, its
     `crates/larp-hle/src/rtultra.rs` and `crates/larp-gpu/src/dlss.rs` `rr_active`): the GI Ultra guard on by
     default (its "fixes, always"), so a player who picks global illumination Ultra gets no 8 x 8 grid; the `max`
-    preset's values and its local shadow blend addresses (`RtClarity::ls_blend`), `raw` held to Ray
+    preset's values and its local shadow blend addresses (`ls_blend`), `raw` held to Ray
     Reconstruction, the `auto` rule (raw while Ray Reconstruction runs, else crisp; larp's 1.4 default is crisp,
-    the owner's choice, where frontier's is auto). Written anew in `crates/larp-hle/src/rt_clarity.rs` on our
+    the owner's choice, where frontier's is auto). Written anew in `crates/larp-hle/src/rt_tuning.rs` (then `rt_clarity.rs`) on our
     checked, put-back-only-over-the-build's-own form; `LARP_RT_Q3_NAN_GUARD=0` turns the guard off.
+    The clarity presets (crisp, gi, max, raw, auto), their values and addresses and `rr_active` were
+    removed after 1.4.1 with the RT denoiser clarity setting; the guards, GI High+, the decoupled
+    Ultra probes and the tier log lines stay.
   - rickestrickster, larp v1.3.0-rr-release (GPL-3.0-or-later), by way of larp-frontier: `LARP_RR_RT_BLEND`, the
     opaque reflections' temporal history cap and spatial blur bypass for Ray Reconstruction
     (`crates/larp-shader/src/emit/bitcode/opt.rs` `cap_rt_temporal_resolve`, `bypass_rt_spatial_filter`, copied
@@ -1311,6 +1412,12 @@ ours, off by default:
   (`apps/larp/tests/local_shadow_records.rs` and the replacement tests of `tests/shadow_atlas.rs`, joined as
   `crates/larp-shader/tests/lamp_shadow_fix.rs`, made to read the variants). Ours: the switch, the variants'
   loading (`crates/larp-gpu/src/shader_replace.rs`, `apps/larp/build.rs`), our 6-bit clamp kept in the denoisers.
+  Since the rework (docs/dev/NATIVE-RULES.md) the same fixes are rules of the translator, still theirs in what
+  they do (the value stored without its square root, the denoisers' mean of nine, the packed denoiser's columns
+  kept to the lane's own tile): `crates/larp-shader/src/emit/by_hash/lamp_shadow.rs` and the lamp entries of
+  `by_hash/ops.rs`, made by us from each program's own code. Ours: the same rule for the two screen-space
+  writers of the atlas, which the files left with the square root. "One ballot a reservation" was a fix of the
+  compiled files and has no rule.
 - `LARP_SUN_LEAF_ALPHA` (commits 60d5d4a16 and bb6e5732e): the sun shadows' alpha test (`sun_leaf_alpha.hlsli`)
   and its calls in the twenty sun shadow trace replacements, with bb6e5732e's rule that one-sided see-through
   decals do not shadow from behind; made locally as `<hash>.compute.leaf.hlsl` from our replacements (not in the
@@ -1321,3 +1428,33 @@ For 1.4's shader cache and pipelines (Nipeno, from the 1.3.4 work): `LARP_PIPELI
 `make/playstat.rs`), `LARP_HOLD_LARGEST_FIRST` (`make/holdorder.rs`), `LARP_PIPELINES_CAP` (`pipeline/chunks/cap.rs`)
 and `LARP_PRECOMPILE_MEMORY_CAP` are ours; the last holds `larp precompile` to the pipeline workers' memory table
 (`crate::cpus::memory_cap`, vodka PR #209, credited above).
+
+For the rework, from pull request #408 by IBKR-BouncyBot (RicerBoy/DropItLikeItsHot), `LARP_TAKEN_VIEW_GUARD` (off by
+default): the deferral of unchanged placed buffer views over taken buffers (`crates/larp-gpu/src/draw/taken_views.rs`),
+the ahead pass's recheck of queued window refreshes (`host/heapspans.rs` `recheck_taken_windows`, `viewpass.rs`), the
+request-reach check of mirrored windows (`shadow.rs` `window_reaches_taken`, `regions.rs` `ask_reaches_taken`) and
+their tests. The stale-slot and release handling is adapted from larping-clanker's larpcity/larp #5071 and the
+window reach checks from smacket-dev's larpcity/larp #820 (GPL-3.0-or-later). Ours: the port onto the rework and
+the address-reuse, boundary and playtest-window tests.
+
+For the rework, from pull request #406 by fever308 (RicerBoy/DropItLikeItsHot): the four fields of the game's own
+Graphics menu found after the others, with their offsets and values, `ambient_lighting_quality` (0x494),
+`particle_lighting_quality` (0x578), `sharpen_enabled` (0x5b0) and `volumetrics_raymarch_quality` (0x5e4), and the
+check of the game's value before one is changed (`Opt::accepts`). Ours: the rows as untested rows shown in every
+run (no switch, the rework shows every row), the reason beside a refused row and the tests.
+
+For the rework, from pull request #407 by fever308 (RicerBoy/DropItLikeItsHot): the full reflection grid on GI Medium
+and High (`reflection_resolution`, `LARP_REFLECTION_RESOLUTION`): the two rows' resolution shifts written at the
+first reflection reset after all four rows are checked, the direct path and indirect split for those tiers, the
+refusals when a guard or hook is missing, and its tests (`crates/larp-hle/src/rt_tuning.rs`,
+`apps/larp/src/hooks.rs`). Ours: the port to `rt_tuning` (the rt_clarity module is gone), the row shown in F10 like
+GI High+ and dimmed outside GI Medium and High.
+
+For the rework, from pull request #405 by fever308 (RicerBoy/DropItLikeItsHot): what the game does with the levels of
+fifteen of its detail settings (shadow map sizes, reflection target, see-through and grass shadows, the blends, the
+paths that change per level), now in those rows' descriptions, and the way to compare one row in the settings guide.
+
+For the rework, from pull request #404 by fever308 (RicerBoy/DropItLikeItsHot): F10's Ray tracing preset row (a
+preview, then all five settings saved together, none on a refusal; `crates/larp-hle/src/settings/menu.rs`
+`rt_preset`), after the Simple view's RT preset of that PR. Ours: the launcher's presets as the one table (a test holds
+the two equal), the console question per value, no view switch.

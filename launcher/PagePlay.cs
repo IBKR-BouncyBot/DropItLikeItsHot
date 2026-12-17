@@ -53,7 +53,7 @@ namespace Larp
             DotLine shaders = new DotLine(null);
             DotLine heap = new DotLine(Do("Set (admin)", ShaderHeap, "Puts a larger shader heap into larp's NVIDIA driver profile (at the driver's 512 MB the game can crash). Needs administrator rights once; Windows asks."));
             DotLine system = new DotLine(Do("Open System", delegate { ShowTab("System"); }, "The checks of this PC: what can make the game slow or crash, with one-click fixes."));
-            DotLine dev = new DotLine(Do("Turn off", delegate { DevMode(false); }, "Developer mode off: the settings locked for players are locked again."));
+            DotLine dev = new DotLine(Do("Turn off", delegate { DevMode(false); }, "Developer mode off: the test switches known to break the game are ignored again."));
             DotLine reset = new DotLine(Do("OK", delegate { Defaults.CloseNote(store); Fill(); }, "Closes this note. The settings stay as they are now; change them on Settings whenever you like."));
             DotLine saveSet = new DotLine(Do("Saves", delegate { ShowTab("Saves"); }, "The Saves tab: your slots, which to play, save sets, backups."));
             DotLine pc = new DotLine(Do("Save a bug report", SaveBugReport, BugReport.Help));
@@ -84,7 +84,7 @@ namespace Larp
                 CheckForUpdate();
                 Say("Asking GitHub for the newest release…");
             }, "Asks the public repository's releases whether a newer dilih-stable is out (one request to GitHub, nothing about this PC is sent). Nothing is installed without your click.", ButtonKind.Ghost);
-            VersionLine versionLine = new VersionLine(Theme.Label("dilih-stable " + Updates.Current, Theme.Small, Theme.Dim), check);
+            VersionLine versionLine = new VersionLine(Theme.Label("dilih-stable " + Updates.Label, Theme.Small, Theme.Dim), check);
 
             Stack body = AddTab("Play", "The settings that matter most, and whether everything is ready. Every setting is on Settings.", true,
                 delegate { return UpdateBanner.Shows(store, newer) ? "update" : ""; }, null, banner, versionLine, error, main, ready);
@@ -118,7 +118,7 @@ namespace Larp
                 }
                 saveSet.Text_.Text = "Save set: " + ActiveSet() + (ActiveSet() == Saves.DefaultSet ? "" : " (switch sets on the Saves tab)");
                 saveSet.Dot = Theme.Faint;
-                dev.Text_.Text = "Developer mode: on, every locked setting is unlocked (testing only)";
+                dev.Text_.Text = "Developer mode: on, test switches known to break the game take effect (testing only)";
                 dev.Dot = Theme.Bad;
                 ready.Show(dev, Settings.Dev(store));
                 string note = Defaults.Note(store);

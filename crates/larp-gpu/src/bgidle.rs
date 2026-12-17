@@ -89,7 +89,7 @@ pub(crate) fn is_compiler_module(module: &str) -> bool {
 
 /// Starts the passes, if [`wanted`]; called once the device is made.
 pub(crate) fn start(still_runs: bool) {
-    let wanted = wanted(still_runs, std::env::var_os("LARP_D3D_BG_IDLE").as_deref());
+    let wanted = wanted(still_runs, dilih_core::env::var_os("LARP_D3D_BG_IDLE").as_deref());
     if wanted == Wanted::Off {
         if still_runs {
             tracing::info!("LARP_D3D_BG_IDLE=0: the driver's background compile threads keep their priority");

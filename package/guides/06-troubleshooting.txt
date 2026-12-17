@@ -68,6 +68,11 @@ Display mode borderless; the world is then rendered at that shape and the HUD st
 Graphics > HUD placement "screen edges" moves the radar to the edge. To stretch a 16:9 picture instead,
 put LARP_STRETCH=1 in Further switches.
 
+At your monitor's own 21:9 or 32:9 size the black bars of cutscenes and of the cinematic camera, fades to
+black and the dimming behind menus reach the left and right edges of the screen. If something black shows
+at the sides where it should not, put LARP_WIDE_BARS=0 in Further switches (they then end at the centred
+16:9 area, as before) and tell us where it happened.
+
 
 The game crashes or closes
 --------------------------

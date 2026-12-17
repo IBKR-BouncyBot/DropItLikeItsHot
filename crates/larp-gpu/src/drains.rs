@@ -48,13 +48,13 @@ pub(crate) mod hooks;
 
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_DRAIN_COUNT").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_DRAIN_COUNT"))
 }
 
 /// `LARP_BARRIER_TAGS=1` (with [`on`]): title barriers by the pipeline that stored before them (C25).
 pub(crate) fn tags_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| on() && std::env::var("LARP_BARRIER_TAGS").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| on() && dilih_core::switch::on("LARP_BARRIER_TAGS"))
 }
 
 /// (C26) Where a barrier's producer was found.
@@ -526,7 +526,7 @@ fn fmt_layout(l: u32) -> String {
 
 /// (C25, C28) The whole table, written over `LARP_BARRIER_TAGS_FILE` plus `-pairs.tsv` and `-scopes.tsv`.
 fn write_tags(frames_total: u64) {
-    let Some(path) = std::env::var_os("LARP_BARRIER_TAGS_FILE") else { return };
+    let Some(path) = dilih_core::env::var_os("LARP_BARRIER_TAGS_FILE") else { return };
     let rows: Vec<(TagKey, [u64; TAG_COLUMNS])> = {
         let g = TAGS.lock().unwrap_or_else(|e| e.into_inner());
         g.iter().flatten().map(|(k, v)| (*k, *v)).collect()
@@ -630,7 +630,7 @@ fn write_over(path: &std::path::Path, text: &str) {
 /// `LARP_BARRIER_NEED=1` (with [`on`]): the barrier need sets ([`Need`]).
 pub(crate) fn need_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| on() && std::env::var("LARP_BARRIER_NEED").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| on() && dilih_core::switch::on("LARP_BARRIER_NEED"))
 }
 
 pub(crate) const TITLE_CALLS: usize = 0;

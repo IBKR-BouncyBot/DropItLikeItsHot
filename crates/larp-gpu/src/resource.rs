@@ -378,13 +378,28 @@ pub(crate) struct Twin {
     /// the bits of a 24-bit depth plane, so the two are not copied: a pass
     /// draws the twin into the plane.
     pub(crate) plane: Option<std::sync::Arc<HostTexture>>,
-    /// Diagnostics: `colour` and `plane` were handed out for an unordered
-    /// access view or an unordered access barrier ([`twin_resource`],
-    /// [`twin_plane_resource`]) since they were made: what shaders write a
-    /// twin through. For the memory line ([`census`]): twins made with
+    /// `colour` and `plane` were given an unordered access view or named by
+    /// an unordered access barrier ([`twin_asked`]) since they were made:
+    /// what shaders write a twin through. For `LARP_TWIN_GATE`
+    /// ([`Twin::asked`]) and the memory line ([`census`]): twins made with
     /// their depth texture that nothing ever asked for.
-    #[cfg(feature = "diagnostics")]
     asked: [std::sync::atomic::AtomicBool; 2],
+}
+
+impl Twin {
+    /// Whether the colour twin and the depth plane's twin were ever asked for.
+    pub(crate) fn asked(&self) -> (bool, bool) {
+        let [colour, plane] = self.asked.each_ref().map(|a| a.load(std::sync::atomic::Ordering::Relaxed));
+        (colour, plane)
+    }
+}
+
+/// The colour twin (or, `plane`, the depth plane's twin) of `this` is
+/// written by shaders from here: a view of it was made, or a barrier names it.
+pub(crate) fn twin_asked(this: This, plane: bool) {
+    if let Some((_, Some(twin))) = hosted(this, true) {
+        twin.asked[usize::from(plane)].store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl Drop for Twin {
@@ -413,10 +428,6 @@ pub(crate) fn twin_resource<'a>(
         return None;
     }
     let (_, twin) = hosted(this, true)?;
-    #[cfg(feature = "diagnostics")]
-    if let Some(t) = &twin {
-        t.asked[0].store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     // SAFETY: as in `host_resource`: the twin lives as long as the host
     // copy, which a depth texture keeps until the title releases it.
     twin.map(|t| unsafe { &*std::ptr::from_ref(&t.colour.texture) })
@@ -432,10 +443,6 @@ pub(crate) fn twin_plane_resource<'a>(
     }
     let (_, twin) = hosted(this, true)?;
     let twin = twin?;
-    #[cfg(feature = "diagnostics")]
-    if twin.plane.is_some() {
-        twin.asked[1].store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     // SAFETY: as in `twin_resource`.
     twin.plane
         .as_ref()
@@ -579,7 +586,6 @@ fn twin_texture(
         colour: std::sync::Arc::new(HostTexture::own(texture, UNORDERED_ACCESS)),
         through,
         plane,
-        #[cfg(feature = "diagnostics")]
         asked: Default::default(),
     }))
 }
@@ -3106,7 +3112,7 @@ static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// The placed textures asked for with filler words set, as asked
-/// (address and description): for [`PLACED_TWINS`] (diagnostics builds).
+/// (address and description): for [`PLACED_TWINS`].
 static PLACED_RAW: std::sync::Mutex<std::collections::BTreeSet<(u64, [u32; 14])>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
@@ -3242,9 +3248,8 @@ fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
     let desc = &key;
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     // How many resources the filler alone would have added (a count for
-    // the diagnostics memory line: `placed_filler_twins`). Diagnostics
-    // builds only: its set of every description asked for only grows.
-    if cfg!(feature = "diagnostics") && raw != key {
+    // the log: `placed_filler_twins`).
+    if raw != key {
         let mut seen = PLACED_RAW.lock().unwrap_or_else(|e| e.into_inner());
         if seen.insert((address, raw)) {
             let others = seen.range((address, [0; 14])..=(address, [u32::MAX; 14])).filter(|(_, r)| {

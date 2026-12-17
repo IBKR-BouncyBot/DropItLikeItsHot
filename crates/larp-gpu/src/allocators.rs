@@ -288,9 +288,32 @@ pub(crate) fn sent_untouched() {
 /// (`LARP_OPT_SKIP_UNTOUCHED_LISTS=1`, larpcity/larp #1230).
 static UNTOUCHED_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
-/// An untouched title list was left out of its submission (`LARP_OPT_SKIP_UNTOUCHED_LISTS=1`).
+/// The same since the start ([`untouched_frame`]).
+static UNTOUCHED_SKIPPED_EVER: AtomicU64 = AtomicU64::new(0);
+
+/// An untouched title list was left out of its submission (`LARP_OPT_SKIP_UNTOUCHED_LISTS`).
 pub(crate) fn skipped_untouched() {
     UNTOUCHED_SKIPPED.fetch_add(1, Relaxed);
+    UNTOUCHED_SKIPPED_EVER.fetch_add(1, Relaxed);
+}
+
+/// At a frame boundary, after the live switches' (`larp_core::live::frame`): at each change
+/// of `LARP_OPT_SKIP_UNTOUCHED_LISTS` since the last frame, a line under the live switches'
+/// target with the untouched title lists left out so far.
+#[inline]
+pub(crate) fn untouched_frame() {
+    // (0, 1: the switch at the last frame; 2: no frame yet)
+    static WAS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+    let on = u8::from(crate::perf_flags::skip_untouched_lists());
+    let was = WAS.swap(on, Relaxed);
+    if was != on && was != 2 {
+        tracing::info!(
+            target: "larp_core::live",
+            left_out = UNTOUCHED_SKIPPED_EVER.load(Relaxed),
+            now = if on == 1 { "left out" } else { "sent" },
+            "untouched title lists (LARP_OPT_SKIP_UNTOUCHED_LISTS): left out of their submissions since the start; what becomes of one now"
+        );
+    }
 }
 
 /// Allocators alive, and of them reset and free (`crate::host::objects_line`).

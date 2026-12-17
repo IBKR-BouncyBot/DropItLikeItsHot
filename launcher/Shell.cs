@@ -50,6 +50,7 @@ namespace Larp
         int placed;        // 0: not yet, 1: moved, 2: Alt+Enter given (or not wanted)
         bool quitting;     // closed while the game runs: end with it
         string padSummary = "";   // the controllers `larp pads` found, short ("" until it answered)
+        string cardSaid = "";   // what Coherent.Says said last (said again only when it changes)
         string cardName;   // the card larp runs on (Machine.Card, once a session; null: none found) and its GB
         double cardGb;
         string startLine;  // the status line's text at the start (settings for this PC, a warning)
@@ -93,11 +94,9 @@ namespace Larp
             bool reset = Defaults.ResetOnce(store, opts).Count > 0;
             string set = Recommended.ApplyIfNew(store);
             cardName = Machine.Card(out cardGb);
-            string fixes = Coherent.Fix(store, cardName);
             Coherent.Notes(opts, cardName, cardGb, MfgUnlocker.On(store));
-            Settings.Hold(opts, store);
             SaveStore();
-            if (reset || fixes.Length > 0 || set != null) Push();
+            if (reset || set != null) Push();
             string warning = Machine.Warning();
             startLine = set != null && warning.Length > 0 ? set + " " + warning : set ?? (warning.Length > 0 ? warning : null);
             Build();
@@ -480,10 +479,12 @@ namespace Larp
 
         void Push()
         {
-            string fixes = Coherent.Fix(store, cardName);
+            // What this card runs in place of a choice it cannot run: said once per text, nothing changed.
+            string says = Coherent.Says(store, cardName);
             // The MFG Unlocker row or button may have changed what this card's frame generation notes say.
             Coherent.Notes(opts, cardName, cardGb, MfgUnlocker.On(store));
-            if (fixes.Length > 0) { SaveStore(); Say(fixes); Fill(); }
+            if (says.Length > 0 && says != cardSaid) Say(says);
+            cardSaid = says;
             string larp = Settings.LarpExe();
             if (larp == null) return;
             string ini = Settings.IniFile(store, larp), failed = Settings.Push(store, opts, ini);
@@ -701,9 +702,9 @@ namespace Larp
             if (Settings.DevWarns(Settings.Dev(store), on) && !Ask.Show(this, new Question
                 {
                     Title = "Developer mode", Warning = true,
-                    Does = "Unlocks hidden test settings and switches (LARP_DEV=1), some of them known to break the picture or crash the game.",
+                    Does = "Lets test switches typed into Further switches take effect that are known to break the picture or crash the game (LARP_DEV=1). Every setting can be chosen without it.",
                     Why = "For testing only. Bug reports from Developer mode may not be looked at.",
-                    Changes = "Adds DEV=1 to Further switches; the settings held for players are offered again.",
+                    Changes = "Adds DEV=1 to Further switches.",
                     Undo = "Turn it off again (the box on Settings > Advanced, or Turn off on the Play tab).",
                     Go = "Turn Developer mode on", Stay = "Cancel"
                 }))
@@ -713,11 +714,9 @@ namespace Larp
             }
             store.Set("extra", Settings.WithDev(store.Get("extra", ""), on));
             SaveStore();
-            Settings.Hold(opts, store);
-            foreach (OptionsPanel p in panels) p.Grey();
             DevShown();
             Fill();
-            Say(on ? "Developer mode on: every locked setting is unlocked (testing only)." : "Developer mode off.");
+            Say(on ? "Developer mode on: test switches known to break the game take effect (testing only)." : "Developer mode off.");
         }
 
         // The red mark above Play and the box, as Further switches say (Settings.Dev).
@@ -1108,7 +1107,7 @@ namespace Larp
                 CpuLevel.Choice cpu = CpuLevel.ChooseNow(store, larp);
                 log.WriteLine(scrub("> " + cpu.Name + " " + arguments));
                 log.WriteLine("# CPU build: " + cpu.Line);
-                if (Settings.Dev(store)) log.WriteLine("# DEVELOPER MODE on (LARP_DEV=1): every settings guard is off; this run's problems may come from settings locked for players");
+                if (Settings.Dev(store)) log.WriteLine("# DEVELOPER MODE on (LARP_DEV=1): test switches known to break the game take effect; this run's problems may come from them");
                 if (madeBindings) log.WriteLine(scrub("# bindings.ini made from the default layout: " + Settings.ShippedBindings(larp)));
                 if (heapLine != null) log.WriteLine(scrub(heapLine));
                 heapLine = null;

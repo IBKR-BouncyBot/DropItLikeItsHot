@@ -65,7 +65,7 @@ fn parse_wait_spin_us(raw: Option<&str>) -> u32 {
 fn wait_spin_us() -> u32 {
     static SPIN_US: OnceLock<u32> = OnceLock::new();
     *SPIN_US.get_or_init(|| {
-        let raw = std::env::var("LARP_WAIT_SPIN_US").ok();
+        let raw = dilih_core::env::var("LARP_WAIT_SPIN_US").ok();
         let requested = raw
             .as_deref()
             .and_then(|value| value.trim().parse::<u32>().ok());

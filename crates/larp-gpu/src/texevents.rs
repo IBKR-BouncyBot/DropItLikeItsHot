@@ -1319,7 +1319,7 @@ fn complete_from(address: u64, shape: &Shape) -> u32 {
 fn filled_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch_on("LARP_FILLED_LEVELS");
+        let on = dilih_core::switch::on("LARP_FILLED_LEVELS");
         tracing::info!(on, "textures: views start at the first level whose bytes are there (LARP_FILLED_LEVELS)");
         on
     })
@@ -1405,7 +1405,7 @@ fn found_level(address: u64, shape: &Shape, missing: u64) -> u32 {
 fn levels_after_copy() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch_on("LARP_LEVELS_AFTER_COPY");
+        let on = dilih_core::switch::on("LARP_LEVELS_AFTER_COPY");
         tracing::info!(on, "textures: a finer level is shown once its copy ran on the card (LARP_LEVELS_AFTER_COPY)");
         on
     })

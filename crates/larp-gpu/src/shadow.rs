@@ -856,7 +856,7 @@ fn merge_retry() -> bool {
 fn merge_retry_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_MERGE_RETRY").is_ok_and(|v| v.trim() == "1");
+        let on = dilih_core::switch::on("LARP_MERGE_RETRY");
         if on {
             tracing::info!("LARP_MERGE_RETRY=1: a card write that did not reach title memory is merged again");
         }
@@ -1010,7 +1010,7 @@ fn trim_pool(pool: &mut Vec<Vec<u8>>, kept: usize) -> Vec<Vec<u8>> {
 fn snapshot_pool_capped() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("LARP_SNAPSHOT_POOL_CAP").is_some_and(|v| v == "1");
+        let on = dilih_core::switch::on("LARP_SNAPSHOT_POOL_CAP");
         tracing::info!(on, "snapshot pool kept to 64 MiB (LARP_SNAPSHOT_POOL_CAP)");
         on
     })
@@ -1943,7 +1943,6 @@ impl Shadow {
     }
 
     /// Whether the copy is a window of memory in no known buffer.
-    #[cfg(feature = "diagnostics")]
     pub(crate) fn window(&self) -> bool {
         self.window
     }
@@ -3655,6 +3654,8 @@ impl Shadow {
 struct Entry<S = Arc<Shadow>> {
     end: u64,
     shadow: Option<S>,
+    /// Registration order for rechecking the ahead pass (zero when off).
+    taken_at: u64,
     /// A buffer of the write-combined heap the GPU owns (`crate::wcheap`):
     /// its copy is made in the card's memory, never from title memory.
     taken: bool,
@@ -3851,6 +3852,31 @@ pub(crate) fn meets_registered(start: usize, len: usize) -> bool {
     buffers().range(..(end, 0)).rev().take(256).any(|(_, e)| e.end > start)
 }
 
+static TAKEN_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn taken_seq() -> u64 {
+    TAKEN_SEQ.load(Ordering::Acquire)
+}
+
+/// Only a newer, live GPU copy covering the entire queued refresh can
+/// supersede it. Never allocate a replacement or read title memory here.
+pub(crate) fn new_taken_owner(at: usize, len: usize, after: u64) -> Option<Arc<Shadow>> {
+    if len == 0 {
+        return None;
+    }
+    let map = buffers();
+    let key = holding(&map, at as u64, at.checked_add(len)? as u64)?;
+    let entry = &map[&key];
+    let copy = entry.shadow.as_ref()?;
+    // Release clears ownership before removing the table entry.
+    (entry.taken_at > after && copy.taken && crate::regions::in_taken(at, len)).then(|| copy.clone())
+}
+
+#[cfg(test)]
+pub(crate) fn register_test_taken(start: usize, len: usize) {
+    insert(1, start as u64, len as u64, Registered::Taken(false));
+}
+
 fn insert(resource: usize, start: u64, len: u64, class: Registered) {
     let end = start + len;
     let take = match class {
@@ -3901,7 +3927,13 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
             Registered::Taken(data) => (true, data, None),
             Registered::Uploaded(object) => (false, false, Some(object)),
         };
-        if let Some(old) = map.insert((start, resource), Entry { end, shadow: None, taken, upload, object }) {
+        let taken_at = if taken && crate::regions::taken_view_guard() {
+            // The table's exclusive lock serializes all publishers.
+            TAKEN_SEQ.load(Ordering::Relaxed) + 1
+        } else {
+            0
+        };
+        if let Some(old) = map.insert((start, resource), Entry { end, shadow: None, taken_at, taken, upload, object }) {
             told = told.max(old.end);
             // Its copy goes after the lock, with the others (larp #5470).
             stale.extend(old.shadow);
@@ -3910,6 +3942,11 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
         // replaced no more for its own). Told under the lock, as every
         // other change is: no find sees the new map with the old count.
         crate::descriptor::stage::changed(start, told);
+        // A worker seeing this number must see the change that names the
+        // old picks too, including when it reuses them without a lookup.
+        if taken_at != 0 {
+            TAKEN_SEQ.store(taken_at, Ordering::Release);
+        }
     }
     crate::host::retire_all(0, stale);
     if take.is_some() {
@@ -4023,24 +4060,33 @@ pub(crate) fn readback_written(start: u64) -> bool {
 }
 
 /// The taken buffer at `start` is released (`crate::wcheap`): out of the
-/// table with its copy, which the lists that hold it keep alive. Returns
-/// whether one was there.
-pub(crate) fn let_go_taken(start: u64) -> bool {
+/// table with its copy, which the lists that hold it keep alive.
+pub(crate) fn let_go_taken(start: u64, released_end: Option<usize>) {
     let gone: Vec<Option<Arc<Shadow>>> = {
         let mut map = buffers_mut();
         let keys: Vec<(u64, usize)> =
             map.range((start, 0)..=(start, usize::MAX)).filter(|(_, e)| e.taken).map(|(k, _)| *k).collect();
-        keys.into_iter()
+        let mut told = start;
+        let gone = keys
+            .into_iter()
             .filter_map(|k| map.remove(&k))
             .map(|e| {
                 crate::descriptor::stage::changed(start, e.end);
+                told = told.max(e.end);
                 e.shadow
             })
-            .collect()
+            .collect();
+        // A replaced row may be shorter or gone. Wake deferred watches on
+        // the entire released range, still under the table lock.
+        if let Some(end) = released_end
+            && end as u64 > told
+            && crate::regions::taken_view_guard()
+        {
+            crate::descriptor::stage::changed(start, end as u64);
+        }
+        gone
     };
-    let any = !gone.is_empty();
     crate::host::retire_all(0, gone.into_iter().flatten().collect());
-    any
 }
 
 /// Why a taken buffer's or a buffer object's bytes go up from title
@@ -4489,7 +4535,7 @@ fn unregister_from<'a, S: 'a>(
 #[test]
 fn an_unregistered_copy_is_retired_outside_the_lock() {
     static TABLE: RwLock<BTreeMap<(u64, usize), Entry<u32>>> = RwLock::new(BTreeMap::new());
-    let entry = |shadow| Entry { end: 0x2000, shadow, taken: false, upload: false, object: None };
+    let entry = |shadow| Entry { end: 0x2000, shadow, taken_at: 0, taken: false, upload: false, object: None };
     TABLE.write().unwrap().insert((0x1000, 7), entry(Some(5)));
     TABLE.write().unwrap().insert((0x3000, 8), entry(None));
     let lock = || TABLE.write().unwrap();
@@ -4682,6 +4728,12 @@ fn holding_span(map: &Buffers, address: u64, end: u64) -> Option<((u64, usize), 
         passed = passed.max(e.end);
     }
     None
+}
+
+/// A registered buffer can answer this whole watch without a loose window.
+/// Leave synthetic streaming addresses to their normal lookup too.
+pub(crate) fn keep_mirror(start: u64, end: u64) -> bool {
+    crate::pieces::meets_reservation(start, end) || holding_span(&buffers(), start, end).is_some()
 }
 
 /// The bytes from `base` a buffer view described as `[base, base + width)`
@@ -5413,7 +5465,19 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
             shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
         }
     };
+    let asker = std::panic::Location::caller();
+    let check_view = || {
+        if crate::regions::taken_view_guard()
+            && let Some(bytes) = window_reaches_taken(address, end, start + len, unsized_ask)
+        {
+            crate::regions::ask_reaches_taken(address as usize, bytes, start as usize, len as usize, asker);
+        }
+    };
     if let Some(shadow) = map.get(&(start, len)) {
+        // A buffer may have been taken since this window was made.
+        if !shadow.owned {
+            check_view();
+        }
         note(shadow);
         return Some(shadow.clone());
     }
@@ -5429,16 +5493,11 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
         crate::descriptor::stage::changed(start, start + len);
         return Some(shadow);
     }
-    // Partly over a taken buffer (`crate::wcheap`): mirrored as any window,
-    // its bytes there title memory's (counted, and said).
+    // Keep counting a window over a taken buffer even when only the
+    // padding overlaps. The guard checks what the view can actually reach.
     if crate::regions::touches_taken(start as usize, len as usize) {
-        crate::regions::window_over_taken(
-            address as usize,
-            (end - address) as usize,
-            start as usize,
-            len as usize,
-            std::panic::Location::caller(),
-        );
+        crate::regions::window_over_taken(address as usize, (end - address) as usize, start as usize, len as usize, asker);
+        check_view();
     }
     // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`).
     // `LARP_BUFFER_AHEAD`: this fetch makes a copy.
@@ -5525,4 +5584,121 @@ pub(crate) fn near(va: u64) -> String {
         ));
     }
     text
+}
+
+/// Length of a request through a mirrored window if it reaches any taken
+/// buffer. An unsized root view can read to the end of the window, while a
+/// sized request only reaches its own end. Check again on every reuse.
+fn window_reaches_taken(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> Option<usize> {
+    let until = if unsized_ask { window_end } else { end };
+    let bytes = until.saturating_sub(address).max(1) as usize;
+    crate::regions::touches_taken(address as usize, bytes).then_some(bytes)
+}
+
+#[cfg(test)]
+mod window_reach_tests {
+    use super::{WINDOW, window_of, window_reaches_taken};
+    use crate::regions::{take, touches_taken, untake};
+
+    #[test]
+    fn a_sized_request_ignores_padding_in_a_two_cell_window() {
+        const BASE: u64 = 0x7e30_0000_0000;
+        let address = BASE + WINDOW - 0x200;
+        let end = address + 2048;
+        let (start, len) = window_of(address, end, WINDOW);
+        assert_eq!((start, len), (BASE, 2 * WINDOW));
+        let taken = end as usize;
+        assert!(take(taken, 0x100));
+        assert!(touches_taken(start as usize, len as usize));
+        assert_eq!(window_reaches_taken(address, end, start + len, false), None);
+        assert_eq!(window_reaches_taken(address, end + 1, start + len, false), Some(2049));
+        assert_eq!(window_reaches_taken(end + 0x100, end + 0x104, start + len, false), None);
+        assert_eq!(untake(taken), Some(taken + 0x100));
+    }
+
+    #[test]
+    fn an_unsized_request_reaches_only_the_rest_of_the_window() {
+        const BASE: u64 = 0x7e30_0100_0000;
+        let taken = BASE + 0x2000;
+        assert!(take(taken as usize, 0x100));
+        let address = taken - 0x40;
+        let end = BASE + WINDOW;
+        assert_eq!(window_reaches_taken(address, address + 1, end, true), Some((end - address) as usize));
+        assert_eq!(window_reaches_taken(taken + 0x100, taken + 0x101, end, true), None);
+        assert_eq!(untake(taken as usize), Some(taken as usize + 0x100));
+    }
+
+    #[test]
+    fn a_reused_window_rechecks_a_124_byte_view_after_take_and_release() {
+        const BASE: u64 = 0x7e30_0200_0000;
+        let address = BASE + 0xf8e80;
+        let view = || window_reaches_taken(address, address + 124, BASE + WINDOW, false);
+        assert_eq!(view(), None);
+        let taken = (address - 48) as usize;
+        assert!(take(taken, 196));
+        assert_eq!(view(), Some(124));
+        assert_eq!(untake(taken), Some(taken + 196));
+        assert_eq!(view(), None);
+        // An earlier run overlapped only the first 72 bytes of the view.
+        let partial = (address - 192) as usize;
+        assert!(take(partial, 264));
+        assert_eq!(view(), Some(124));
+        assert_eq!(untake(partial), Some(partial + 264));
+    }
+
+    #[test]
+    fn a_view_next_to_a_taken_buffer_does_not_reach_it() {
+        const BASE: u64 = 0x7e30_0300_0000;
+        let taken = BASE + 0x1000;
+        assert!(take(taken as usize, 0x100));
+        let end = BASE + WINDOW;
+        assert_eq!(window_reaches_taken(taken - 124, taken, end, false), None);
+        assert_eq!(window_reaches_taken(taken + 0x100, taken + 0x100 + 124, end, false), None);
+        assert_eq!(window_reaches_taken(taken - 123, taken + 1, end, false), Some(124));
+        // Unsized from before the buffer reaches it; from past it, it does not.
+        assert_eq!(window_reaches_taken(taken - 4, taken - 3, end, true), Some((end - (taken - 4)) as usize));
+        assert_eq!(untake(taken as usize), Some(taken as usize + 0x100));
+    }
+
+    /// The first window of the 12-15 playtest log (`window=0x15e000000+0x400000 at=0x15e251000
+    /// len=2048`, its six taken buffers), moved to a test address: the window's padding meets
+    /// the buffers, the request (sized or not) reaches none of them.
+    #[test]
+    fn the_playtests_window_overlaps_only_in_its_padding() {
+        const BASE: u64 = 0x7e30_0400_0000;
+        let buffers = [(0x205940, 0x184), (0x20abe0, 0xa4), (0x20e950, 0x158), (0x20f2c0, 0x218), (0x235e70, 0x2e4), (0x236160, 0x108)];
+        for (at, len) in buffers {
+            assert!(take((BASE + at) as usize, len));
+        }
+        let address = BASE + 0x251000;
+        let (start, len) = window_of(address, address + 2048, WINDOW);
+        assert_eq!((start, len), (BASE, WINDOW));
+        assert!(touches_taken(start as usize, len as usize));
+        assert_eq!(window_reaches_taken(address, address + 2048, start + len, false), None);
+        assert_eq!(window_reaches_taken(address, address + 2048, start + len, true), None);
+        for (at, len) in buffers {
+            assert_eq!(untake((BASE + at) as usize), Some((BASE + at) as usize + len));
+        }
+    }
+}
+
+#[cfg(test)]
+mod taken_owner_tests {
+    use super::{let_go_taken, new_taken_owner, register_test_taken};
+    use crate::regions::{take, untake};
+
+    #[test]
+    fn no_new_owner_without_a_resident_copy() {
+        const BASE: usize = 0x7e30_0500_0000;
+        assert!(new_taken_owner(BASE + 48, 0, 0).is_none());
+        assert!(new_taken_owner(BASE + 48, 124, 0).is_none());
+        assert!(take(BASE, 196));
+        register_test_taken(BASE, 196);
+        // Taken and registered, but no copy on the card made yet: the queued refresh stays.
+        assert!(new_taken_owner(BASE + 48, 124, 0).is_none());
+        let end = untake(BASE);
+        assert_eq!(end, Some(BASE + 196));
+        let_go_taken(BASE as u64, end);
+        assert!(new_taken_owner(BASE + 48, 124, 0).is_none());
+    }
 }
