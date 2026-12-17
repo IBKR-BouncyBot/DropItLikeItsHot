@@ -724,7 +724,8 @@ fn refusals(value: &str) -> Vec<(String, bool)> {
 /// After the host refused the pipeline of compute program `cs` (`first`): the pipeline
 /// made once more, under the same root signature, from the program's conservative
 /// translation (`larp_shader::emit::translate_conservative`: no wave-size pin where every
-/// host wave has that size), which binds what the first one does. Said loudly either way,
+/// host wave has that size, and a ray-query site's committed instance transform and triangle
+/// corners in their plain form), which binds what the first one does. Said loudly either way,
 /// with the program's name: a program without a host pipeline has its dispatches dropped,
 /// and what it would have written is then guarded against (`crate::indirect::guard`).
 fn retry_conservative(
@@ -754,7 +755,7 @@ fn retry_conservative(
         Err(e) => return give_up(&format!("the conservative translation failed ({e})")),
     };
     if again.dxil == t.host.dxil {
-        return give_up("the conservative translation is the same (no wave-size pin it may leave out)");
+        return give_up("the conservative translation is the same (no wave-size pin or ray-query corner reads it may leave out)");
     }
     if (larp_shader::emit::HostShader { dxil: t.host.dxil.clone(), ..again.clone() }) != t.host {
         return give_up("the conservative translation binds otherwise");
@@ -779,7 +780,7 @@ fn retry_conservative(
                 hash = %cs.hash,
                 name,
                 first = %first,
-                "host pipeline: REFUSED by the host, made again from the conservative translation (no wave-size pin); \
+                "host pipeline: REFUSED by the host, made again from the conservative translation (no wave-size pin, plain ray-query corners); \
                  the program runs"
             );
             Some(pso)
@@ -1258,6 +1259,7 @@ impl HostPipeline {
                     let tabled = if uav {
                         !(slot == larp_shader::emit::SLOT_FAULTS
                             || slot == larp_shader::emit::SLOT_NAN_COUNTS
+                            || slot == larp_shader::emit::SLOT_FIRE_COUNTS
                             || slot == larp_shader::emit::binding::SLOT_WORD_COUNTS
                             || slot == larp_shader::emit::sites::SLOT_RT_COUNTS
                             || crate::rt::is_positions_slot(slot))

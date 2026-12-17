@@ -9,6 +9,10 @@
 //! (`report_unhandled`, which the runtime calls ahead of the title's own)
 //! and appended to the crash log, with the title's last debug output, which
 //! often states the reason. Panics of ours go to the crash log too.
+//!
+//! The unhandled path ([`end_unhandled`]) then ends the process itself, and a
+//! thread of ours ends it in any case `LARP_CRASH_EXIT_S` seconds after the
+//! crash, with a minidump in the logs folder (`crate::crash_exit`).
 
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{
@@ -36,6 +40,7 @@ static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 /// Also appends every unhandled-exception report and panic to `file`, so a
 /// crash can be read after the console is gone.
 pub fn log_crashes_to(file: std::path::PathBuf) {
+    crate::crash_exit::dump_beside(&file);
     if LOG.set(file).is_ok() {
         let print = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -87,11 +92,40 @@ pub fn note_title_output(line: &str) {
     said.push_back(line.to_owned());
 }
 
+/// The title's memory asks refused for want of memory (`larp_hle`'s
+/// allocators): how many, their bytes and the largest.
+static REFUSED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// Counts a memory ask of the title's refused for want of memory (`bytes`
+/// asked), for the crash report's line: a title that writes through the null
+/// it got back crashes like any other, and the report then says why.
+pub fn note_title_refusal(bytes: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    REFUSED[0].fetch_add(1, Relaxed);
+    REFUSED[1].fetch_add(bytes, Relaxed);
+    REFUSED[2].fetch_max(bytes, Relaxed);
+}
+
+/// The crash report's line of [`note_title_refusal`]'s counts. Pure.
+fn refusal_line(counts: [u64; 3]) -> String {
+    match counts {
+        [0, ..] => "  out of memory for the title: never (no memory ask of the title's was refused)\n".to_owned(),
+        [n, bytes, largest] => format!(
+            "  OUT OF MEMORY FOR THE TITLE: {n} of its memory asks refused since the start ({} MB in all, the largest {} MB): \
+             a crash after one is likely the title using the null it got back\n",
+            bytes.div_ceil(1 << 20),
+            largest.div_ceil(1 << 20)
+        ),
+    }
+}
+
 /// The kept lines, one per report line; nothing if another thread holds
 /// them (it may be the one that faulted). First the GPU layer's note
-/// (`larp_core::CRASH_NOTE`, the memory watch's summary).
+/// (`larp_core::CRASH_NOTE`, the memory watch's summary) and the title's
+/// refused memory asks.
 fn title_output() -> String {
-    let note = larp_core::CRASH_NOTE.get().map_or(String::new(), |f| format!("  {}\n", f()));
+    let refused = refusal_line(REFUSED.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)));
+    let note = larp_core::CRASH_NOTE.get().map_or(String::new(), |f| format!("  {}\n", f())) + &refused;
     let Ok(said) = SAID.try_lock() else {
         return note;
     };
@@ -102,8 +136,7 @@ fn title_output() -> String {
 pub fn report_crashes() {
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
-        unsafe { report_unhandled(info) };
-        EXCEPTION_CONTINUE_SEARCH
+        unsafe { end_unhandled(info, None) }
     }
     // SAFETY: registers handlers that only read the exception they are
     // given; the title's own filter, once it sets one, takes the place of
@@ -111,6 +144,8 @@ pub fn report_crashes() {
     // Read here, not in the handlers: reading the environment allocates.
     GUARD.store(dilih_core::switch::on("LARP_CRASH_GUARD"), std::sync::atomic::Ordering::Relaxed);
     crate::console_insn::read_switches();
+    // Its threads start now, while no thread is stuck holding a lock.
+    crate::crash_exit::install(dilih_core::env::var_os("LARP_LOG_DIR").filter(|d| !d.is_empty()).map(Into::into));
     unsafe {
         AddVectoredExceptionHandler(0, Some(handler));
         SetUnhandledExceptionFilter(Some(filter));
@@ -421,6 +456,110 @@ pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
     unsafe { report("unhandled exception", info, true) };
 }
 
+/// A title's unhandled-exception filter, called after the report.
+pub type TitleFilter = unsafe extern "system" fn(*const EXCEPTION_POINTERS) -> i32;
+
+/// The unhandled-exception filter's whole job: arms the end of the process
+/// (`crate::crash_exit`: a minidump, and the process ended
+/// `LARP_CRASH_EXIT_S` seconds from now whatever is stuck), reports the
+/// exception (and, for the title's kill, every thread's stack), calls the
+/// title's own filter `then` if it set one, and ends the process with the
+/// exception's code. Returns only when the exit is off
+/// (`LARP_CRASH_EXIT_S=0`: `then`'s answer, or `EXCEPTION_CONTINUE_SEARCH`)
+/// or `then` took the exception back (`EXCEPTION_CONTINUE_EXECUTION`).
+///
+/// # Safety
+/// `info` comes from the system, for an exception being dispatched; `then`
+/// is a filter the title registered.
+pub unsafe fn end_unhandled(info: *const EXCEPTION_POINTERS, then: Option<TitleFilter>) -> i32 {
+    let armed = crate::crash_exit::arm(info);
+    if !armed && crate::crash_exit::taken_by_another() {
+        // Another thread's crash is ending the process: said, then wait.
+        // SAFETY: forwarded from the caller.
+        unsafe { report_unhandled(info) };
+        crate::crash_exit::wait_for_the_end();
+    }
+    if armed {
+        // The dump first (at most 5 s), so it holds the threads as the crash left them.
+        let dump = crate::crash_exit::dump_line();
+        // SAFETY: forwarded from the caller.
+        unsafe { report_with(info, dump.as_deref()) };
+    } else {
+        // SAFETY: forwarded from the caller.
+        unsafe { report_unhandled(info) };
+    }
+    let answer = match then {
+        // SAFETY: the title registered this filter for exceptions like this one.
+        Some(f) => unsafe { f(info) },
+        None => EXCEPTION_CONTINUE_SEARCH,
+    };
+    if !armed {
+        return answer;
+    }
+    if answer == EXCEPTION_CONTINUE_EXECUTION {
+        crate::crash_exit::cancel();
+        raw_both("larp: the title's crash filter took the exception back; the process goes on\n");
+        return answer;
+    }
+    // SAFETY: the system's record for the exception being dispatched.
+    let code = unsafe { (*(*info).ExceptionRecord).ExceptionCode } as u32;
+    raw_both(&format!("larp: the process ends (exit code {code:#010x})\n"));
+    crate::crash_exit::end_now()
+}
+
+const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
+
+/// The report of the exception that armed the exit, with the dump's line,
+/// and every thread's stack when the title killed itself (a write to address
+/// 0: its watchdog after its frames stood still; what they stood on is in
+/// the other threads).
+///
+/// # Safety
+/// See [`report_unhandled`].
+unsafe fn report_with(info: *const EXCEPTION_POINTERS, dump: Option<&str>) {
+    let _guard = ReportingFlag::set();
+    // SAFETY: forwarded from the caller.
+    unsafe { report("unhandled exception", info, true) };
+    if let Some(line) = dump {
+        raw_both(&format!("{line}\n"));
+    }
+    // SAFETY: the system's record for the exception being dispatched.
+    if unsafe { writes_zero(&*(*info).ExceptionRecord) } {
+        raw_both("  the title ended itself (a write to address 0, as its watchdog does when its frames stand still); every thread at that moment:\n");
+        crate::stacks::stacks_into(&mut |line| raw_both(&format!("{line}\n")));
+    }
+}
+
+/// Marks this thread as inside a report while alive (see [`REPORTING`]).
+struct ReportingFlag(bool);
+
+impl ReportingFlag {
+    fn set() -> ReportingFlag {
+        ReportingFlag(REPORTING.replace(true))
+    }
+}
+
+impl Drop for ReportingFlag {
+    fn drop(&mut self) {
+        REPORTING.set(self.0);
+    }
+}
+
+/// `text` to stderr's handle and to the crash log, with no lock of ours.
+fn raw_both(text: &str) {
+    crate::crash_exit::write_stderr(text);
+    append_raw(text);
+}
+
+/// Appends `text` to the crash log as it is (no header).
+fn append_raw(text: &str) {
+    use std::io::Write;
+    let Some(file) = LOG.get() else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = f.write_all(text.as_bytes());
+    }
+}
+
 /// `LARP_CRASH_GUARD=1` (off by default; read once when the handlers are
 /// installed). A fault while a thread reports one is said in one line and
 /// left to the system, not reported again: a first-chance fault inside
@@ -628,12 +767,22 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         String::new()
     };
     // Printed line by line (a fault while unwinding must not lose the
-    // lines before it), and kept for the file.
-    let mut text = String::new();
-    let mut line = |l: String| {
-        eprintln!("{l}");
-        text.push_str(&l);
-        text.push('\n');
+    // lines before it), to stderr's handle past Rust's stderr lock (another
+    // thread may hold it for good when the process is stuck); an unhandled
+    // exception's lines go to the crash log the same way, after its header.
+    if to_file {
+        append_raw(&format!(
+            "unix time {}, process {}\n",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            std::process::id()
+        ));
+    }
+    let line = |l: String| {
+        let l = l + "\n";
+        crate::crash_exit::write_stderr(&l);
+        if to_file {
+            append_raw(&l);
+        }
     };
     line(format!(
         "larp: {what} {:#010x} at {}{detail}",
@@ -706,9 +855,8 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     }
     if to_file {
         let said = title_output();
-        eprint!("{said}");
-        text.push_str(&said);
-        append_to_log(&text);
+        crate::crash_exit::write_stderr(&said);
+        append_raw(&said);
     }
 }
 
@@ -1008,6 +1156,14 @@ mod guard_tests {
         assert!(found.contains(&(scan as *const () as usize)), "{found:?}");
         assert!(!found.contains(&0x1234) && !found.contains(&usize::MAX), "{found:?}");
         assert!(plausible_code(0x7ff6_0000_1000) && !plausible_code(0) && !plausible_code(0xffff_8000_0000_0000));
+    }
+
+    #[test]
+    fn the_refusal_line_says_never_or_how_much() {
+        assert!(refusal_line([0, 0, 0]).contains("out of memory for the title: never"));
+        let line = refusal_line([3, 600 << 20, (300 << 20) + 1]);
+        assert!(line.contains("OUT OF MEMORY FOR THE TITLE: 3 of its memory asks refused"), "{line}");
+        assert!(line.contains("600 MB in all, the largest 301 MB"), "{line}");
     }
 
     #[test]

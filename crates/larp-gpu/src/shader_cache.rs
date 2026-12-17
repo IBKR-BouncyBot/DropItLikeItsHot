@@ -157,6 +157,7 @@ fn build_key(unset: &[&str]) -> [u8; 32] {
         u8::from(larp_shader::emit::join_edges()),
         u8::from(larp_shader::emit::mad64_carry_dwords()),
         u8::from(larp_shader::emit::i64_compare_dwords()),
+        u8::from(larp_shader::emit::rt_object_ray_matrix()),
     ]);
     // And `LARP_NO_LIVE_QUADS` as this host takes it (on by default on AMD under Windows).
     key_no_live_quads(&mut hash, larp_shader::emit::no_live_quads_key().as_deref());
@@ -213,8 +214,8 @@ fn key_value(
     }
 }
 
-/// The on/off switches of the key that are on by default and keyed by whether they are on
-/// ([`key_value`]), not by the environment's text.
+/// The on/off switches of the key that are keyed by whether they are on ([`key_value`]), not by
+/// the environment's text: on by default but `LARP_TILED_CB_LOCAL` (off again since 1.5 RC2, #438).
 const KEYED_IN_FORCE: [&str; 5] =
     ["LARP_TILED_CB_LOCAL", "LARP_LMB_FLM3", "LARP_LMB_FLM3_CLASS", "LARP_LMB_GUARD_SELECTS", "LARP_SHIFTED_RAW"];
 
@@ -876,6 +877,7 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         "LARP_MESH_STRICT_TRI",
         "LARP_MERGE_TABLE_LOADS",
         "LARP_NATIVE_CLASS_TESTS",
+        "LARP_RT_OBJECT_RAY_MATRIX",
     ];
     // (the switches a plain twin's key leaves out are all among them)
     assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);
@@ -920,9 +922,8 @@ fn a_twins_key_is_the_key_without_its_switches() {
     };
     let lmb: &[&str] = &larp_shader::emit::LMB_SWITCHES;
     // The switches on by default, turned off: the environment every twin's key is compared in
-    // but for its own switches.
-    const OFF: [(&str, &str); 6] = [
-        ("LARP_TILED_CB_LOCAL", "0"),
+    // but for its own switches. (`LARP_TILED_CB_LOCAL` is off by default since 1.5 RC2, #438.)
+    const OFF: [(&str, &str); 5] = [
         ("LARP_LMB_FLM3", "0"),
         ("LARP_LMB_FLM3_CLASS", "0"),
         ("LARP_LMB_GUARD_SELECTS", "0"),
@@ -933,7 +934,13 @@ fn a_twins_key_is_the_key_without_its_switches() {
     // With nothing set: the twin's key is that of the run with the twin's switches `=0`, and
     // not the run's own, where its switches are on by default.
     assert_eq!(key(&[], &["LARP_TILED_CB_LOCAL"]), key(&[("LARP_TILED_CB_LOCAL", "0")], &[]));
-    assert_ne!(key(&[], &["LARP_TILED_CB_LOCAL"]), key(&[], &[]));
+    // `LARP_TILED_CB_LOCAL`, off by default: unset and `=0` are one key, the key of `=1`'s twin;
+    // `=1` is another.
+    let local: &[(&str, &str)] = &[("LARP_TILED_CB_LOCAL", "1")];
+    assert_eq!(key(&[], &["LARP_TILED_CB_LOCAL"]), key(&[], &[]));
+    assert_eq!(key(local, &["LARP_TILED_CB_LOCAL"]), key(&[], &[]));
+    assert_ne!(key(local, &[]), key(&[], &[]));
+    assert_eq!(key(&[("LARP_TILED_CB_LOCAL", "on")], &[]), key(local, &[]));
     let lmb_off: &[(&str, &str)] = &[("LARP_LMB_FLM3", "off"), ("LARP_LMB_FLM3_CLASS", "0"), ("LARP_LMB_GUARD_SELECTS", "0")];
     assert_eq!(key(&[], lmb), key(lmb_off, &[]));
     assert_ne!(key(&[], lmb), key(&[], &[]));

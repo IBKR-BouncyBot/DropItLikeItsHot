@@ -1,18 +1,24 @@
 //! The layer's own ray-tracing denoiser in place of the title's (`LARP_OWN_DENOISER`, off by
-//! default). Version 1: the opaque surfaces' reflections, where the title runs the chain the
-//! table names (global illumination at medium).
+//! default): the opaque surfaces' reflections, where the title runs the chain the table names
+//! (global illumination at medium).
 //!
 //! The title traces one reflection ray for each 2 x 2 pixels, filters the result over its
 //! neighbours (two spatial filter programs) and blends it with its history (a temporal resolve),
-//! which writes the image its lighting reads. With the switch on, right after each dispatch of
-//! that last program the layer records five passes of its own into the title's list
-//! ([`passes`]): they take the traced light as it was before the title's filters, the rays'
-//! lengths (`crate::rrspec`) and the G-buffer's depth, normals with roughness and motion vectors
-//! (`crate::gbuffer`), keep a history of their own, and write the title's image over, in its
-//! format, at the pixels of the texels the title traced this frame (those whose raw light or ray
-//! length moved since both earlier frames: the title's trace textures keep stale values where no
-//! ray went, and there its image holds the light of its other passes). Everything after reads
-//! the same image as before.
+//! which writes the image its lighting reads, pixel by pixel, at the render size, and only at the
+//! pixels that carry reflections this frame (elsewhere the image keeps the light of the title's
+//! other passes). With the switch on, the layer copies that image right before each dispatch of
+//! the resolve and records five passes of its own right after it ([`passes`], version 2): they
+//! take the traced light as it was before the title's filters, the rays' lengths
+//! (`crate::rrspec`) and the G-buffer's depth, normals with roughness and motion vectors
+//! (`crate::gbuffer`), work at the render size with a history of their own of that size, as the
+//! title's resolve does, and write the title's image over, in its format, at exactly the pixels
+//! the title's resolve wrote this frame (those whose bits it changed). Everything after reads the
+//! same image as before.
+//!
+//! Version 1 worked at the trace's size and told the reflections' pixels from the trace's raw
+//! bits; its picture was softer than the title's, and the guess wrote some pixels the title had
+//! not (and left some it had). See `larp-research/frontier-denoiser.md` for why version 2 is
+//! built the way the title's own chain is.
 //!
 //! Which programs, and where their images are, is data: the denoise table ([`table`]). A view
 //! that is not what its row says (not there, another format or size, or more than one that
@@ -33,6 +39,9 @@
 //! - `LARP_OWN_DENOISER_VIEWS=noisy=<slot>/<entry>,output=<slot>/<entry>`: places in the
 //!   programs' view tables that stand in for the table's. The first three dispatches of each of
 //!   the table's programs say every view they name (`own denoiser log:`), to set it from.
+//! - `LARP_OWN_DENOISER_FRAMES=<8..32>` (read once; 8 by default, the fewest FidelityFX's
+//!   reprojection keeps): the most frames a pixel's history counts for. More: smoother, slower to
+//!   follow a moving reflection.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -51,9 +60,14 @@ use table::{Action, Miss, Role, Seen};
 
 /// The passes' zone in the card's time (`crate::cardzones`).
 const ZONE: &str = "layer: denoiser (reflections)";
-/// The most frames a texel's history counts for. The title runs at a third to a half of the
-/// frame rate the passes were tuned at, so a history as long in frames lasts longer in time.
-const MAX_SAMPLES: u32 = 16;
+/// The most frames a pixel's history counts for, unless `LARP_OWN_DENOISER_FRAMES` says another.
+/// Short, as the title's own history is when tuned for less smear (a ramp of 3 frames, a blend
+/// of at least 0.15: about 6 frames): the title runs at a third to a half of the frame rate the
+/// FidelityFX passes were tuned at, so a history as long in frames lasts longer in time.
+const MAX_SAMPLES: u32 = 8;
+/// The range `LARP_OWN_DENOISER_FRAMES` is held to. (FidelityFX's reprojection keeps at least
+/// 8 frames whatever it is asked: fewer would do nothing.)
+const SAMPLES_RANGE: std::ops::RangeInclusive<u32> = 8..=32;
 /// How wide the history is clipped around the frame's neighbourhood (FidelityFX's default).
 const CLIP_WEIGHT: f32 = 0.7;
 
@@ -64,6 +78,25 @@ fn parse(text: Option<&str>) -> Result<bool, ()> {
         Some("reflections") => Ok(true),
         Some(_) => Err(()),
     }
+}
+
+/// `LARP_OWN_DENOISER_FRAMES`: the history's length in frames. Pure, for testing: unset or not a
+/// number, the default; a number, held to [`SAMPLES_RANGE`].
+fn samples_of(text: Option<&str>) -> u32 {
+    text.and_then(|t| t.trim().parse::<u32>().ok())
+        .map_or(MAX_SAMPLES, |n| n.clamp(*SAMPLES_RANGE.start(), *SAMPLES_RANGE.end()))
+}
+
+fn max_samples() -> u32 {
+    static SET: OnceLock<u32> = OnceLock::new();
+    *SET.get_or_init(|| {
+        let text = dilih_core::env::var("LARP_OWN_DENOISER_FRAMES").ok();
+        let n = samples_of(text.as_deref());
+        if text.is_some() {
+            tracing::info!(frames = n, "own denoiser: the history's length (LARP_OWN_DENOISER_FRAMES)");
+        }
+        n
+    })
 }
 
 /// Whether the translator's pass-through lever is set (`LARP_RR_RT_BLEND` at 0, as
@@ -170,13 +203,25 @@ const SAME_FRAME: Duration = Duration::from_millis(250);
 /// switch off for a while).
 const HISTORY_GAP: Duration = Duration::from_millis(500);
 
+/// The copy of the title's reflection image made right before its resolve: which texture, when,
+/// at what size.
+#[derive(Clone, Copy)]
+struct Snapshot {
+    resource: usize,
+    at: Instant,
+    size: [u32; 2],
+}
+
 struct State {
     set: Option<Arc<passes::Set>>,
+    /// The set was made anew (a first frame, another size): its history is not read.
+    fresh: bool,
     noisy: Option<Noisy>,
+    snapshot: Option<Snapshot>,
     camera: Option<Camera>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { set: None, noisy: None, camera: None });
+static STATE: Mutex<State> = Mutex::new(State { set: None, fresh: false, noisy: None, snapshot: None, camera: None });
 
 /// Whether a `size` image is the trace of a scene rendered at `render`: half of it each way,
 /// rounded either way. Pure, for testing.
@@ -340,6 +385,50 @@ fn motion_format(f: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 static LOGGED: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
 const LOG_LINES: u32 = 3;
 
+/// Right before a dispatch of the title's program `p` on `list`, with the views its tables name
+/// (`views`): at the chain's end (the resolve), the title's reflection image is copied
+/// ([`passes::record_snapshot`]), so that right after it the layer's passes know which pixels the
+/// resolve wrote. True if the copy was recorded: the list's heaps, compute root signature and
+/// pipeline are then ours (the caller sets the title's again before its dispatch). Anything not
+/// found here is said by [`after_dispatch`], which looks again.
+pub(crate) fn before_dispatch(
+    list: &crate::host::HostList,
+    p: &crate::pipeline::host::HostPipeline,
+    views: impl FnOnce() -> Vec<crate::descriptor::TableView>,
+) -> bool {
+    let Some(row) = p.stages.iter().find_map(|s| s.shader.denoise) else { return false };
+    if row.action != Action::RunOursAfter || ROW_OFF[index(row)].load(Relaxed) || !live_on() {
+        return false;
+    }
+    let Some(chain) = chain() else { return false };
+    let Some(view) = row.view(Role::Output) else { return false };
+    let seen = seen(&views());
+    let Ok((i, render)) = table::find(view, place(Role::Output), &seen, &crate::gbuffer::fresh_sizes()) else { return false };
+    let output = seen[i];
+    let Some(format) = view_format(Role::Output, output.format) else { return false };
+    let Some(host) = crate::host::host() else { return false };
+    let Some(image) = crate::dlss::output_resource(list, output.resource as This) else { return false };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if state.set.as_ref().is_none_or(|s| s.size != render) {
+        match passes::Set::make(&host.device, render) {
+            Ok(set) => {
+                state.set = Some(Arc::new(set));
+                state.fresh = true;
+            }
+            Err(_) => {
+                state.snapshot = None;
+                return false;
+            }
+        }
+    }
+    let Some(set) = state.set.clone() else { return false };
+    crate::cardzones::own(list, ZONE);
+    passes::record_snapshot(&host.device, &list.list, chain, &set, passes::Image { texture: image, format }, format == DXGI_FORMAT_R32_UINT);
+    list.hold(Box::new(set));
+    state.snapshot = Some(Snapshot { resource: output.resource, at: Instant::now(), size: render });
+    true
+}
+
 /// Right after a dispatch of the title's program `p` on `list`, with the views its tables name
 /// (`views`): what its row asks. True if the layer's passes were recorded: the list's heaps,
 /// compute root signature and pipeline are then ours (the caller sets the title's again).
@@ -406,8 +495,14 @@ fn run(list: &crate::host::HostList, row: &Denoise, seen: &[Seen], renders: &[[u
     if !live_on() {
         return skip("LARP_OWN_DENOISER_LIVE=0");
     }
+    let Some(chain) = chain() else { return skip("the passes are not made (yet)") };
     let now = Instant::now();
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    // (Taken: a second dispatch of the resolve in the frame has its own copy, or none.)
+    let snapshot = state.snapshot.take();
+    if !snapshot.is_some_and(|s| s.resource == output.resource && s.size == render && now.duration_since(s.at) <= SAME_FRAME) {
+        return skip("no copy of the reflection image from right before the title's resolve");
+    }
     let Some(noisy) = state.noisy.filter(|n| now.duration_since(n.at) <= SAME_FRAME && crate::resource::is_resource(n.resource as This)) else {
         // No filter of the chain names the traced light: the table does not fit.
         let filters = || table::TABLE.iter().enumerate().filter(|(_, d)| d.effect == row.effect && d.action == Action::PassThrough);
@@ -437,7 +532,6 @@ fn run(list: &crate::host::HostList, row: &Denoise, seen: &[Seen], renders: &[[u
         state.camera = None;
         return skip("no title camera (the camera hook)");
     };
-    let Some(chain) = chain() else { return skip("the passes are not made (yet)") };
     let Some(host) = crate::host::host() else { return false };
     // The title's textures: the program has just used the output under unordered access; the
     // others the chain's programs read as shader resources this frame.
@@ -474,14 +568,9 @@ fn run(list: &crate::host::HostList, row: &Denoise, seen: &[Seen], renders: &[[u
         let format = (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.SampleDesc.Count == 1).then(|| crate::rrspec::view_format(d.Format)).flatten()?;
         Some((passes::Image { texture: lengths, format }, [d.Width as u32, d.Height]))
     });
-    let fresh = state.set.as_ref().is_none_or(|s| s.size != noisy.size);
-    if fresh {
-        match passes::Set::make(&host.device, noisy.size) {
-            Ok(set) => state.set = Some(Arc::new(set)),
-            Err(_) => return skip("no memory for the passes' textures"),
-        }
-    }
-    let Some(set) = state.set.clone() else { return false };
+    // (The copy before the resolve made the set, of the render size.)
+    let Some(set) = state.set.clone().filter(|s| s.size == render) else { return skip("no textures of the passes for this size") };
+    let fresh = std::mem::take(&mut state.fresh);
     // A point of this frame's camera space to the last frame's clip space; with no last frame
     // (or one too far back), to this frame's, and no history is read.
     let last = state.camera.filter(|c| !fresh && now.duration_since(c.0) <= HISTORY_GAP);
@@ -491,10 +580,10 @@ fn run(list: &crate::host::HostList, row: &Denoise, seen: &[Seen], renders: &[[u
     let frame = passes::Frame {
         view_to_prev_clip: to_last.map(|row| row.map(|v| v as f32)),
         proj: [c[0][0] as f32, c[1][1] as f32, c[2][2] as f32, c[3][2] as f32],
-        full: render,
+        trace: noisy.size,
         motion_scale: motion_image.as_ref().map_or([0.0; 2], |m| m.1),
         reset: last.is_none(),
-        max_samples: MAX_SAMPLES,
+        max_samples: max_samples(),
         clip_weight: CLIP_WEIGHT,
     };
     let title = passes::Title {
@@ -513,6 +602,7 @@ fn run(list: &crate::host::HostList, row: &Denoise, seen: &[Seen], renders: &[[u
             image = format_args!("{}/{} fmt {} {}x{}", output.slot, output.entry, output.format, render[0], render[1]),
             traced = format_args!("fmt {} {}x{}", noisy.format, noisy.size[0], noisy.size[1]),
             hit_distance = hit.is_some(),
+            frames = max_samples(),
             motion = match &motion_image {
                 Some((_, _, true)) => "the title's vectors (the upscaler's texture)",
                 Some((_, _, false)) => "the title's vectors (the G-buffer's; the upscaler is given another texture)",
@@ -550,6 +640,17 @@ mod tests {
     fn the_translators_lever_is_read_as_the_translator_reads_it() {
         assert!(passes_through(Some("0")) && passes_through(Some(" 0.0 ")) && passes_through(Some("-1")));
         assert!(!passes_through(None) && !passes_through(Some("0.5")) && !passes_through(Some("1")) && !passes_through(Some("x")));
+    }
+
+    #[test]
+    fn the_historys_length_is_held_to_its_range() {
+        assert_eq!(samples_of(None), MAX_SAMPLES);
+        assert_eq!(samples_of(Some("x")), MAX_SAMPLES);
+        assert_eq!(samples_of(Some(" 12 ")), 12);
+        assert_eq!(samples_of(Some("0")), 8);
+        assert_eq!(samples_of(Some("4")), 8);
+        assert_eq!(samples_of(Some("1000")), 32);
+        assert!(SAMPLES_RANGE.contains(&MAX_SAMPLES));
     }
 
     #[test]

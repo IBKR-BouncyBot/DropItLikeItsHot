@@ -112,7 +112,6 @@ static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::Ato
 
 /// What the shader table keeps in memory: containers and their bytes,
 /// translations and their bytes.
-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn kept() -> [u64; 4] {
     use std::sync::atomic::Ordering::Relaxed;
     [
@@ -790,6 +789,12 @@ pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
 /// Host pipelines queued and not made yet.
 pub(crate) fn making() -> u64 {
     make::waiting()
+}
+
+/// Graphics pipelines a draw asked for whose host pipeline is held made now
+/// (the memory watch's `LARP_MEM_STATS` line).
+pub(crate) fn held_for_draws() -> usize {
+    make::held_for_draws()
 }
 
 /// Host pipelines, for the performance panel: made (compiled by the

@@ -143,6 +143,8 @@ pub use lower::{fma_split_only_key, host_uses_wave32, pin_droppable, set_host_ma
 pub use bitcode::opt::mesh_fold::{Folded as MeshFolded, Mode as MeshFoldMode, effective as mesh_fold_for, mesh_fold, take_last as mesh_fold_last, without_fold as without_mesh_fold};
 pub use bitcode::opt::lmb::{PASSES as LMB_PASSES, SWITCHES as LMB_SWITCHES, asked as lmb_passes, without as without_lmb};
 pub use lower::nancount::{NAN_TABLE, SLOT_NAN_COUNTS, nan_count_on, slots as nan_slots};
+pub use lower::firecount::{FIRE_COUNT_LOOPS, FIRE_COUNT_STRIDE, SLOT_FIRE_COUNTS};
+pub use by_hash::{fire_programs, fire_walk_count};
 pub use rect::rect_list_gs;
 pub use meshprune::{MeshKeep, MeshPrune, mesh_prune, with_mesh_outputs_kept, with_pixel_inputs_kept};
 pub use interphigh::{InterpHigh, interp_high_half, interp_high_half_setting, summary as interp_high_half_summary};
@@ -425,6 +427,23 @@ pub fn bvh_fences() -> bool {
 pub fn heap_first_lane() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     amd_switch(&ASKED, "LARP_HEAP_FIRST_LANE")
+}
+
+/// `LARP_RT_OBJECT_RAY_MATRIX`: a ray-query site that gives the committed triangle's corners
+/// ([`sites::Field::TriangleVertex`], the reflections' V-buffer programs) makes the object-space
+/// ray its stand-in corners are square to from the traced ray's direction and the committed
+/// object-to-world matrix the site reads anyway (`lower/rayquery.rs`, `object_direction`),
+/// instead of reading it with `CommittedObjectRayDirection`. AMD's Windows compiler
+/// (`amdxc64.dll`, RX 7800 XT, driver 32.0.32029.2010) faults making the pipelines of the six
+/// programs that read that getter (`+0xe6c340`, read `0x1d0`; #437 on
+/// RicerBoy/DropItLikeItsHot): their dispatches were dropped. They are the only programs that
+/// read it; the replacement files 1.4.2 ran them with read the matrix but not the getter. On by
+/// default on AMD cards on Windows ([`amd_default`]); `0` / `1` say otherwise. Part of the
+/// translation: the shader cache keys on it ([`crate::SWITCHES`], and its value as this host
+/// takes it).
+pub fn rt_object_ray_matrix() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    amd_switch(&ASKED, "LARP_RT_OBJECT_RAY_MATRIX")
 }
 
 #[cfg(test)]
@@ -814,8 +833,13 @@ fn translate_with_ops(container: &[u8]) -> Result<HostShader, ShaderError> {
 
 /// [`translate`] as the retry after the host refused the program's pipeline: the same
 /// translation, bindings and all, without the `WaveSize` pin where every host wave has that
-/// size anyway ([`pin_droppable`]), so the pin cannot be what a driver refuses. The same
-/// bytes as [`translate`]'s where nothing is left out.
+/// size anyway ([`pin_droppable`]), so the pin cannot be what a driver refuses; and a
+/// ray-query site that gives the committed triangle's corners gives them in their plain form
+/// (the identity for the instance's matrix and corners square to the traced ray, nothing read
+/// of the committed instance's transform or of the host's copy of its triangles: the
+/// reflections' programs AMD's compiler faulted on, #437), so a refusal of those forms leaves
+/// the program running with a normal that faces the ray. The same bytes as [`translate`]'s
+/// where nothing is left out.
 pub fn translate_conservative(container: &[u8]) -> Result<HostShader, ShaderError> {
     conservatively(|| translate(container))
 }

@@ -604,7 +604,7 @@ register peak of `opt/gfx_flow.rs`; here `crates/larp-shader/src/emit/bitcode/op
 with `Shader::fold_mesh` in `emit/shader.rs`). Its source names an earlier origin of the fold only by a private
 tracker number. Ours gives each refusal a reason, takes the fold back if it leaves the module malformed, and makes
 the plain twin and the live arm (`LARP_MESH_FOLD_LIVE`, `crates/larp-gpu/src/meshfold.rs`) beside it. Also after it,
-on by default since the rework's second candidates: `LARP_TILED_CB_LOCAL`, the idea of not opening the loops of the two tiled cascade shadow programs with
+off by default (on in 1.5 RC1 only, #438): `LARP_TILED_CB_LOCAL`, the idea of not opening the loops of the two tiled cascade shadow programs with
 the constant buffer (its `crates/larp-shader/src/emit/by_hash.rs`, where the tiled shadow programs' loops open only
 with `LARP_TILED_SHADOWS_OPEN=1`; here one condition of `loops_open_of` in `crates/larp-shader/src/emit/by_hash.rs`,
 no code of theirs, with the live arm `LARP_TILED_CB_LOCAL_LIVE`, `crates/larp-gpu/src/tiledcb.rs`).
@@ -1367,3 +1367,7 @@ For the rework, from pull request #404 by fever308 (RicerBoy/DropItLikeItsHot): 
 preview, then all five settings saved together, none on a refusal; `crates/larp-hle/src/settings/menu.rs`
 `rt_preset`), after the Simple view's RT preset of that PR. Ours: the launcher's presets as the one table (a test holds
 the two equal), the console question per value, no view switch.
+
+For 1.5's memory work, from a read of larp-more-better v0.2.5 (GPL-3.0-or-later): the count of the raw-address
+memory copies and the idle ones among them (`crates/larp-gpu/src/memory.rs` `held`, after its `held`) and the
+audio lock's reach to the audio's own buffers and threads were leads from it; written here by hand.

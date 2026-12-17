@@ -78,6 +78,7 @@ impl Meter {
             crate::abplace::presented(now, now - before); // `LARP_DRIVE_BENCH`: off the fly, one load
             crate::heartbeat::presented(now, now - before);
             crate::nancount::presented();
+            crate::firecount::presented();
             crate::descriptor::words::presented();
         }
         crate::drawstats::presented();

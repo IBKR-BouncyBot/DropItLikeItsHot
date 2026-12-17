@@ -100,6 +100,11 @@ struct Region {
 }
 
 static REGIONS: RwLock<Vec<Region>> = RwLock::new(Vec::new());
+
+/// [`REGIONS`]' entries, never removed (the memory watch's `LARP_MEM_STATS` line).
+pub(crate) fn regions_count() -> usize {
+    REGIONS.read().unwrap_or_else(|e| e.into_inner()).len()
+}
 /// The same counts for memory in no reservation.
 static OUTSIDE: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 

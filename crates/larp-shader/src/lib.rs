@@ -95,6 +95,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/lower.rs"),
         include_str!("emit/lower/perm.rs"),
         include_str!("emit/lower/rcp.rs"),
+        include_str!("emit/lower/firecount.rs"),
         include_str!("emit/lower/guards.rs"),
         include_str!("emit/lower/nancount.rs"),
         include_str!("emit/lower/nanexact.rs"),

@@ -79,6 +79,7 @@ generation, Reflex and the driver profile are used where the driver and the mode
   | `LARP_BVH_FENCES` | A device memory fence before each atomic in the console's BVH builder programs. | Belobug's AMD fork 72e748ea, Darner `builder_fences`, homie amd-test 63a8adf4b |
   | `LARP_HEAP_FIRST_LANE` | In pixel programs, a uniform descriptor heap index that is not a constant is read from the first lane before the heap clamp. AMD's compiler could turn the per-lane form into a view-heap address out of bounds (0x887A0006 about five minutes in, RX 9070 XT, #345). | upstream e63f5f1 (#151, #636; weidana678, after an AMD community fork), ported by simo292a in #345 |
   | `LARP_NO_LIVE_QUADS` | Pixel programs whose killed lanes would go on with their quad are translated with them leaving at the kill. The first form removed the device on AMD's Windows driver (0x887A0006, page fault inside no allocation; #286, RX 7800 XT drawing some weapons). Also takes a comma list of 16-digit shader hashes. | upstream #353, #430 (`release/amd-v1.2.4`), ported in #286 by jacklmfa0 |
+  | `LARP_RT_OBJECT_RAY_MATRIX` | The ray-traced reflections' V-buffer programs make the hit's object-space ray from the instance's matrix instead of `CommittedObjectRayDirection`. AMD's compiler faulted on those six pipelines in 1.5 RC1 and their work was dropped (blocky water reflections; #437, RX 7800 XT). Exact up to rounding. | #437 |
 
 - **FSR switches** (any card, off unless set): `LARP_FSR_VERSION=3` (or `3.1`, `4.0.2`, ...) takes
   that upscaler from AMD's runtime instead of the newest. `LARP_FSR_AUTO_EXPOSURE=0` makes the
@@ -150,7 +151,7 @@ By tester:
   - Run once more with `LARP_HOST_MAX_WAVE=32`: is it faster or slower than native wave64, and does the
     picture differ?
   - If something looks wrong, turn the AMD switches off one at a time (`LARP_LOOP_EXIT=0`,
-    `LARP_JOIN_EDGES=0`, `LARP_MAD64_CARRY_DWORDS=0`, `LARP_I64_COMPARE_DWORDS=0`, `LARP_BVH_FENCES=0`, `LARP_HEAP_FIRST_LANE=0`, `LARP_NO_LIVE_QUADS=0`) and say which one changes
+    `LARP_JOIN_EDGES=0`, `LARP_MAD64_CARRY_DWORDS=0`, `LARP_I64_COMPARE_DWORDS=0`, `LARP_BVH_FENCES=0`, `LARP_HEAP_FIRST_LANE=0`, `LARP_NO_LIVE_QUADS=0`, `LARP_RT_OBJECT_RAY_MATRIX=0`) and say which one changes
     it.
   - On RDNA 4 with dark shadows, try `LARP_FSR_AUTO_EXPOSURE=0` and `LARP_FSR_PRE_EXPOSURE=0.25`.
 - **Intel Arc card:**

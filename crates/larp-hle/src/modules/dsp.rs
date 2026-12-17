@@ -443,6 +443,18 @@ pub mod conv {
         real: bool,
         /// `LARP_DSP_AVX2` (and the processor has AVX2 and FMA) at activation.
         avx2: bool,
+        /// `ir` and `ring` are held in the working set (`LARP_AUDIO_LOCK`).
+        held: bool,
+    }
+
+    impl Drop for Convolver {
+        fn drop(&mut self) {
+            if self.held {
+                for v in [&self.ir, &self.ring] {
+                    crate::modules::audio::release_buffer(v.as_ptr().cast(), size_of_val(v.as_slice()));
+                }
+            }
+        }
     }
 
     impl Convolver {
@@ -464,9 +476,16 @@ pub mod conv {
             let ir = ir[..partitions * N].to_vec();
             let (found, late_share) = layout(&ir, partitions);
             let direct_share = direct_share(&ir, partitions);
+            let ring = vec![0.0; partitions * N];
+            // Both or neither, so the drop lets go of what was held.
+            let held = crate::modules::audio::hold_buffer(ir.as_ptr().cast(), size_of_val(ir.as_slice()))
+                && (crate::modules::audio::hold_buffer(ring.as_ptr().cast(), size_of_val(ring.as_slice())) || {
+                    crate::modules::audio::release_buffer(ir.as_ptr().cast(), size_of_val(ir.as_slice()));
+                    false
+                });
             Some(Self {
                 ir,
-                ring: vec![0.0; partitions * N],
+                ring,
                 pos: 0,
                 partitions,
                 work: vec![(0.0, 0.0); N],
@@ -477,6 +496,7 @@ pub mod conv {
                 spill: vec![0.0; BLOCK],
                 real: real_fft_on(),
                 avx2: super::mac::on(),
+                held,
             })
         }
 

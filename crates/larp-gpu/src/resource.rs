@@ -2116,8 +2116,7 @@ fn shape_of(
 }
 
 /// How many textures placed in title memory have a resource of ours
-/// (never released), for the memory line.
-#[cfg(feature = "diagnostics")]
+/// (never released), for the memory lines.
 pub(crate) fn placed_textures() -> u64 {
     PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).len() as u64
 }
@@ -3112,7 +3111,7 @@ static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// The placed textures asked for with filler words set, as asked
-/// (address and description): for [`PLACED_TWINS`].
+/// (address and description): for [`PLACED_TWINS`] (diagnostics builds).
 static PLACED_RAW: std::sync::Mutex<std::collections::BTreeSet<(u64, [u32; 14])>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
@@ -3248,8 +3247,9 @@ fn texture_at_table(address: u64, desc: &[u32; 14]) -> Option<This> {
     let desc = &key;
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     // How many resources the filler alone would have added (a count for
-    // the log: `placed_filler_twins`).
-    if raw != key {
+    // the diagnostics memory line: `placed_filler_twins`). Diagnostics
+    // builds only: its set of every description asked for only grows.
+    if cfg!(feature = "diagnostics") && raw != key {
         let mut seen = PLACED_RAW.lock().unwrap_or_else(|e| e.into_inner());
         if seen.insert((address, raw)) {
             let others = seen.range((address, [0; 14])..=(address, [u32::MAX; 14])).filter(|(_, r)| {

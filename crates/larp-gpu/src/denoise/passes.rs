@@ -2,18 +2,21 @@
 //! and the history) and the recording of one frame into a command list. Works on a plain device
 //! and list, so a test runs it without the game ([`tests`]).
 //!
-//! Five passes, at the trace's resolution but the last:
-//! 1. `prepare` (ours): the title's noisy radiance, hit distance and G-buffer guides into our own
-//!    textures: radiance with ray length, world normal with roughness, depth, motion; and which
-//!    texels the title traced this frame: those whose raw light or length differs from both the
-//!    last two frames' (only their pixels are written back in the end, and those of the last
-//!    frame's for one frame more; the others hold a value and are no neighbour in the filter).
+//! Version 2: every pass at the render size, the size of the title's reflection image (as the
+//! title's own resolve works, with a history of that size), and the pixels written exactly those
+//! the title's resolve wrote this frame:
+//! 0. `snapshot` (ours, recorded right before the title's resolve, [`record_snapshot`]): the
+//!    image's bits, kept to tell which pixels the resolve writes.
+//! 1. `prepare` (ours): which pixels the title wrote (their bits changed), the trace's rays spread
+//!    to the pixels by the G-buffer's depth and normals, and the guides into our own textures:
+//!    radiance with ray length, world normal with roughness (zero at a pixel the title did not
+//!    write: no neighbour, no history), depth, motion.
 //! 2. `reproject`, 3. `prefilter`, 4. `resolve`: the reflection passes of AMD's FidelityFX
 //!    Denoiser 1.2 (MIT, `third-party/ffx-denoiser/`, the files unchanged): the history fetched
 //!    by the surface's motion or by the reflected point's (from the hit distance), a spatial
 //!    filter led by the variance, and the blend with the clipped history.
-//! 5. `upsample` (ours): to the render size, by the full-size depth and normals, into the title's
-//!    reflection image in its own format, at the pixels of the texels traced this frame.
+//! 5. `output` (ours): the result into the title's reflection image in its own format, at the
+//!    pixels the title wrote this frame and no others.
 //!
 //! The shaders are compiled like the layer's others, by the system's compiler from source in the
 //! program ([`source`]): `reflections.hlsl` with a pass's FidelityFX header in its middle.
@@ -35,8 +38,10 @@ const FFX_RESOLVE: &str = include_str!("../../../../third-party/ffx-denoiser/ffx
 const SRVS: usize = 9;
 const UAVS: usize = 5;
 const VIEWS: usize = SRVS + UAVS;
-const PASSES: usize = 5;
-/// Descriptor heaps in turn, one a frame: none is written again while a frame in flight reads it.
+/// The most passes one recording holds (the frame's: prepare to output).
+const STEPS: usize = 5;
+/// Descriptor heaps in turn, one a recording (two a frame): none is written again while a frame
+/// in flight reads it.
 const HEAPS: usize = 16;
 const GROUP: u32 = 8;
 
@@ -65,25 +70,49 @@ fn header(text: &str) -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pass {
+    Snapshot,
     Prepare,
     Reproject,
     Prefilter,
     Resolve,
-    Upsample,
-    /// `Upsample` into the title's packed light.
-    UpsamplePacked,
+    Output,
+    /// The three that touch the title's image, for its packed light (R32_UINT).
+    SnapshotPacked,
+    PreparePacked,
+    OutputPacked,
 }
 
 impl Pass {
-    const ALL: [Pass; 6] = [Pass::Prepare, Pass::Reproject, Pass::Prefilter, Pass::Resolve, Pass::Upsample, Pass::UpsamplePacked];
+    const ALL: [Pass; 9] = [
+        Pass::Snapshot,
+        Pass::Prepare,
+        Pass::Reproject,
+        Pass::Prefilter,
+        Pass::Resolve,
+        Pass::Output,
+        Pass::SnapshotPacked,
+        Pass::PreparePacked,
+        Pass::OutputPacked,
+    ];
 
     fn entry(self) -> PCSTR {
         match self {
-            Pass::Prepare => s!("prepare"),
+            Pass::Snapshot | Pass::SnapshotPacked => s!("snapshot"),
+            Pass::Prepare | Pass::PreparePacked => s!("prepare"),
             Pass::Reproject => s!("reproject"),
             Pass::Prefilter => s!("prefilter"),
             Pass::Resolve => s!("resolve"),
-            Pass::Upsample | Pass::UpsamplePacked => s!("upsample"),
+            Pass::Output | Pass::OutputPacked => s!("output"),
+        }
+    }
+
+    /// The pass for an image in the packed light (`packed`) or not.
+    fn for_image(self, packed: bool) -> Pass {
+        match (self, packed) {
+            (Pass::Snapshot, true) => Pass::SnapshotPacked,
+            (Pass::Prepare, true) => Pass::PreparePacked,
+            (Pass::Output, true) => Pass::OutputPacked,
+            (pass, _) => pass,
         }
     }
 }
@@ -91,13 +120,16 @@ impl Pass {
 /// A pass's whole source.
 fn source(pass: Pass) -> String {
     let (defines, ffx) = match pass {
+        Pass::Snapshot => ("#define PASS_SNAPSHOT\n", None),
+        Pass::SnapshotPacked => ("#define PASS_SNAPSHOT\n#define IMAGE_PACKED\n", None),
         Pass::Prepare => ("#define PASS_PREPARE\n", None),
+        Pass::PreparePacked => ("#define PASS_PREPARE\n#define IMAGE_PACKED\n", None),
         // (These two estimate a neighbourhood: the define their own `#include` lines stood behind.)
         Pass::Reproject => ("#define PASS_REPROJECT\n", Some((FFX_REPROJECT, true))),
         Pass::Prefilter => ("#define PASS_PREFILTER\n", Some((FFX_PREFILTER, false))),
         Pass::Resolve => ("#define PASS_RESOLVE\n", Some((FFX_RESOLVE, true))),
-        Pass::Upsample => ("#define PASS_UPSAMPLE\n", None),
-        Pass::UpsamplePacked => ("#define PASS_UPSAMPLE\n#define OUT_PACKED\n", None),
+        Pass::Output => ("#define PASS_OUTPUT\n", None),
+        Pass::OutputPacked => ("#define PASS_OUTPUT\n#define IMAGE_PACKED\n", None),
     };
     let ffx = ffx.map_or(String::new(), |(pass, estimates)| {
         let estimates = if estimates { "#define FFX_DNSR_REFLECTIONS_ESTIMATES_LOCAL_NEIGHBORHOOD\n" } else { "" };
@@ -146,7 +178,7 @@ fn compile(pass: Pass) -> windows::core::Result<Vec<u8>> {
 /// The compiled passes and the descriptor heaps they are bound through.
 pub(crate) struct Chain {
     root: ID3D12RootSignature,
-    pipelines: [ID3D12PipelineState; 6],
+    pipelines: [ID3D12PipelineState; 9],
     heaps: Vec<ID3D12DescriptorHeap>,
     next_heap: AtomicUsize,
     step: usize,
@@ -181,7 +213,7 @@ impl Chain {
             heaps.push(unsafe {
                 device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                    NumDescriptors: (PASSES * VIEWS) as u32,
+                    NumDescriptors: (STEPS * VIEWS) as u32,
                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                     NodeMask: 0,
                 })
@@ -189,7 +221,7 @@ impl Chain {
         }
         // SAFETY: a plain query.
         let step = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) } as usize;
-        let pipelines: [ID3D12PipelineState; 6] = pipelines.try_into().map_err(|_| windows::core::Error::empty())?;
+        let pipelines: [ID3D12PipelineState; 9] = pipelines.try_into().map_err(|_| windows::core::Error::empty())?;
         Ok(Chain { root: root.ok_or_else(windows::core::Error::empty)?, pipelines, heaps, next_heap: AtomicUsize::new(0), step })
     }
 
@@ -201,34 +233,28 @@ impl Chain {
 /// The state our textures rest in between passes.
 const READ: D3D12_RESOURCE_STATES = crate::rrdecode::READ;
 
-/// Our textures for one trace size: this frame's and the last frame's. Every list that names
+/// Our textures for one render size: this frame's and the last frame's. Every list that names
 /// them holds a share until it has run.
 pub(crate) struct Set {
     pub(crate) size: [u32; 2],
+    /// The title's image's bits right before its resolve ([`record_snapshot`]).
+    before: ID3D12Resource,
     /// Radiance with the ray's length; the motion as the passes take it.
     input: ID3D12Resource,
     motion: ID3D12Resource,
     reprojected: ID3D12Resource,
     variance: ID3D12Resource,
-    /// The mean radiance of each 8 x 8 texels.
+    /// The mean radiance of each 8 x 8 pixels.
     average: ID3D12Resource,
-    /// The trace's raw values (light, hit distance) as bits, of the last three frames in turn
-    /// ([`Set::count`]): a texel was traced this frame when they differ from both earlier ones.
-    trace: [ID3D12Resource; 3],
     prefiltered: ID3D12Resource,
     /// In turn, this frame's and the last frame's: resolved radiance with variance, world normal
-    /// with roughness, depth (with whether the title traced the texel: 1 this frame, a half the
-    /// last frame only, 0 not), sample counts.
+    /// with roughness (zero where the title did not write the pixel), depth, sample counts.
     history: [ID3D12Resource; 2],
     guide: [ID3D12Resource; 2],
     depth: [ID3D12Resource; 2],
     samples: [ID3D12Resource; 2],
     /// Which of each two is this frame's.
     turn: AtomicUsize,
-    /// Frames recorded: which of [`Set::trace`] is this frame's.
-    count: AtomicUsize,
-    /// Frames since the last reset: the trace's own history is good from two on.
-    warm: AtomicUsize,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Set {}
@@ -238,23 +264,21 @@ unsafe impl Sync for Set {}
 impl Set {
     pub(crate) fn make(device: &ID3D12Device, size: [u32; 2]) -> Result<Set, &'static str> {
         let make = |size: [u32; 2], format| crate::rrdecode::output(device, size, format);
-        let (colour, one, bits) = (DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R32G32B32A32_UINT);
+        let (colour, one) = (DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT);
         Ok(Set {
             size,
+            before: make(size, DXGI_FORMAT_R32G32_UINT)?,
             input: make(size, colour)?,
             motion: make(size, DXGI_FORMAT_R16G16_FLOAT)?,
             reprojected: make(size, colour)?,
             variance: make(size, one)?,
             average: make(size.map(|n| n.div_ceil(GROUP)), colour)?,
-            trace: [make(size, bits)?, make(size, bits)?, make(size, bits)?],
             prefiltered: make(size, colour)?,
             history: [make(size, colour)?, make(size, colour)?],
             guide: [make(size, colour)?, make(size, colour)?],
-            depth: [make(size, DXGI_FORMAT_R32G32_FLOAT)?, make(size, DXGI_FORMAT_R32G32_FLOAT)?],
+            depth: [make(size, DXGI_FORMAT_R32_FLOAT)?, make(size, DXGI_FORMAT_R32_FLOAT)?],
             samples: [make(size, one)?, make(size, one)?],
             turn: AtomicUsize::new(0),
-            count: AtomicUsize::new(0),
-            warm: AtomicUsize::new(0),
         })
     }
 }
@@ -290,13 +314,13 @@ pub(crate) struct Frame {
     pub view_to_prev_clip: [[f32; 4]; 4],
     /// The projection: clip = (x * p[0], y * p[1], z * p[2] + p[3], -z).
     pub proj: [f32; 4],
-    /// The render size (the guides' and the output's).
-    pub full: [u32; 2],
+    /// The trace's size (the noisy radiance's).
+    pub trace: [u32; 2],
     /// The title's motion vector times this is the offset to the last frame's uv.
     pub motion_scale: [f32; 2],
     /// No history is read (the first frame, a cut, a gap).
     pub reset: bool,
-    /// The most frames a texel's history counts for.
+    /// The most frames a pixel's history counts for.
     pub max_samples: u32,
     /// How wide the history is clipped around the frame's neighbourhood.
     pub clip_weight: f32,
@@ -306,22 +330,27 @@ const RESET: u32 = 1;
 const MOTION: u32 = 2;
 const HIT: u32 = 4;
 
+/// The constants of a pass that reads only the render size: the snapshot's.
+fn size_words(size: [u32; 2]) -> [u32; 32] {
+    let mut w = [0u32; 32];
+    (w[20], w[21]) = (size[0], size[1]);
+    w
+}
+
 impl Frame {
-    /// The passes' 32 constants, as `reflections.hlsl` declares them. `warm`: frames of the
-    /// trace's own history behind this one.
-    fn words(&self, size: [u32; 2], title: &Title, warm: u32) -> [u32; 32] {
-        let mut w = [0u32; 32];
+    /// The passes' 32 constants, as `reflections.hlsl` declares them; `size` the render size.
+    fn words(&self, size: [u32; 2], title: &Title) -> [u32; 32] {
+        let mut w = size_words(size);
         for (to, v) in w.iter_mut().zip(self.view_to_prev_clip.iter().flatten().chain(&self.proj)) {
             *to = v.to_bits();
         }
-        (w[20], w[21], w[22], w[23]) = (size[0], size[1], self.full[0], self.full[1]);
+        (w[22], w[23]) = (self.trace[0], self.trace[1]);
         (w[24], w[25]) = (self.motion_scale[0].to_bits(), self.motion_scale[1].to_bits());
         w[26] = if self.reset { RESET } else { 0 } | if title.motion.is_some() { MOTION } else { 0 } | if title.hit.is_some() { HIT } else { 0 };
         w[27] = self.max_samples;
         w[28] = self.clip_weight.to_bits();
         let hit = title.hit.as_ref().map_or([1, 1], |h| h.1);
         (w[29], w[30]) = (hit[0], hit[1]);
-        w[31] = warm;
         w
     }
 }
@@ -349,72 +378,28 @@ fn own(texture: &ID3D12Resource) -> Image<'_> {
     Image { texture, format: unsafe { texture.GetDesc() }.Format }
 }
 
-/// Records the frame's five passes into `list` (open, of the graphics queue's kind). Leaves the
-/// list's descriptor heaps, compute root signature and pipeline ours; the caller sets the
-/// title's again and keeps `set` alive until the list has run (the chain lives as long as the
-/// program).
-pub(crate) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, chain: &Chain, set: &Set, title: &Title, frame: &Frame) {
-    let now = set.turn.fetch_xor(1, Relaxed) & 1;
-    let last = now ^ 1;
-    let n = set.count.fetch_add(1, Relaxed);
-    let (trace_now, trace_last, trace_before) = (n % 3, (n + 2) % 3, (n + 1) % 3);
-    let warm = if frame.reset {
-        set.warm.store(1, Relaxed);
-        0
-    } else {
-        set.warm.fetch_add(1, Relaxed).min(2)
-    };
+/// What a pass has at one of its `u` registers.
+#[derive(Clone, Copy)]
+enum Uav<'a> {
+    /// A texture of ours: from its resting state to unordered access and back around the pass.
+    Ours(&'a ID3D12Resource),
+    /// The title's reflection image, which stays under unordered access.
+    Title(Image<'a>),
+}
+
+/// One pass of a recording: its pipeline, what it reads (in the order of its `t` registers;
+/// `None` a register left empty) and what it writes (its `u` registers).
+struct Step<'a> {
+    pass: Pass,
+    reads: Vec<Option<Image<'a>>>,
+    writes: Vec<Uav<'a>>,
+}
+
+/// Records `steps` into `list`, each over the render size `size`, with the constants `words`.
+/// Leaves the list's descriptor heaps, compute root signature and pipeline ours.
+fn record_steps(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, chain: &Chain, size: [u32; 2], words: &[u32; 32], steps: &[Step]) {
     let heap = &chain.heaps[chain.next_heap.fetch_add(1, Relaxed) % HEAPS];
-    let words = frame.words(set.size, title, warm as u32);
-    let (o, t) = (own, Some::<Image>);
-    // Each pass: its pipeline, what it reads (in the order of its `t` registers; `None` a
-    // register left empty), which of our textures it writes (its `u` registers), and the
-    // texels it runs over.
-    let trace = set.size;
-    let passes: [(Pass, Vec<Option<Image>>, Vec<&ID3D12Resource>, [u32; 2]); PASSES] = [
-        (
-            Pass::Prepare,
-            vec![
-                t(title.noisy),
-                title.hit.map(|h| h.0),
-                t(title.normals),
-                t(title.depth),
-                title.motion,
-                t(o(&set.trace[trace_last])),
-                t(o(&set.trace[trace_before])),
-                t(o(&set.history[last])),
-                t(o(&set.depth[last])),
-            ],
-            vec![&set.input, &set.guide[now], &set.depth[now], &set.motion, &set.trace[trace_now]],
-            trace,
-        ),
-        (
-            Pass::Reproject,
-            [&set.input, &set.guide[now], &set.depth[now], &set.motion, &set.history[last], &set.guide[last], &set.depth[last], &set.samples[last]]
-                .map(|x| t(o(x)))
-                .to_vec(),
-            vec![&set.reprojected, &set.variance, &set.samples[now], &set.average],
-            trace,
-        ),
-        (
-            Pass::Prefilter,
-            [&set.input, &set.guide[now], &set.depth[now], &set.variance, &set.average].map(|x| t(o(x))).to_vec(),
-            vec![&set.prefiltered],
-            trace,
-        ),
-        (
-            Pass::Resolve,
-            [&set.prefiltered, &set.reprojected, &set.samples[now], &set.average, &set.guide[now]].map(|x| t(o(x))).to_vec(),
-            vec![&set.history[now]],
-            trace,
-        ),
-        (
-            if title.packed { Pass::UpsamplePacked } else { Pass::Upsample },
-            vec![t(o(&set.history[now])), t(o(&set.guide[now])), t(o(&set.depth[now])), t(title.normals), t(title.depth)],
-            Vec::new(),
-            frame.full,
-        ),
-    ];
+    // (Every pass is ordered after what came before it, the title's own work on its image too.)
     let any = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
     // SAFETY: an open list; views of live textures in a heap taken in turn; our textures go from
     // their resting state to unordered access and back around the pass that writes them; the
@@ -425,22 +410,20 @@ pub(crate) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, ch
         list.SetDescriptorHeaps(&[Some(heap.clone())]);
         list.SetComputeRootSignature(&chain.root);
         list.SetComputeRoot32BitConstants(0, 32, words.as_ptr().cast(), 0);
-        for (k, (pass, reads, writes, texels)) in passes.iter().enumerate() {
+        for (k, step) in steps.iter().take(STEPS).enumerate() {
             let at = |i: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + (k * VIEWS + i) * chain.step };
             for i in 0..SRVS {
-                match reads.get(i).copied().flatten() {
+                match step.reads.get(i).copied().flatten() {
                     Some(image) => device.CreateShaderResourceView(Some(image.texture), Some(&srv_desc(image.format)), at(i)),
                     // (An empty register: a null view, which reads as zero.)
                     None => device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&srv_desc(DXGI_FORMAT_R8G8B8A8_UNORM)), at(i)),
                 }
             }
             for j in 0..UAVS {
-                let image = match writes.get(j) {
-                    Some(texture) => Some(own(texture)),
-                    // The last pass writes the title's image.
-                    None if j == 0 && writes.is_empty() => Some(title.output),
-                    None => None,
-                };
+                let image = step.writes.get(j).map(|w| match *w {
+                    Uav::Ours(texture) => own(texture),
+                    Uav::Title(image) => image,
+                });
                 match image {
                     Some(image) => {
                         device.CreateUnorderedAccessView(Some(image.texture), None::<&ID3D12Resource>, Some(&uav_desc(image.format)), at(SRVS + j))
@@ -453,24 +436,79 @@ pub(crate) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, ch
                     ),
                 }
             }
-            let to_write: Vec<_> = writes.iter().map(|w| crate::host::transition(w, READ, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)).collect();
-            if to_write.is_empty() {
-                // The title's own passes wrote the image before, and read it next.
-                list.ResourceBarrier(std::slice::from_ref(&any));
-            } else {
-                list.ResourceBarrier(&to_write);
-            }
-            list.SetPipelineState(chain.pipeline(*pass));
+            let ours = || {
+                step.writes.iter().filter_map(|w| match w {
+                    Uav::Ours(texture) => Some(*texture),
+                    Uav::Title(_) => None,
+                })
+            };
+            let mut before: Vec<_> = ours().map(|w| crate::host::transition(w, READ, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)).collect();
+            before.push(any.clone());
+            list.ResourceBarrier(&before);
+            list.SetPipelineState(chain.pipeline(step.pass));
             list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + (k * VIEWS * chain.step) as u64 });
-            list.Dispatch(texels[0].div_ceil(GROUP), texels[1].div_ceil(GROUP), 1);
-            let back: Vec<_> = writes.iter().map(|w| crate::host::transition(w, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, READ)).collect();
-            if back.is_empty() {
-                list.ResourceBarrier(std::slice::from_ref(&any));
-            } else {
-                list.ResourceBarrier(&back);
-            }
+            list.Dispatch(size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1);
+            let mut after: Vec<_> = ours().map(|w| crate::host::transition(w, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, READ)).collect();
+            after.push(any.clone());
+            list.ResourceBarrier(&after);
         }
     }
+}
+
+/// Records the snapshot into `list` (open, of the graphics queue's kind) right before the
+/// title's resolve: the bits of `image` (the title's reflection image, under unordered access, at
+/// the set's size; `packed`: the title's packed light) into the set's own texture. Leaves the
+/// list's descriptor heaps, compute root signature and pipeline ours, as [`record`].
+pub(crate) fn record_snapshot(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, chain: &Chain, set: &Set, image: Image, packed: bool) {
+    let step = Step { pass: Pass::Snapshot.for_image(packed), reads: Vec::new(), writes: vec![Uav::Title(image), Uav::Ours(&set.before)] };
+    record_steps(device, list, chain, set.size, &size_words(set.size), &[step]);
+}
+
+/// Records the frame's passes into `list` (open, of the graphics queue's kind), right after the
+/// title's resolve and after [`record_snapshot`] before it. Leaves the list's descriptor heaps,
+/// compute root signature and pipeline ours; the caller sets the title's again and keeps `set`
+/// alive until the list has run (the chain lives as long as the program).
+pub(crate) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, chain: &Chain, set: &Set, title: &Title, frame: &Frame) {
+    let now = set.turn.fetch_xor(1, Relaxed) & 1;
+    let last = now ^ 1;
+    let words = frame.words(set.size, title);
+    let (o, t) = (own, Some::<Image>);
+    let steps = [
+        Step {
+            pass: Pass::Prepare.for_image(title.packed),
+            reads: vec![t(title.noisy), title.hit.map(|h| h.0), t(title.normals), t(title.depth), title.motion, t(o(&set.before))],
+            writes: vec![
+                Uav::Ours(&set.input),
+                Uav::Ours(&set.guide[now]),
+                Uav::Ours(&set.depth[now]),
+                Uav::Ours(&set.motion),
+                Uav::Title(title.output),
+            ],
+        },
+        Step {
+            pass: Pass::Reproject,
+            reads: [&set.input, &set.guide[now], &set.depth[now], &set.motion, &set.history[last], &set.guide[last], &set.depth[last], &set.samples[last]]
+                .map(|x| t(o(x)))
+                .to_vec(),
+            writes: vec![Uav::Ours(&set.reprojected), Uav::Ours(&set.variance), Uav::Ours(&set.samples[now]), Uav::Ours(&set.average)],
+        },
+        Step {
+            pass: Pass::Prefilter,
+            reads: [&set.input, &set.guide[now], &set.depth[now], &set.variance, &set.average].map(|x| t(o(x))).to_vec(),
+            writes: vec![Uav::Ours(&set.prefiltered)],
+        },
+        Step {
+            pass: Pass::Resolve,
+            reads: [&set.prefiltered, &set.reprojected, &set.samples[now], &set.average, &set.guide[now]].map(|x| t(o(x))).to_vec(),
+            writes: vec![Uav::Ours(&set.history[now])],
+        },
+        Step {
+            pass: Pass::Output.for_image(title.packed),
+            reads: vec![t(o(&set.history[now])), t(o(&set.before))],
+            writes: vec![Uav::Title(title.output)],
+        },
+    ];
+    record_steps(device, list, chain, set.size, &words, &steps);
 }
 
 #[cfg(test)]

@@ -34,6 +34,8 @@ mod aftermath;
 mod allocators;
 /// `LARP_NAN_COUNT`: which programs store NaNs (DILIH port, 1.3; off by default).
 mod nancount;
+/// `LARP_FIRE_WALK_COUNT`: the entity fire programs' list walks counted (off by default).
+mod firecount;
 /// `LARP_AMBIENT_BAND`: the bounce light band (DILIH port, 1.3; off by default).
 mod ambient;
 mod denoise;

@@ -239,6 +239,9 @@ pub extern "system" fn XMemVirtualAlloc(
             %error,
             "XMemVirtualAlloc: failed"
         );
+        if out_of_memory(&error) {
+            refused(size, "XMemVirtualAlloc");
+        }
         if base.is_null() && flags & ADDRESS_32BIT != 0 {
             log_low4g_map();
         }
@@ -445,6 +448,7 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
     // SAFETY: the layout has a non-zero size.
     let block = unsafe { alloc(layout) };
     if block.is_null() {
+        refused(layout.size(), "XMemAlloc");
         return block.cast();
     }
     // SAFETY: the block holds the alignment (at least the header) and then
@@ -816,6 +820,9 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     if handle.is_null() {
         let error = std::io::Error::last_os_error();
         tracing::warn!(n, %error, "XMemAllocatePhysicalPages: failed");
+        if out_of_memory(&error) {
+            refused(size, "XMemAllocatePhysicalPages");
+        }
         // SAFETY: checked non-null.
         unsafe { count.write(0) };
         return 0;
@@ -1363,10 +1370,43 @@ fn commit(base: usize, len: usize, slice: &Slice) -> bool {
         // SAFETY: the buffer and size describe a writable PERFORMANCE_INFORMATION.
         let queried = unsafe { K32GetPerformanceInfo(&mut info, info.cb) } != 0;
         larp_loader::log_crash(&commit_limit_message(len, &error, queried.then_some(&info)));
+        refused(len, "committing physical pages");
     } else {
         tracing::warn!(len, %error, "physical pages: committing failed");
     }
     false
+}
+
+/// Windows' errors for want of memory: not enough memory, out of memory, no
+/// system resources, the commit limit.
+fn out_of_memory(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(8 | 14 | 1450 | 1455))
+}
+
+/// A memory ask of the title's refused for want of memory: said loudly (the
+/// first 20, then every 100th) with the PC's commit, and counted for the
+/// crash report (`larp_loader::note_title_refusal`): a title that writes
+/// through the null it got crashes like any other.
+fn refused(size: usize, what: &str) {
+    static SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    larp_loader::note_title_refusal(size as u64);
+    let n = SAID.fetch_add(1, Ordering::Relaxed);
+    if n >= 20 && !n.is_multiple_of(100) {
+        return;
+    }
+    let mut info = PERFORMANCE_INFORMATION { cb: size_of::<PERFORMANCE_INFORMATION>() as u32, ..Default::default() };
+    // SAFETY: the buffer and size describe a writable PERFORMANCE_INFORMATION.
+    let queried = unsafe { K32GetPerformanceInfo(&mut info, info.cb) } != 0;
+    let commit = if queried {
+        format!("; the PC's commit {} of {} MB", info.CommitTotal * info.PageSize / MIB, info.CommitLimit * info.PageSize / MIB)
+    } else {
+        String::new()
+    };
+    tracing::error!(
+        "out of memory for the title: {} MB requested ({what}){commit}; refused {} times since the start",
+        size.div_ceil(MIB),
+        n + 1
+    );
 }
 
 fn commit_limit_message(

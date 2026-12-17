@@ -210,8 +210,9 @@ fn heap_free(ptr: *mut u8) {
 /// blocks (the title's XMA input buffers and output rings) are held in the process's working
 /// set, at most [`AUDIO_LOCK_CAP`] in all. When a long session has paged much of larp's memory
 /// out, a burst of new voices (a camera turn, a scene change) can otherwise wait on those
-/// pages and the mix comes late, heard as crackle that grows over the session. It does not
-/// stop the memory growth itself.
+/// pages and the mix comes late, heard as crackle that grows over the session. Since 1.5
+/// also the audio threads' stacks ([`hold_stack`]) and the reverb's response and spectra
+/// (`crate::modules::dsp`, [`hold_buffer`]). It does not stop the memory growth itself.
 fn audio_lock() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -746,7 +747,41 @@ fn raise_for_audio() -> &'static str {
 pub(super) fn audio_worker_start() -> &'static str {
     // Fading voices decode to denormal floats otherwise (`LARP_DENORMALS=flush`).
     super::placement::console_float_mode();
+    hold_stack();
     if tuning().priority { raise_for_audio() } else { "normal (LARP_AUDIO_PRIORITY=0)" }
+}
+
+/// (`LARP_AUDIO_LOCK`) The committed part of the calling thread's stack held in the working
+/// set, so the audio threads' own frames are not paged out either. Taken out of the lock's
+/// cap for good: a thread that ends frees its stack, and the lock with it.
+fn hold_stack() {
+    if !audio_lock() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+        let probe = 0u8;
+        // SAFETY: plain data the call fills in, about an address of this thread's stack.
+        let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let at = std::hint::black_box(&probe) as *const u8;
+        // SAFETY: a sized structure.
+        if unsafe { VirtualQuery(at.cast(), &mut m, size_of_val(&m)) } != 0 {
+            // The committed run of pages around the stack pointer, up to the stack's top.
+            lock_audio_pages(m.BaseAddress.cast(), m.RegionSize);
+        }
+    }
+}
+
+/// (`LARP_AUDIO_LOCK`) Holds a buffer of the audio's own (`crate::modules::dsp`'s reverb) in the
+/// working set: whether it did. Let go with [`release_buffer`].
+pub(crate) fn hold_buffer(ptr: *const u8, size: usize) -> bool {
+    lock_audio_pages(ptr.cast_mut(), size)
+}
+
+/// Lets a buffer [`hold_buffer`] held go (before it is freed).
+pub(crate) fn release_buffer(ptr: *const u8, size: usize) {
+    unlock_audio_pages(ptr.cast_mut(), size);
 }
 
 /// The calling thread joins the "Pro Audio" multimedia class (MMCSS): whether it did.
@@ -1964,10 +1999,7 @@ fn wake_decoder() {
             std::thread::Builder::new()
                 .name("larp XMA decoder".into())
                 .spawn(|| {
-                    // Fading voices decode to denormal floats otherwise (`LARP_DENORMALS=flush`).
-                    super::placement::console_float_mode();
-                    let priority =
-                        if tuning().priority { raise_for_audio() } else { "normal (LARP_AUDIO_PRIORITY=0)" };
+                    let priority = audio_worker_start();
                     tracing::info!(priority, "XMA decoder thread started");
                     let mut busy = Vec::new();
                     loop {

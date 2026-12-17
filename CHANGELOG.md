@@ -72,8 +72,7 @@
   see-through shadow maps' widths, grass shadows off at Low, and which levels change the lighting, water, skin,
   decal, fur, stand-in and texture streaming paths. The settings guide says how to compare one row.
 - The shader translation has more switches on by default (docs/SWITCHES.md); each takes `=0` to give the earlier
-  translation back: `LARP_TILED_CB_LOCAL` (the two tiled cascade shadow programs that read the constant buffer keep
-  their whole stall guard), `LARP_FMA_SPLIT_ONLY` (the console's fused multiply-adds stay fused in every program but
+  translation back: `LARP_FMA_SPLIT_ONLY` (the console's fused multiply-adds stay fused in every program but
   the one tiled shadow pass that showed hard shadow blocks with them), `LARP_LMB_FLM3` with `LARP_LMB_FLM3_CLASS`
   (a guarded multiply whose factors are found finite is a plain multiply), `LARP_LMB_GUARD_SELECTS` (a value merged
   under a condition and read only under the same condition is read without the merge) and `LARP_SHIFTED_RAW` (the
@@ -106,8 +105,16 @@
   - `LARP_OWN_DENOISER=reflections`: the ray-traced reflections of opaque surfaces are cleaned by the layer's own
     denoiser passes in place of the game's, with global illumination at Medium (`LARP_OWN_DENOISER_LIVE=0`
     switches back within one run). Three of its passes come from a published open-source denoiser (CREDITS.md).
+    Since RC2 it works at the full render size with a history of that size, as the game's own does, so reflections
+    keep the detail of each pixel's surface; it changes exactly the pixels the game's reflections change each
+    frame, so no patches of other light and no leftover light where a reflection went dark; and it keeps a shorter
+    history, 8 frames by default (`LARP_OWN_DENOISER_FRAMES`, 8 to 32), so moving reflections smear less.
   - `LARP_TAKEN_VIEW_GUARD=1` (#408): a buffer view over memory the game has handed to the graphics card is no
     longer refreshed from the game's copy of that memory.
+  - `LARP_FIRE_WALK_COUNT=1`: fire on burning cars, objects and people. The passes that draw it count how far they
+    walk their lists of fire volumes, and every 10 seconds a `fire walks a frame` line in the log says how many walks
+    there were, how long they were and how many were stopped by the limit of `LARP_FIRE_FIX` instead of ending by
+    themselves.
   - `LARP_SAMPLER_BIAS2=1`: the game's own samplers add their secondary detail bias (issue #312).
   - `LARP_MESH_STRICT_TRI=1` and `LARP_MESH_PRUNE_OUTPUTS=1`: two ways of drawing the game's largest mesh programs
     within Direct3D 12's limits.
@@ -116,10 +123,36 @@
     shader translation, none of which changes what a shader computes.
   - `LARP_NATIVE_FAST=1` and `LARP_NATIVE_SPEED=exact` (or `all`): rules for the shaders that used to come from
     replacement files. Each changes only those shaders when it is turned on.
-  - Live switches for comparing within one run: `LARP_TILED_CB_LOCAL_LIVE=0`, `LARP_LMB_PASSES_LIVE=0`.
+  - Live switches for comparing within one run: `LARP_TILED_CB_LOCAL_LIVE=0` (with `LARP_TILED_CB_LOCAL=1`),
+    `LARP_LMB_PASSES_LIVE=0`.
 
 ### Fixed
 
+- **Tiled sun shadows: the earlier exact form is back by default** (#438). In 1.5 RC1 the two tiled sun shadow
+  programs that read the constant buffer were prepared in a simpler form, which drew 16x16 stair-stepped blocks
+  where sunlight falls through leaves onto characters. They are prepared in their exact form again;
+  `LARP_TILED_CB_LOCAL=1` still gives the RC1 form for comparison.
+- **AMD cards: ray-traced reflections fixed** (#437). In 1.5 RC1 AMD's graphics driver failed to prepare the six
+  programs that find what the ray-traced reflections hit, so their work was skipped and water and other
+  reflections looked blocky. On AMD cards those programs are now prepared without the step the driver failed on
+  (`LARP_RT_OBJECT_RAY_MATRIX`, on for AMD cards). If a driver still refuses one of them, larp prepares it once more
+  in a simpler form (the reflected surfaces' lighting is then approximate) instead of skipping its work.
+- **A crash no longer leaves the game hanging.** After a crash, larp writes its report and then ends the game
+  itself, at the latest 15 seconds later (`LARP_CRASH_EXIT_S`; `0` as before). Before, the game's own crash handler
+  could keep it open and "not responding" until it was closed by hand. The report goes into `crashes.log` line by
+  line as it is written; when the game ended itself because it stood still, the report also lists what every thread
+  was doing at that moment.
+- **Crash dumps for bug reports.** A crash also writes a small dump file (`larp-crash-<date>-<time>-<pid>.dmp`) into
+  the logs folder; the newest three are kept (`LARP_CRASH_DUMP=0` turns them off). The launcher's Save a bug report
+  takes the newest one from the last 24 hours, with the Windows user name in it overwritten.
+- A crash report says whether the game was refused memory before it crashed ("out of memory for the title"), and
+  such a refusal is now an error line in the log with the size asked for.
+- Long sessions: every log has a line every 30 minutes with the memory of every kind larp counts (every minute with
+  `LARP_MEM_STATS=1`), and a crash report lists them too, so a session that grew can be read back.
+- Long sessions: `tex-drops.tsv` (a row for every texture dropped from the cache) is no longer written by default; it
+  grew by about 1.7 MB a minute in the cache folder. `LARP_TEX_DROPS_LOG=1` writes it; an old file is removed once.
+  A table of every texture description ever asked for, which only grew, is kept in diagnostics builds only.
+- `LARP_AUDIO_LOCK=1` (off) also keeps the audio threads' stacks and the reverb's buffers in memory.
 - **Lamp shadows at Low: no more flickering hard squares** in interiors, clubs, under cars and around lamps at
   night (#309, #367, #401, #426). The checkerboard pass that builds the lamp shadow mask now waits for each block's
   slot in the shadow atlas before reading it (`LARP_LDS_WAVE_FENCE`, on; `0` turns it off).

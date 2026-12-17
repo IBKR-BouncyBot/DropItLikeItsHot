@@ -1015,6 +1015,12 @@ fn snapshot_pool_capped() -> bool {
         on
     })
 }
+/// Snapshot buffers kept for reuse and the bytes they hold (the memory
+/// watch's `LARP_MEM_STATS` line).
+pub(crate) fn snapshot_pool() -> [u64; 2] {
+    let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    [pool.len() as u64, pool.iter().map(|v| v.capacity() as u64).sum()]
+}
 const SNAPSHOT_POOL_CAPPED: usize = 64 << 20;
 
 #[cfg(test)]

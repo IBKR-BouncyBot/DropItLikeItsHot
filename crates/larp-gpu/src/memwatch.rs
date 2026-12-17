@@ -421,7 +421,9 @@ pub(crate) fn commit_figures() -> Option<[u64; 3]> {
 
 /// The summary with the pipelines' releases after it.
 fn summary() -> String {
-    format!("{}; {}", summary_memory(), crate::pipeline::release_note())
+    let cats = last_categories();
+    let cats = if cats.is_empty() { String::new() } else { format!("; by category at the last look (MB): {cats}") };
+    format!("{}; {}{cats}", summary_memory(), crate::pipeline::release_note())
 }
 
 fn summary_memory() -> String {
@@ -537,11 +539,21 @@ fn run(mut w: Watch) {
     let start = Instant::now();
     let mut kept = 0u64;
     let mut wait = PERIOD;
+    let mut next_stats = STATS_EVERY;
     loop {
         std::thread::sleep(Duration::from_secs(wait));
         wait = PERIOD;
         let s = read(start.elapsed().as_secs(), &mut kept);
         w.push(s);
+        // Every category's MB: every look with `LARP_MEM_STATS=1`, else every
+        // [`STATS_EVERY`] seconds, so a player's long session names what grew.
+        if stats_on() || s.at >= next_stats {
+            next_stats = s.at - s.at % STATS_EVERY + STATS_EVERY;
+            tracing::info!("{}", stats_line(&s));
+        }
+        for (i, &c) in s.cats.iter().enumerate() {
+            LAST_CATS[i].store(c, Relaxed);
+        }
         let recent = w.since(s.at.saturating_sub(WINDOW));
         let [card, private] = Watch::slopes(&recent);
         // The budget Windows gives moves with other programs' use of the card: said when it moves 5% or more.
@@ -630,6 +642,76 @@ fn run(mut w: Watch) {
             wait = PERIOD - NOTICE_FOR;
         }
     }
+}
+
+/// Seconds between the stats lines without `LARP_MEM_STATS` (the owner's 5 h
+/// RC1 session's log named only the three categories that grew most in each
+/// window, so which one grew over the hours could not be read back).
+const STATS_EVERY: u64 = 1800;
+
+/// Every category's MB at the last look, for the crash report ([`summary`]).
+static LAST_CATS: [AtomicU64; CATS] = [const { AtomicU64::new(0) }; CATS];
+
+/// The categories' MB at the last look, the largest first: `name MB, ...`
+/// (empty before a look).
+fn last_categories() -> String {
+    let mut cats: Vec<(usize, u64)> = (0..CATS).map(|i| (i, LAST_CATS[i].load(Relaxed) >> 20)).filter(|&(_, mb)| mb > 0).collect();
+    cats.sort_by_key(|&(_, mb)| std::cmp::Reverse(mb));
+    cats.iter().map(|&(i, mb)| format!("{} {mb}", category(i))).collect::<Vec<_>>().join(", ")
+}
+
+/// `LARP_MEM_STATS=1` (off by default): a line every look (a minute) with
+/// every category's MB and the sizes of the long-lived tables that grow with
+/// play, so one long run names what grows (the 10-minute line gives only the
+/// three that grew most). Without it the same line every [`STATS_EVERY`]
+/// seconds.
+fn stats_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_MEM_STATS"))
+}
+
+fn stats_line(s: &Sample) -> String {
+    let mb = |b: u64| b >> 20;
+    let cats: Vec<String> = (0..CATS).map(|i| format!("{} {}", category(i), mb(s.cats[i]))).collect();
+    let t = crate::descriptor::table_figures();
+    let [shaders, shader_bytes, translations, translation_bytes] = crate::pipeline::kept();
+    let [places, dropped] = crate::texplaces::table_sizes();
+    let [snapshots, snapshot_bytes] = crate::shadow::snapshot_pool();
+    let raw = crate::memory::held();
+    format!(
+        "memory stats (MB, or a count; every 30 minutes, every minute with LARP_MEM_STATS=1): private {}, working set {}, the card's {} of {} (shared {}), \
+         pipelines made {} (held for draws {}); {}; tables: views {} entries ({} free, {} without a resource) {} MB, \
+         placed views' shapes {} MB; placed textures {}; shaders {} ({} MB), translations {} ({} MB); texture places \
+         {}, dropped names {}; title memory regions {}; snapshot pool {} ({} MB); raw-address copies {} ({} MB), \
+         of them idle {} ({} MB)",
+        mb(s.private),
+        mb(s.working),
+        mb(s.card[1]),
+        mb(s.card[0]),
+        mb(s.card[3]),
+        s.pipelines,
+        crate::pipeline::held_for_draws(),
+        cats.join(", "),
+        t.entries,
+        t.free,
+        t.ownerless,
+        mb(t.bytes),
+        mb(t.shape_bytes),
+        crate::resource::placed_textures(),
+        shaders,
+        mb(shader_bytes),
+        translations,
+        mb(translation_bytes),
+        places,
+        dropped,
+        crate::regions::regions_count(),
+        snapshots,
+        mb(snapshot_bytes),
+        raw[0],
+        mb(raw[1]),
+        raw[2],
+        mb(raw[3]),
+    )
 }
 
 /// One look at `at` seconds; `kept` holds the kept mip textures' last bytes.
@@ -968,5 +1050,33 @@ mod tests {
     #[test]
     fn the_summary_before_and_after_a_look() {
         assert!(summary().starts_with("memory watch"));
+    }
+
+    #[test]
+    fn the_crash_note_lists_the_categories_largest_first() {
+        for c in &LAST_CATS {
+            c.store(0, Relaxed);
+        }
+        LAST_CATS[CATS - 1].store(900 * MB, Relaxed);
+        LAST_CATS[CATS - 4].store(1200 * MB, Relaxed);
+        let cats = last_categories();
+        assert_eq!(cats, format!("{} 1200, {} 900", category(CATS - 4), category(CATS - 1)));
+        assert!(summary().contains("by category at the last look (MB): "), "{}", summary());
+        for c in &LAST_CATS {
+            c.store(0, Relaxed);
+        }
+    }
+
+    #[test]
+    fn the_stats_line_names_every_category_in_mb() {
+        let mut s = sample(60, 3000, 8000);
+        s.cats[CATS - 1] = 5 * MB;
+        let line = stats_line(&s);
+        assert!(line.starts_with("memory stats (MB, or a count"), "{line}");
+        for i in 0..CATS {
+            assert!(line.contains(category(i)), "{} missing: {line}", category(i));
+        }
+        assert!(line.contains("other private bytes (title, runtime, driver) 5"), "{line}");
+        assert!(line.contains("the card's 3000 of 8000"), "{line}");
     }
 }

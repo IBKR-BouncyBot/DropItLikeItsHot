@@ -70,6 +70,9 @@ mod tminbias;
 /// child module likewise.
 #[path = "lower/nancount.rs"]
 pub(super) mod nancount;
+/// `LARP_FIRE_WALK_COUNT`: the entity fire programs' list walks counted, a child module likewise.
+#[path = "lower/firecount.rs"]
+pub(super) mod firecount;
 /// The guards of the pattern rules (`crate::emit::patterns`), a part of `Lower`.
 #[path = "lower/guards.rs"]
 mod guards;
@@ -1355,8 +1358,10 @@ fn waves_fixed_at(min: u32, max: u32, n: u32) -> bool {
 }
 
 /// Runs `f` with the wave-size pin left out of compute programs where the host's waves are
-/// all of that size anyway ([`pin_droppable`]): the retry after the host refused a program's
-/// pipeline (`super::translate_conservative`). Everything else is translated as before.
+/// all of that size anyway ([`pin_droppable`]), and the ray-query sites' corners in their
+/// plain form (`rayquery.rs`, `matrix_and_corners`): the retry after the host refused a
+/// program's pipeline (`super::translate_conservative`). Everything else is translated as
+/// before.
 pub(super) fn with_unpinned<R>(f: impl FnOnce() -> R) -> R {
     let was = UNPINNED.replace(true);
     let r = f();
@@ -1397,6 +1402,10 @@ mod user_zero_tests;
 #[cfg(test)]
 #[path = "fastfp_tests.rs"]
 mod fastfp_tests;
+
+#[cfg(test)]
+#[path = "firecount_tests.rs"]
+mod firecount_tests;
 
 #[cfg(test)]
 #[path = "lds_fence_tests.rs"]
@@ -3106,6 +3115,10 @@ impl<'a> Lower<'a> {
                     self.free_phis.push((v, b, i));
                     self.free.insert(phi.value, v);
                 }
+            }
+            // (`LARP_FIRE_WALK_COUNT`: a loop header of the fire list programs counts its lanes)
+            if let Some(&(count, _)) = self.counters.get(&b) {
+                self.count_fire_round(b, count);
             }
             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].start) {
                 let left = self.lds_left.start.get(b).copied().unwrap_or(false);

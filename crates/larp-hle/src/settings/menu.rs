@@ -186,7 +186,7 @@ fn owned_addons_about(asked: &[(String, bool)]) -> String {
 }
 
 /// dilih-stable's version: the release's label built into a packaged larp.exe
-/// ([`PACKAGE_LABEL`]: "1.5 RC1"), else as the launcher gives it (`LARP_VERSION`), else this
+/// ([`PACKAGE_LABEL`]: "1.5 RC2"), else as the launcher gives it (`LARP_VERSION`), else this
 /// build's own (the workspace's crate version, a developer's build started without the launcher).
 fn version() -> String {
     version_of(PACKAGE_LABEL, dilih_core::env::var("LARP_VERSION").ok())
@@ -1620,7 +1620,7 @@ mod tests {
     /// The packaged label wins over the launcher's numbers; without either, the crate's version.
     #[test]
     fn version_prefers_the_packaged_label() {
-        assert_eq!(version_of(Some("1.5 RC1"), Some("1.5.0".into())), "1.5 RC1");
+        assert_eq!(version_of(Some("1.5 RC2"), Some("1.5.0".into())), "1.5 RC2");
         assert_eq!(version_of(Some(" "), Some("1.5.0".into())), "1.5.0");
         assert_eq!(version_of(None, Some("1.5.0".into())), "1.5.0");
         assert_eq!(version_of(None, Some("  ".into())), env!("CARGO_PKG_VERSION"));

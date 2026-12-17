@@ -1,5 +1,6 @@
 ﻿// "Save a bug report" (owner, 1.3: one player log explains a bug, sent in one click): one zip on the Desktop with
 // the newest larp log (and the one before it when it is from the last 24 h), precompile.log, the game's settings.ini and crashes.log,
+// larp's newest crash dump of the last 24 h (1.5; the user name in it overwritten),
 // the bindings.ini in use (the default or a picked one), launcher.ini, BUILD.txt and a system.txt (Windows, processor, RAM, card and
 // driver, the NVIDIA shader heap's state, displays, versions). No saves, no cache, nothing of the game's folder, no file over 50 MB (said in
 // system.txt). The Windows user name in the copied text becomes <user>. Nothing is uploaded. 1.4 (#350): a saves-tree.txt with
@@ -121,6 +122,14 @@ namespace Larp
                 {
                     long size = new FileInfo(f.Value).Length;
                     if (size > max) { skipped.AppendLine("Left out: " + f.Key + " (" + (size >> 20) + " MB, over " + (max >> 20) + " MB)"); continue; }
+                    if (f.Key.EndsWith(".dmp", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // A crash dump (binary): the user name in its paths overwritten in place, the same length.
+                        byte[] bytes = File.ReadAllBytes(f.Value);
+                        ScrubBytes(bytes, Names(user, profile));
+                        using (Stream w = z.CreateEntry(f.Key).Open()) w.Write(bytes, 0, bytes.Length);
+                        continue;
+                    }
                     string text;
                     using (FileStream r = new FileStream(f.Value, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     using (StreamReader sr = new StreamReader(r, Encoding.UTF8)) text = sr.ReadToEnd();
@@ -130,6 +139,46 @@ namespace Larp
                 KeyValuePair<string, string> ini = files.Find(f => f.Key.Equals("settings.ini", StringComparison.OrdinalIgnoreCase));
                 if (ini.Value != null) Entry(z, "saves-tree.txt", Scrub(SavesGuard.Tree(Path.Combine(Path.GetDirectoryName(ini.Value), "saves"), user, SavesGuard.MostNames), user, profile));
                 Entry(z, "system.txt", Scrub(system + skipped, user, profile));
+            }
+        }
+
+        // The newest crash dump larp wrote into the logs folder (larp-crash-*.dmp, 1.5: the crash report names it),
+        // when it was written in the 24 h before `now`; null otherwise.
+        public static string NewestDump(string logDir, DateTime now)
+        {
+            if (!Directory.Exists(logDir)) return null;
+            string newest = null;
+            foreach (string d in Directory.GetFiles(logDir, "larp-crash-*.dmp"))
+                if (newest == null || File.GetLastWriteTime(d) > File.GetLastWriteTime(newest)) newest = d;
+            return newest != null && now - File.GetLastWriteTime(newest) <= TimeSpan.FromHours(24) ? newest : null;
+        }
+
+        // Overwrites every `names` in `bytes` (ASCII and UTF-16, any case, as a whole name in a path: after \ or /)
+        // with x's of the same length, so a crash dump's module paths lose the user name and the dump stays whole.
+        public static void ScrubBytes(byte[] bytes, List<string> names)
+        {
+            foreach (string name in names)
+            {
+                if (string.IsNullOrEmpty(name)) continue;
+                for (int width = 1; width <= 2; width++)
+                {
+                    int n = name.Length * width;
+                    for (int at = width; at + n <= bytes.Length; at++)
+                    {
+                        if (bytes[at - width] != '\\' && bytes[at - width] != '/') continue;
+                        if (width == 2 && bytes[at - 1] != 0) continue;
+                        bool same = true;
+                        for (int i = 0; i < name.Length && same; i++)
+                        {
+                            byte b = bytes[at + i * width];
+                            same = name[i] < 128 && char.ToLowerInvariant((char)b) == char.ToLowerInvariant(name[i]) && (width == 1 || bytes[at + i * 2 + 1] == 0);
+                        }
+                        int after = at + n;
+                        bool whole = after >= bytes.Length || !(char.IsLetterOrDigit((char)bytes[after]) || bytes[after] == '.' || bytes[after] == '-' || bytes[after] == '_') || (width == 2 && after + 1 < bytes.Length && bytes[after + 1] != 0);
+                        if (!same || !whole) continue;
+                        for (int i = 0; i < name.Length; i++) bytes[at + i * width] = (byte)'x';
+                    }
+                }
             }
         }
 
@@ -182,12 +231,13 @@ namespace Larp
         }
 
         // The files of a bug report: the logs, precompile.log (1.4: the shader preparation's own log), the game's
-        // settings.ini and crashes.log (larp's line per crash), the bindings.ini in use, launcher.ini and BUILD.txt.
+        // settings.ini and crashes.log (larp's line per crash), the newest crash dump of the last 24 h (1.5), the
+        // bindings.ini in use, launcher.ini and BUILD.txt.
         public static List<KeyValuePair<string, string>> Collect(Store store, string larp, string build)
         {
             string ini = larp == null ? null : Settings.IniFile(store, larp);
             return Files(Store.LogDir, DateTime.Now, Path.Combine(Store.LogDir, "precompile.log"), Path.Combine(Store.LogDir, "launcher.log"),
-                ini, ini == null ? null : Path.Combine(Path.GetDirectoryName(ini), "crashes.log"),
+                ini, ini == null ? null : Path.Combine(Path.GetDirectoryName(ini), "crashes.log"), NewestDump(Store.LogDir, DateTime.Now),
                 larp == null ? null : Settings.BindingsFile(store, Settings.Options(), larp), Path.Combine(Store.Dir, "launcher.ini"), build);
         }
 

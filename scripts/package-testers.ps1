@@ -124,7 +124,7 @@ if (-not $VcRedist) {
 # processor has AVX2 (launcher\CpuLevel.cs). One after the other: both builds write target\shader-replace and
 # target\icon, and larp-avx2.exe must not be older than larp.exe (the launcher takes an older one as left over).
 # The version (the launcher's: 1.4.0.0 is 1.4, 1.4.1.0 is 1.4.1) and the release's label (its
-# AssemblyInformationalVersion, "1.5 RC1" for a playtest; the version when it has none). The label is built into
+# AssemblyInformationalVersion, "1.5 RC2" for a playtest; the version when it has none). The label is built into
 # larp.exe (STABLE_PACKAGE_VERSION: F10's header and Version row say it) and names the package.
 $launcherCs = Get-Content -Raw (Join-Path $BuildDir 'launcher\Launcher.cs')
 $asm = [regex]::Match($launcherCs, 'AssemblyVersion\("(\d+)\.(\d+)\.(\d+)').Groups
@@ -174,7 +174,7 @@ foreach ($exe in $larp, $larpV3, $launcher) {
 }
 
 # dilih-stable-<label>.zip with one top folder, dilih-stable, in <Out>\dilih-stable-<label>-<commit>\ (the label's
-# spaces as '-': 1.5-RC1; $version and $label above).
+# spaces as '-': 1.5-RC2; $version and $label above).
 $name = "dilih-stable-$fileLabel-$commitShort"
 $work = Join-Path $Out $name
 $dir = Join-Path $work 'dilih-stable'

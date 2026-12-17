@@ -787,7 +787,7 @@ thread_local! {
     pub(crate) static TEST_TILED_CB_LOCAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// `LARP_TILED_CB_LOCAL` (on by default, `=0` turns it off; read once; in `crate::SWITCHES`): the two programs
+/// `LARP_TILED_CB_LOCAL=1` (off by default since 1.5 RC2, #438; read once; in `crate::SWITCHES`): the two programs
 /// of [`TILED_CB`] keep the whole stall guard, and so their cache keys take tag 10
 /// ([`rules_for`]); no other program changes.
 pub fn tiled_cb_local() -> bool {
@@ -1331,10 +1331,22 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     // `LARP_FIRE_FIX` (see [`FIRE_LISTS`]): a translation of its own for each number of rounds.
     // Here and not in [`rules_for_program`], whose answer also says which forms `emit` tries
     // for a program: those stay as they were.
-    match own_loop_limit(hash(&c)) {
-        Some(rounds) => fire_rules(&rules, rounds),
-        None => rules,
+    // `LARP_FIRE_WALK_COUNT` (see [`fire_walk_count`]): the same seven with their counters.
+    let h = hash(&c);
+    match (own_loop_limit(h), fire_index(h).is_some() && fire_walk_count()) {
+        (Some(rounds), false) => fire_rules(&rules, rounds),
+        (rounds, true) => fire_count_rules(&fire_rules(&rules, rounds.unwrap_or(0))),
+        (None, false) => rules,
     }
+}
+
+/// [`rules_for`]'s digest of a program of [`FIRE_LISTS`] that counts its walks
+/// ([`fire_walk_count`]): the digest it has without the counters, then a tag.
+fn fire_count_rules(rules: &[u8; 32]) -> [u8; 32] {
+    let mut f = Feed(blake3::Hasher::new());
+    f.0.update(rules);
+    f.u64(0x4649_5245_434f_554e); // "FIRECOUN"
+    *f.0.finalize().as_bytes()
 }
 
 /// [`rules_for`]'s digest of a program of [`FIRE_LISTS`] whose list walks stop after `rounds`:
@@ -1362,7 +1374,14 @@ fn fire_rules(rules: &[u8; 32], rounds: u32) -> [u8; 32] {
 /// [`FIRE_ROUNDS`] rounds, or after the number the switch gives.
 // shortcut: a bound, not the reason the list does not end; a list of more than the bound's
 // records at one place loses the ones behind it. Find what leaves the list open and take the
-// bound away then.
+// bound away then. What is known (2026-12-17, from these programs' translations): no program of
+// the fire passes writes the list (their stores go to the tile lists, the classification and the
+// targets; the nodes, the grid cells and the records are read through views the title made, with
+// offsets from the entity's record), so the title writes it on the CPU, and the walk itself is
+// translated lane by lane as the console's test says (record 0xFFFF, the intensity, the limit).
+// What remains is what the card is given to read: a node read past the view's end or its host
+// copy's (zero here: node 0, a cycle) or a copy not yet refreshed. `LARP_FIRE_WALK_COUNT=1`
+// tells from a playtest log whether the walks end by themselves.
 const FIRE_LISTS: &[u64] = include!("by_hash/fire_lists.rs");
 
 /// The rounds `LARP_FIRE_FIX` gives the walks of [`FIRE_LISTS`] unless it names a number: far
@@ -1375,6 +1394,37 @@ pub(super) fn own_loop_limit(h: u64) -> Option<u32> {
     static ROUNDS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     let rounds = *ROUNDS.get_or_init(|| fire_rounds_of(dilih_core::env::var("LARP_FIRE_FIX").ok().as_deref()));
     rounds.filter(|_| FIRE_LISTS.contains(&h))
+}
+
+/// The place of program `h` in [`FIRE_LISTS`] (its counters' place in the buffer of
+/// `LARP_FIRE_WALK_COUNT`), if it is one of them.
+pub fn fire_index(h: u64) -> Option<usize> {
+    FIRE_LISTS.iter().position(|&f| f == h)
+}
+
+/// The programs of [`FIRE_LISTS`], in their order (the host names the counters by them).
+pub fn fire_programs() -> &'static [u64] {
+    FIRE_LISTS
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`fire_walk_count`] whatever the environment says.
+    pub(super) static TEST_FIRE_WALK_COUNT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_FIRE_WALK_COUNT=1` (off by default; read once): the programs of [`FIRE_LISTS`] count,
+/// in each of their list walks' loops, the walks begun, the rounds walked and the walks on their
+/// last round before the limit, into a buffer of ours (`lower/firecount.rs`); the host says the
+/// counts every 10 s. For a playtest log: whether the lists end by themselves or at the limit.
+/// Each of the seven programs' cache keys takes it ([`rules_for`]); no other program changes.
+pub fn fire_walk_count() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FIRE_WALK_COUNT.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_FIRE_WALK_COUNT"))
 }
 
 /// `LARP_FIRE_FIX`'s rounds: `0` or `off` none (the compute stage's 4,096); a number from 2 that
@@ -1657,6 +1707,27 @@ mod tests {
         assert_ne!(a, NO_RULES);
         assert_ne!(a, b);
         assert_ne!(a, fire_rules(&[1; 32], FIRE_ROUNDS));
+    }
+
+    /// `LARP_FIRE_WALK_COUNT`: off unless set, each fire list program has its place (its
+    /// counters'), no other program has one, and the counting digest is a key of its own.
+    #[test]
+    fn fire_walk_count_places_and_key() {
+        assert!(!fire_walk_count(), "off in the tests' environment");
+        TEST_FIRE_WALK_COUNT.set(Some(true));
+        assert!(fire_walk_count());
+        TEST_FIRE_WALK_COUNT.set(None);
+        for (k, &h) in FIRE_LISTS.iter().enumerate() {
+            assert_eq!(fire_index(h), Some(k), "{h:016x}");
+        }
+        assert_eq!(fire_programs(), FIRE_LISTS);
+        for h in [0xe4a9_f58e_3acf_cf7b, 0xc418_3d3c_bee2_8e8e, 0] {
+            assert_eq!(fire_index(h), None, "{h:016x}");
+        }
+        let plain = fire_rules(&NO_RULES, FIRE_ROUNDS);
+        let counted = fire_count_rules(&plain);
+        assert_ne!(counted, plain);
+        assert_ne!(counted, fire_count_rules(&fire_rules(&NO_RULES, 0)));
     }
 
     /// `LARP_NATIVE_RULES`: unset and `all` are every rule, `none` no rule, anything else a

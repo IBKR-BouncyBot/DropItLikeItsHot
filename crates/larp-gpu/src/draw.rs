@@ -3797,6 +3797,13 @@ impl State {
                     unsafe { self.sent.set(list, compute, param, Arg::Uav, gpu) };
                     continue;
                 }
+                if slot == larp_shader::emit::SLOT_FIRE_COUNTS {
+                    // Ours: the fire list programs' walk counts (`LARP_FIRE_WALK_COUNT`, `crate::firecount`).
+                    let Some(gpu) = crate::firecount::gpu() else { return false };
+                    // SAFETY: an open list; the buffer lives as long as the process.
+                    unsafe { self.sent.set(list, compute, param, Arg::Uav, gpu) };
+                    continue;
+                }
                 if slot == larp_shader::emit::SLOT_NAN_COUNTS {
                     // Ours: the NaN counts (`LARP_NAN_COUNT`, `crate::nancount`).
                     let Some(gpu) = crate::nancount::gpu() else { return false };
@@ -4627,6 +4634,10 @@ impl State {
         if !p.compute {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
+        }
+        // (`LARP_OWN_DENOISER`) the image the title's last program writes, copied before it runs.
+        if crate::denoise::active() && crate::denoise::before_dispatch(list, p, || self.record_views(p, true)) {
+            self.after_foreign(list);
         }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -7566,6 +7577,10 @@ impl State {
             // scratch buffer, or in the host copy itself.
             (bounded, at)
         };
+        // (`LARP_OWN_DENOISER`) as before a direct dispatch.
+        if kind == DISPATCH && crate::denoise::active() && crate::denoise::before_dispatch(list, p, || self.record_views(p, true)) {
+            self.after_foreign(list);
+        }
         let ran = match kind {
             DRAW | INDEXED => self.prepare(list, kind == INDEXED),
             MESH => self.prepare_for(list, false, true),

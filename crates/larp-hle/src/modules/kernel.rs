@@ -298,7 +298,10 @@ pub fn report_host_aborts() {
 }
 
 /// The title's unhandled-exception filter. Ours stands in front of it and
-/// reports the crash first; the title still gets its own back.
+/// reports the crash first; the title still gets its own back, and then the
+/// process ends (`larp_loader::end_unhandled`: in the owner's RC1 session
+/// the title's filter never returned and the process stayed "not
+/// responding" after its crash).
 static TITLE_FILTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub extern "system" fn SetUnhandledExceptionFilter(filter: usize) -> usize {
@@ -307,16 +310,7 @@ pub extern "system" fn SetUnhandledExceptionFilter(filter: usize) -> usize {
 }
 
 extern "system" fn report_unhandled(info: *const c_void) -> i32 {
-    host::report_unhandled(info);
-    match TITLE_FILTER.load(std::sync::atomic::Ordering::Acquire) {
-        0 => 0, // EXCEPTION_CONTINUE_SEARCH
-        filter => {
-            type Filter = extern "system" fn(*const c_void) -> i32;
-            // SAFETY: the title registered this filter.
-            let filter: Filter = unsafe { std::mem::transmute(filter) };
-            filter(info)
-        }
-    }
+    host::end_unhandled(info, TITLE_FILTER.load(std::sync::atomic::Ordering::Acquire))
 }
 
 /// See [`exit`]; only the current process is logged.
@@ -609,9 +603,12 @@ mod host {
         };
     }
 
-    pub(super) fn report_unhandled(info: *const c_void) {
+    /// The report, the title's `filter` (0: none) and the end of the process.
+    pub(super) fn end_unhandled(info: *const c_void, filter: usize) -> i32 {
+        // SAFETY: a filter the title registered, of the filters' type.
+        let then = (filter != 0).then(|| unsafe { std::mem::transmute::<usize, larp_loader::TitleFilter>(filter) });
         // SAFETY: the system's exception pointers, passed to the filter.
-        unsafe { larp_loader::report_unhandled(info.cast()) };
+        unsafe { larp_loader::end_unhandled(info.cast(), then) }
     }
 
     pub(super) fn note_title_output(line: &str) {

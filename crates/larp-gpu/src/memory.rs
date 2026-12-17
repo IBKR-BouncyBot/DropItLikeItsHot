@@ -516,6 +516,27 @@ pub(crate) fn where_text() -> String {
     )
 }
 
+/// Copies numbered now and the title memory they stand for, and of them
+/// those nothing named for [`IDLE_FRAMES`] frames and their bytes (the
+/// memory watch's `LARP_MEM_STATS` line): a numbered copy keeps its host
+/// copy alive until its number is given back.
+pub(crate) fn held() -> [u64; 4] {
+    let mut out = [0u64; 4];
+    if let Some(m) = memory().as_ref() {
+        let now = crate::frame::current();
+        for c in m.copies.iter().flatten() {
+            let len = c.span().1;
+            out[0] += 1;
+            out[1] += len;
+            if c.used.get() + IDLE_FRAMES <= now {
+                out[2] += 1;
+                out[3] += len;
+            }
+        }
+    }
+    out
+}
+
 /// Copies numbered now, of them named in the last [`IDLE_FRAMES`] frames,
 /// how many can be, and since the last call: numbers given back, pages
 /// left without a copy for want of a number (diagnostics).

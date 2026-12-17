@@ -433,6 +433,18 @@ namespace Larp
                 Same("log lines: a longer name kept", scrubLine(@"C:\Users\Bobby\x and bob alone"), @"C:\Users\Bobby\x and bob alone");
                 Same("log lines: a profile elsewhere", BugReport.LineScrub("bob", @"D:\Profiles\bob")(@"D:\Profiles\bob\larp\cache"), @"D:\Profiles\<user>\larp\cache");
                 Same("log lines: no user name, nothing taken out", BugReport.LineScrub("", null)(@"C:\Users\bob\x"), @"C:\Users\bob\x");
+                // 1.5: larp's newest crash dump of the last 24 h goes too, the user name in its paths overwritten in place.
+                file(@"logs\larp-crash-20261206-010101-7.dmp", "old dump", 60);
+                file(@"logs\larp-crash-20261208-110000-9.dmp", "new dump", 1);
+                Same("bug report: the newest dump of the last 24 h", Path.GetFileName(BugReport.NewestDump(logs, now)) + " " + (BugReport.NewestDump(logs, now.AddHours(30)) == null), "larp-crash-20261208-110000-9.dmp True");
+                byte[] wide = Encoding.Unicode.GetBytes(@"C:\Users\Bob\x.dll C:\Users\Bobby\y.dll"), narrow = Encoding.ASCII.GetBytes(@"c:/users/BOB/z bob");
+                byte[] dump = new byte[wide.Length + narrow.Length];
+                wide.CopyTo(dump, 0);
+                narrow.CopyTo(dump, wide.Length);
+                BugReport.ScrubBytes(dump, new List<string> { "bob" });
+                Same("bug report: a dump's user name overwritten, same length", Encoding.Unicode.GetString(dump, 0, wide.Length) + "|" + Encoding.ASCII.GetString(dump, wide.Length, narrow.Length), @"C:\Users\xxx\x.dll C:\Users\Bobby\y.dll|c:/users/xxx/z bob");
+                File.Delete(Path.Combine(logs, "larp-crash-20261206-010101-7.dmp"));
+                File.Delete(Path.Combine(logs, "larp-crash-20261208-110000-9.dmp"));
                 string sys = BugReport.System_(null, null, false);
                 Same("bug report: system.txt has its lines", (sys.Contains("Windows: ") && sys.Contains("Processor: ") && sys.Contains("RAM: ") && sys.Contains("Card: ") && sys.Contains(" Hz")).ToString(), "True");
                 Same("bug report: system.txt says Developer mode", sys.Contains("Developer mode: off") + " " + BugReport.System_(null, null, true).Contains("Developer mode: ON (LARP_DEV=1"), "True True");

@@ -1,9 +1,12 @@
 //! The passes run on the software adapter over images made here: a flat wall, every texel of
 //! one surface. Its upper part is traced every frame and reflects a noisy light. Its lower part
 //! is in tiles of the title's size (8 x 8 texels, 16 x 16 pixels), in a checker: "stale" tiles,
-//! whose trace textures hold the same bright light and ray length frame after frame (no ray went
-//! there: the title left last frames' values), and tiles traced every frame whose rays found
-//! darkness (no light, a new length each frame).
+//! whose trace textures hold a bright light and ray length no ray of this frame put there (the
+//! title's resolve does not write their pixels: they keep the light of its other passes), and
+//! tiles traced every frame whose rays found darkness (no light, and the same length each frame:
+//! values that stand still, as black reflections do). Each frame runs as the game's: the title's
+//! other passes fill the image, the layer copies it, the title's resolve writes the reflections'
+//! pixels, and the layer's passes run.
 
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
@@ -31,7 +34,11 @@ static const float3 BASE = float3(0.5, 0.4, 0.3);
 static const float3 STALE = BASE * 3.0;
 // The first texel row (trace size) of the tiles below; a multiple of the tile.
 static const uint LOWER = 40;
+// The light of the title's other passes, everywhere before its resolve.
 static const float TITLE = 0.25;
+// What the title's resolve writes at the reflections' pixels: a colour of its own, so a pixel the
+// layer left as the title's shows.
+static const float3 RESOLVED = float3(0.0625, 1.0, 0.0625);
 float rnd(uint2 p, uint s) {
     uint h = p.x * 374761393u + p.y * 668265263u + s * 2246822519u;
     h = (h ^ (h >> 13)) * 1274126177u;
@@ -42,6 +49,8 @@ float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 float3 unpack(uint v) { return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0); }
 // A texel's tile below is stale (else traced dark).
 bool stale(uint2 texel) { return ((texel.x / 8 + texel.y / 8) & 1) == 0; }
+// Whether the title's resolve writes the pixels of a texel: all but those of the stale tiles.
+bool reflected(uint2 texel) { return texel.y < LOWER || !stale(texel); }
 
 #ifdef FILL
 RWTexture2D<float3> noisy : register(u0);
@@ -72,9 +81,9 @@ void fill(uint3 id : SV_DispatchThreadID) {
             c = STALE;
             t = 0.7;
         } else {
-            // Traced, the rays found darkness.
+            // Traced, the rays found darkness, the same length frame after frame.
             c = float3(0.0, 0.0, 0.0);
-            t = 0.5 + rnd(id.xy, seed + 9u);
+            t = 0.6;
         }
         noisy[id.xy] = c;
         hit[id.xy] = t;
@@ -82,12 +91,27 @@ void fill(uint3 id : SV_DispatchThreadID) {
     // Smoothness a half; the world normal (0, 0, 1) as the title packs it.
     normals[id.xy] = float4(0.5, 0.0, 8.0 / 255.0, 128.0 / 255.0);
     depth[id.xy] = 0.5;
-    // What the title's passes wrote this frame, everywhere.
+    // What the title's other passes wrote this frame, everywhere.
 #ifdef PACKED
     // (0.25 in each part: mantissa 256, exponent 14.)
     image[id.xy] = 256u | (256u << 9) | (256u << 18) | (14u << 27);
 #else
     image[id.xy] = float3(TITLE, TITLE, TITLE);
+#endif
+}
+
+// The title's resolve: its own colour at the reflections' pixels, the others left.
+[RootSignature(FILL_ROOT)]
+[numthreads(8, 8, 1)]
+void title_resolve(uint3 id : SV_DispatchThreadID) {
+    uint w, h;
+    image.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h || !reflected(id.xy / 2)) return;
+#ifdef PACKED
+    // (1/16, 1, 1/16: mantissas 32, 511 and 32 at exponent 15.)
+    image[id.xy] = 32u | (511u << 9) | (32u << 18) | (15u << 27);
+#else
+    image[id.xy] = RESOLVED;
 #endif
 }
 #endif
@@ -108,6 +132,7 @@ float3 at(uint2 p) {
 #endif
 }
 bool titles(float3 c) { return all(abs(c - TITLE) < 1e-3); }
+bool resolved(float3 c) { return all(abs(c - RESOLVED) < 3e-3); }
 [RootSignature(MEASURE_ROOT)]
 [numthreads(1, 1, 1)]
 void measure() {
@@ -130,7 +155,7 @@ void measure() {
     for (uint y2 = 0; y2 < 2 * (LOWER - 8); y2++) for (uint x2 = 0; x2 < fw; x2++) {
         float3 c = at(uint2(x2, y2));
         if (bad(c.r) || bad(c.g) || bad(c.b)) { not_finite += 1.0; continue; }
-        if (titles(c)) kept += 1.0;
+        if (resolved(c) || titles(c)) kept += 1.0;
         float l = luma(c);
         out_sum += l; out_squares += l * l; out_n += 1.0;
         if (x2 > 0 && y2 >= 8) {
@@ -154,7 +179,7 @@ void measure() {
             if (!titles(c)) stale_written += 1.0;
         } else if (y3 >= 2 * (LOWER + 8)) {
             dark_n += 1.0;
-            if (titles(c)) dark_kept += 1.0;
+            if (resolved(c) || titles(c)) dark_kept += 1.0;
             else dark_top = max(dark_top, luma(c));
         }
     }
@@ -239,7 +264,7 @@ fn camera() -> ([[f32; 4]; 4], [f32; 4]) {
 fn run(packed: bool, guided: bool) -> [[f32; 4]; STATS] {
     let device = device();
     let chain = Chain::make(&device).expect("the passes compile and their pipelines are made");
-    let set = Set::make(&device, HALF).expect("our textures");
+    let set = Set::make(&device, FULL).expect("our textures");
     let noisy = texture(&device, HALF, DXGI_FORMAT_R11G11B10_FLOAT);
     let normals = texture(&device, FULL, DXGI_FORMAT_R8G8B8A8_UNORM);
     let depth = texture(&device, FULL, DXGI_FORMAT_R32_FLOAT);
@@ -249,11 +274,13 @@ fn run(packed: bool, guided: bool) -> [[f32; 4]; STATS] {
     let hit = texture(&device, HALF, DXGI_FORMAT_R32_FLOAT);
     let vectors = texture(&device, FULL, DXGI_FORMAT_R16G16_FLOAT);
     let (fill_root, fill) = helper(&device, "FILL", packed, s!("fill"));
+    let (resolve_root, title_resolve) = helper(&device, "FILL", packed, s!("title_resolve"));
     let (measure_root, measure) = helper(&device, "MEASURE", packed, s!("measure"));
     let fill_views = views(&device, 5);
     let measure_views = views(&device, 3);
     let (to_clip, proj) = camera();
     let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    let uav = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
     let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     // SAFETY: plain D3D12 calls on objects made here, each used in the state its barriers put
     // it in; the list is run and waited for before anything it names is let go.
@@ -290,7 +317,17 @@ fn run(packed: bool, guided: bool) -> [[f32; 4]; STATS] {
             list.SetComputeRoot32BitConstants(0, 4, [frame, 0u32, 0, 0].as_ptr().cast(), 0);
             list.SetComputeRootDescriptorTable(1, fill_views.GetGPUDescriptorHandleForHeapStart());
             list.Dispatch(FULL[0].div_ceil(8), FULL[1].div_ceil(8), 1);
+            list.ResourceBarrier(std::slice::from_ref(&uav));
             list.ResourceBarrier(&guides.map(|t| crate::host::transition(t, write, read)));
+            // The layer's copy, then the title's resolve, then the layer's passes.
+            record_snapshot(&device, &list, &chain, &set, Image { texture: &image, format: image_format }, packed);
+            list.SetDescriptorHeaps(&[Some(fill_views.clone())]);
+            list.SetComputeRootSignature(&resolve_root);
+            list.SetPipelineState(&title_resolve);
+            list.SetComputeRoot32BitConstants(0, 4, [frame, 0u32, 0, 0].as_ptr().cast(), 0);
+            list.SetComputeRootDescriptorTable(1, fill_views.GetGPUDescriptorHandleForHeapStart());
+            list.Dispatch(FULL[0].div_ceil(8), FULL[1].div_ceil(8), 1);
+            list.ResourceBarrier(std::slice::from_ref(&uav));
             let title = Title {
                 noisy: Image { texture: &noisy, format: DXGI_FORMAT_R11G11B10_FLOAT },
                 hit: guided.then_some((Image { texture: &hit, format: DXGI_FORMAT_R32_FLOAT }, HALF)),
@@ -303,10 +340,10 @@ fn run(packed: bool, guided: bool) -> [[f32; 4]; STATS] {
             let numbers = Frame {
                 view_to_prev_clip: to_clip,
                 proj,
-                full: FULL,
+                trace: HALF,
                 motion_scale: [0.0; 2],
                 reset: frame == 0,
-                max_samples: 16,
+                max_samples: 8,
                 clip_weight: 0.7,
             };
             record(&device, &list, &chain, &set, &title, &numbers);
@@ -386,34 +423,24 @@ fn check(packed: bool, guided: bool) {
     assert!(stale_pixels > 1000.0 && dark_pixels > 1000.0 && steps[2] > 500.0);
     // Finite everywhere, though the input has texels that are not numbers.
     assert_eq!(bad_anywhere, 0.0, "the output has values that are not finite");
-    // Written where the light is, and smoother than what went in, at about its brightness. A
-    // traced texel is known by its values moving; without the hit distance only its light, a few
-    // bits a channel, says so, and once in a while repeats twice running: such a texel's pixels
-    // keep the title's value for the frame. With the hit distance (as the game runs) none may.
-    let lit = (FULL[0] * 2 * (40 - 8)) as f32;
-    if guided {
-        assert_eq!(kept, 0.0, "pixels with a reflection kept the title's value");
-    } else {
-        assert!(kept < 0.005 * lit, "pixels with a reflection kept the title's value: {kept} of {lit}");
-    }
+    // Written at every pixel the title's resolve wrote (the title's word, not a guess from the
+    // trace's bits), and smoother than what went in, at about its brightness.
+    assert_eq!(kept, 0.0, "pixels with a reflection kept the title's value");
     assert!(out_std < 0.4 * in_std, "the output is not smoother than the input: {out_std} against {in_std}");
     assert!((out_mean - base).abs() < 0.25 * base, "the output's brightness is off: {out_mean} against {base}");
-    // The blocks of the first game run: a texel whose trace textures stand still (no ray went
-    // there this frame) is not written, whatever light and length they hold; its pixels keep the
-    // title's value, though the plane is one surface with the traced texels around.
-    assert_eq!(stale_written, 0.0, "pixels of untraced (stale) tiles were written: blocks of the layer's light over the title's");
+    // The blocks of the first game run: the pixels the title's resolve did not write are not
+    // written, whatever light and length the trace's textures hold there; they keep the title's
+    // value, though the plane is one surface with the traced texels around.
+    assert_eq!(stale_written, 0.0, "pixels the title did not write were written: blocks of the layer's light over the title's");
     // No step at the edges of the title's tiles (16 pixels, a group of the passes) where the
     // whole plane is traced alike.
     assert!(edge_step < 1.5 * inner_step + 1e-4, "a step at the tiles' edges: {edge_step} against {inner_step} inside them");
-    if guided {
-        // Traced dark (a new length each frame, no light): written, and black; the bright stale
-        // tiles beside them on the same plane are no neighbours of theirs.
-        assert_eq!(dark_kept, 0.0, "pixels whose rays found darkness kept the title's value");
-        assert!(dark_top < 0.02 * base, "the stale tiles' light leaked into the traced dark ones: {dark_top}");
-    } else {
-        // Without the hit distance a texel that stays black is not known to be traced: left.
-        assert_eq!(dark_kept, dark_pixels, "black texels whose values stand still were written");
-    }
+    // Traced dark, the same values every frame (no light, one length): written all the same, and
+    // black; the bright stale tiles beside them on the same plane are no neighbours of theirs.
+    // (Version 1 took texels whose values stand still for untraced: it held their old light, or
+    // left them to the title.)
+    assert_eq!(dark_kept, 0.0, "pixels whose rays found darkness kept the title's value");
+    assert!(dark_top < 0.02 * base, "the stale tiles' light leaked into the traced dark ones: {dark_top}");
 }
 
 #[test]
@@ -437,9 +464,9 @@ fn the_packed_light_with_the_titles_guides() {
     check(true, true);
 }
 
-/// The constants' last word says how many frames of the trace's own history there are.
+/// The constants are where `reflections.hlsl` reads them.
 #[test]
-fn the_constants_carry_the_traces_history() {
+fn the_constants_are_laid_out_as_the_shader_reads_them() {
     let device = device();
     let noisy = texture(&device, HALF, DXGI_FORMAT_R11G11B10_FLOAT);
     let title = Title {
@@ -452,11 +479,18 @@ fn the_constants_carry_the_traces_history() {
         packed: false,
     };
     let (to_clip, proj) = camera();
-    let frame = Frame { view_to_prev_clip: to_clip, proj, full: FULL, motion_scale: [0.0; 2], reset: true, max_samples: 16, clip_weight: 0.7 };
-    let w = frame.words(HALF, &title, 2);
-    assert_eq!((w[20], w[21], w[22], w[23]), (HALF[0], HALF[1], FULL[0], FULL[1]));
-    assert_eq!(w[26], RESET | HIT);
-    assert_eq!((w[29], w[30], w[31]), (64, 36, 2));
+    let frame = Frame { view_to_prev_clip: to_clip, proj, trace: HALF, motion_scale: [0.5, -0.25], reset: true, max_samples: 8, clip_weight: 0.7 };
+    let w = frame.words(FULL, &title);
+    assert_eq!(w[0], to_clip[0][0].to_bits());
+    assert_eq!((w[16], w[19]), (proj[0].to_bits(), proj[3].to_bits()));
+    assert_eq!((w[20], w[21], w[22], w[23]), (FULL[0], FULL[1], HALF[0], HALF[1]));
+    assert_eq!((w[24], w[25]), (0.5f32.to_bits(), (-0.25f32).to_bits()));
+    assert_eq!((w[26], w[27], w[28]), (RESET | HIT, 8, 0.7f32.to_bits()));
+    assert_eq!((w[29], w[30], w[31]), (64, 36, 0));
+    // The copy before the resolve reads the render size alone.
+    let s = size_words(FULL);
+    assert_eq!((s[20], s[21]), (FULL[0], FULL[1]));
+    assert!(s.iter().enumerate().all(|(i, v)| matches!(i, 20 | 21) || *v == 0));
 }
 
 #[test]
@@ -465,6 +499,11 @@ fn every_pass_has_the_fidelityfx_code_it_runs() {
         let text = source(pass);
         assert!(!text.contains("FFX_PASSES_GO_HERE") && !text.contains("#include") && !text.contains("0b111"), "{pass:?}");
         let ffx = matches!(pass, Pass::Reproject | Pass::Prefilter | Pass::Resolve);
+        // The three that touch the title's image come in both of its formats.
+        let image = matches!(pass, Pass::Snapshot | Pass::Prepare | Pass::Output);
+        if image {
+            assert!(!source(pass).contains("#define IMAGE_PACKED") && source(pass.for_image(true)).contains("#define IMAGE_PACKED"), "{pass:?}");
+        }
         assert_eq!(text.contains("Advanced Micro Devices"), ffx, "{pass:?}: AMD's notice goes with AMD's code");
     }
     assert!(source(Pass::Reproject).contains("void FFX_DNSR_Reflections_Reproject("));
