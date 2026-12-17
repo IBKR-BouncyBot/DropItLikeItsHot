@@ -5,10 +5,6 @@ source archive the owner provided (`src.zip`); updated the same day from a newer
 larp is GPL-3.0-or-later (`LICENSE`) and is based on VIctory by Marvisak and its contributors (GPL-3.0).
 Changes made at import: the `xtask` policy check and hook, `LARP_SHADERS_DIR` in `apps/larp/build.rs`, this file. Later changes are the commits on top.
 
-Not in the repository: `shaders/replace/*.hlsl|.views|.interface|.hlsli` are larp's translations
-of the title's own shader programs, which `docs/asset-policy.md` keeps out. The build reads
-them from `LARP_SHADERS_DIR` (on the owner's PC: `C:/path/to/larp-shaders`).
-
 Third-party code shipped by larp:
 - D3D12 Memory Allocator (AMD, MIT): `crates/larp-gpu/d3d12ma/` (`LICENSE.txt`, `NOTICES.txt`).
 - NVIDIA Image Scaling (NVIDIA, MIT): `crates/larp-gpu/src/nis/NIS_Scaler.h`.
@@ -26,9 +22,6 @@ Third-party code shipped by larp:
   Their licence texts and sources: `package/bin/licenses/fontdue`, `package/bin/licenses/fonts`, `SOURCES.txt`.
 - libdeflate (Eric Biggers, MIT) through the crates libdeflate-sys and libdeflater 1.27.0 (Apache-2.0), compiled
   into larp.exe for `LARP_INFLATE=fast`. Licence texts: `package/bin/licenses/libdeflate`, `SOURCES.txt`.
-- `package/configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin/launch.ps1` were CNF's, verbatim from larp's release
-  package, and `bin/configure.ps1` CNF's with the NVIDIA shader heap added in 1.3; the tester package shipped them up
-  to 1.3.3 and dropped them in 1.4 (the launcher does what they did).
 - `launcher/` and `scripts/build-launcher.ps1` (the larp launcher) are ours, from DropItLikeItsHot's DILIH launcher
   (`launcher/Launcher.cs`, `scripts/build-launcher.ps1`): its theme, controls, options rows and `launcher.ini` taken
   over, its settings remade for larp's `LARP_*` variables.
@@ -222,9 +215,7 @@ Ported into larp's translator (`crates/larp-shader/src/emit/levers.rs`, each off
   after iceboerg00/larp-amd 45cc4f60); here the shader switches are on by default for AMD cards only. `LARP_MAD64_CARRY_DWORDS` is
   ported from DropItLikeItsHot (79c0c93f9, `DILIH_MAD64_CARRY_DWORDS`).
 - The AMD retry for console wave64 compute programs a 64-lane host refused (`larp_shader::emit::translate`,
-  `with_forced_wave32`): iceboerg00/larp-amd (GPL-3.0), 750aabb by larp-amd-fix, cherry-picked as ae8ef35. Its four
-  replacement shaders' `WaveSize(32)` is made here at build time (`apps/larp/build.rs`), the sources not being in
-  this repository.
+  `with_forced_wave32`): iceboerg00/larp-amd (GPL-3.0), 750aabb by larp-amd-fix, cherry-picked as ae8ef35.
 
 From gamingwithhomie/larp (the larp community repository, github.com/gamingwithhomie/larp, GPL-3.0; branch
 `port/larp-homie`): its fixes are cherry-picked with `-x`, keeping each author (translator, crash, saves, storage,
@@ -244,21 +235,10 @@ prompts, b8c34eb5a). Hand-ported parts, credited in their commits:
   cherry-picked (this tree has no Intel forms).
 - full keyboard and mouse without `bindings.ini` (`LARP_CONTROLS`, the Raw Input mouse look and `controls.ini`,
   `crates/larp-hle/src/modules/gameinput/mouse.rs`): gamingwithhomie, 6ad6d8778.
-- the direct 1:1 mouse camera for `controls.ini`'s keyboard and mouse (`LARP_MOUSE_MODE`): the look hook is larp's
-  own port of Darner's `mousehook.rs` (TrustNo1, GPL-3.0; `crates/larp-hle/src/mouselook.rs`), the same hook as
-  gamingwithhomie's `LARP_MOUSE_CAMERA=direct` (41d8c5f1d by IndianStalker, PR #46); after it, the mouse on the right
-  stick while the title has not run the look in 100 ms, and Alt held for the stick (449414335's `right_stick_mouse`,
-  greedtv92). The vehicle camera's auto-centre hold (`LARP_VEHICLE_AUTO_CENTER`, `crates/larp-hle/src/vehicle.rs`):
-  reduced from gamingwithhomie's `vehicle.rs` (cb4b72167 by r32601366, the 1.5 s `auto` mode 449414335 by greedtv92),
-  itself from Darner.
-
-In-game rebinding, F10 → Controls (#213; `crates/larp-hle/src/settings/controls.rs`,
-`crates/larp-hle/src/modules/gameinput/binds/rebind.rs`, the live bindings store in `mouse.rs` and the replaceable
-key caps in `crates/larp-game/src/prompts.rs` and `prompts/hook.rs`): after DelusionalWizard/Delusion (DelusionFix
-v1.7.2, 5651802, GPL-3.0-or-later), itself from gamingwithhomie/larp and Darner (TrustNo1, GPL-3.0). Taken from it:
-the key capture (wait for the confirming key's release, mouse buttons from window messages, Esc cancels, Delete
-clears), the atomic save, the revision counter with a per-thread copy of the bindings, and the prompt drawings kept
-by their bound keys. Ours: the section-aware writer, combinations, conflict warnings and the resets.
+- the direct 1:1 mouse camera: the look hook is larp's own port of Darner's `mousehook.rs` (TrustNo1, GPL-3.0;
+  `crates/larp-hle/src/mouselook.rs`). The vehicle camera's auto-centre hold (`LARP_VEHICLE_AUTO_CENTER`,
+  `crates/larp-hle/src/vehicle.rs`): reduced from gamingwithhomie's `vehicle.rs` (cb4b72167 by r32601366, the 1.5 s
+  `auto` mode 449414335 by greedtv92), itself from Darner.
 
 From the community repository gamingwithhomie/larp (GPL-3.0, the public mirror of larp with community PRs):
 - PR #432 by Bruno Magalhães (brunofgmag), "Shaders: the tiled shadow programs translate exactly on 32-lane hosts"
@@ -308,9 +288,6 @@ From gamingwithhomie/larp (GPL-3.0-or-later; branch `port/community-features`), 
 - NVIDIA CPU-visible VRAM (`crates/larp-gpu/src/nvapi.rs`, `LARP_CVV`): 54064444f by feng (PR #104).
 - Skipping Bink movies (`crates/larp-hle/src/modules/bink.rs`, `LARP_SKIP_INTRO`, `LARP_SKIP_BINK`): eaf0d1c26 by
   niiniiniintje, from lobomfz/VIctory-xmem (0a4aadf, 25b1a09), written by C-GDev (fork PR 613).
-- Mouse buttons bindable in `controls.ini` and the `melee` name: after d2a79dd64 by gamingwithhomie; the one-key Focus
-  (`focus`, LS+RS): after c5b085494 by greedtv92.
-- The log line naming every `controls.ini` path searched when none is found: 8e294100f by gamingwithhomie.
 - From dfb445b01 by gamingwithhomie (HDR10, exposure and the AMD glass skip came earlier, see above; nv-profile is
   CNF's own `nvprofile.rs` here): keyboard key-cap prompts (`LARP_PROMPTS=keys`, fed controls.ini's keys as upstream's
   later `bound_keys` does) and the Z-ROX controller hold (`LARP_TRAINER`, `gameinput.rs` `menu_share`, from Darner /
@@ -384,8 +361,7 @@ DLSS frame generation (`crates/larp-gpu/src/dlssfg.rs`, `dlss.rs`, `streamline.r
   weather lasts, clear weather, time of day and day length (`apps/larp/src/weather_pick.rs`, his `weather.rs`
   picker), field of view (`apps/larp/src/fov.rs`, `larp_gpu::dlssfg::dispatch_fov`), hide cursor
   (`gameinput/mnk.rs`); their state in `crates/larp-hle/src/world.rs`. First person: the game's view kept 2.5 s while
-  getting in or out of a vehicle (`firstperson.rs` `settling`, `vehicle.rs` `seat`) and the mouse turning as fast in
-  a vehicle as on foot (`mouselook.rs` `first_person_car`).
+  getting in or out of a vehicle (`firstperson.rs` `settling`, `vehicle.rs` `seat`).
 - ReTerryDavis: the game's hidden menus (`apps/larp/src/graphics_menu.rs`), from ReVIctory
   (github.com/ReTerryDavis/ReVIctory, GPL-3.0, `crates/victory-loader/src/graphics_menu.rs`, commits 36463abfb and
   32ee28981, 2026-12-05): the Graphics and Dev tabs, the text fallback and its English labels, the First-Person settings
@@ -400,10 +376,9 @@ DLSS frame generation (`crates/larp-gpu/src/dlssfg.rs`, `dlss.rs`, `streamline.r
   `larp_loader::vehicle_notch` `vehicle`, `set_speed_limiter`); the haptics' volume, boost, softening, plane
   turbulence, soft clip and shorter latency (`gameinput/haptics.rs` `Lift`, `Tame`, `Turbulence`, `soft_clip`,
   `latency_frames`); the debug log with F8 marks and the debug pictures (`playstation.rs` `diag_state`,
-  `larp_gpu::capture` `snapshot`, `stamp`); the menu state without the look hook (`mouselook.rs` `STATE_BASE`);
-  and larpcity #2154's probe guard (`capture.rs` `probeable`) carried in his patch. Merged onto our 1.2.4 DualSense
-  work: our settings, the SDL3 path and the connect-later hooks kept; his intensity row is our `ds_trigger_strength`,
-  his master switch our `ds_triggers` / `pad_rumble` / `ds_haptics`.
+  `larp_gpu::capture` `snapshot`, `stamp`); and larpcity #2154's probe guard (`capture.rs` `probeable`) carried in
+  his patch. Merged onto our 1.2.4 DualSense work: our settings, the SDL3 path and the connect-later hooks kept; his
+  intensity row is our `ds_trigger_strength`, his master switch our `ds_triggers` / `pad_rumble` / `ds_haptics`.
 - cnf-extras public package (7 Dec), GPL-3.0-or-later; authors as stated in the package (additions to CNF's larp,
   source drop 67a25de, which is larp-base e2095cb27 here). Ported, each behind the package's own switch and off by
   default: `LARP_HEAP_AHEAD` (`crates/larp-gpu/src/heaps.rs`), `LARP_COPY_SLABS` and `LARP_ONE_MAKER`
@@ -445,27 +420,10 @@ DelusionFix's budget-based kept-mip cap, which it credits to community larp 1.2)
 `LARP_WATER_CLEAR=1` (`apps/larp/src/copyback.rs` `targets_a_clear`, `crates/larp-gpu/src/texevents.rs`
 `zeroed`; the shallow-water clear DelusionFix credits to larp-dan; on by default there).
 
-In 1.3, after DelusionalWizard/Delusion (DelusionFix v1.7.2, 5651802, GPL-3.0-or-later; branch
-`feat/camera-director`): the camera director read (`crates/larp-hle/src/camdirector.rs`, `LARP_CAMERA_DIRECTOR`;
-Delusion's `vehicle.rs` `is_cinematic_camera_active` and its director globals, in a file Delusion ports in part
-from gamingwithhomie/larp and Darner by TrustNo1, GPL-3.0; the gameplay director's global also matches ReVIctory's
-`graphics_menu.rs`).
-
 From DelusionFix v1.7.2 (e7fcdccd0, GPL-3.0, by DelusionalWizard), in 1.2.4.1: the memory watch trims only past the
 card's budget and its notice needs 3 looks in a row (`crates/larp-gpu/src/memwatch.rs`, with its tests). From
 larpcity/larp #2544 (BeegSchmooze): `LARP_KEPT_MAX_MB` still caps the kept textures with no card budget reported
 (`crates/larp-gpu/src/mips.rs` `kept_cap`).
-
-From LarpCeption (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later) and Delusion
-(github.com/DelusionalWizard/Delusion, by DelusionalWizard, GPL-3.0-or-later), for 1.3 (branch `fix/mouse-fast-swipe`):
-the fast-swipe mouse fix, adapted from LarpCeption d2f1ae8 (larpalpatin, GPL-3.0-or-later), by way of
-DelusionalWizard/Delusion d81f6c1 (GPL-3.0-or-later): the engine-tick camera latch and the 350 ms stale window of the
-look's hand-out (`crates/larp-hle/src/mouselook.rs` `same_tick`, `Latch`, `TAKE_STALE_US`; the 350 ms there only, the
-look-or-stick choice keeps 100 ms) and the raw mouse input thread (`LARP_MOUSE_THREAD`, off by default;
-`crates/larp-hle/src/modules/gameinput/rawthread.rs`). Ours: the thread as the only raw mouse registration, its
-fan-out to `controls.ini`'s and `bindings.ini`'s mouse and the in-front gate. Not ported: d2f1ae8's anti-judder
-(`LARP_MOUSE_SMOOTH`) and smooth look hold. After Delusion's DelusionFix v1.7.2 (5651802): the title's menus and
-weapon wheel read once a poll for the raw mouse packets (`mouselook::refresh_ui_state`), written anew.
 
 From LarpCeption (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later), after 1.4 (branch
 `port/lc141-a`), written anew for larp-dilih and on by default since 1.4.1 (`=0` turns each off): `LARP_PIPELINE_BUDGET_FIX`, the per-frame pipeline
@@ -493,12 +451,7 @@ behind a global barrier (LarpCeption 4489814; ours: `LARP_AMD_COPY_BARRIER_GUARD
 passes and `Host::copies_send`.
 
 From LarpCeption v2 (github.com/larpalpatin/LarpCeption, by larpalpatin, GPL-3.0-or-later), commit a521335, for 1.4.2
-(branch `redesign/m4-native`): `LARP_NATIVE_DRAWS` (off) reads its hand-written pixel programs for the game's draw
-programs (`shaders/replace`: the prop foliage, terrain and material G-buffer programs, the alpha cut-out depth
-program and the deferred lighting programs, with their shared `.hlsli` files) as `<hash>.pixel.native.dxil`. Those
-shader sources are translations of the game's own programs and stay local: none is in this repository or in a
-release (docs/asset-policy.md). Locally each is changed to read its user data at its row plus the host's zero
-(LarpCity #2811, cafeoh), as our translations do. The registry and its interface check
+(branch `redesign/m4-native`): `LARP_NATIVE_DRAWS` (off). The registry and its interface check
 (`crates/larp-gpu/src/shader_replace/native.rs`) are our own code, after the binding contract of their
 `shaders/replace/README.md` and the retired list of skuza-oss/vodka's `shader_replace.rs` (GPL-3.0-or-later).
 
@@ -515,8 +468,8 @@ dispatch only after compute's unordered writes (`barriers/loom.rs` `narrow_sync_
 `barriers.rs`). The tests are ours.
 
 A community patch via nullpaste.org/rAgI_uV_eEkj (author not known; branch `fix/shadow-blocks`): the whole-wave
-rules for the deferred lighting pass and the ray-traced local shadows trace pass, `OPT_PASSES`,
-`LARP_SHADER_SAVE_ONLY`, and edits to six local replacement shaders (not in the repository). Its lane-pair rules
+rules for the deferred lighting pass and the ray-traced local shadows trace pass, `OPT_PASSES` and
+`LARP_SHADER_SAVE_ONLY`. Its lane-pair rules
 for eleven tiled shadow programs are left out: larp-dilih translates those in the stripped form (ef6f8cf13).
 
 - GIMZZY's larp fork v3.0.0 (GPL-3.0-or-later; `COPYRIGHT-GIMZZY.txt` there, parts from Darner, GPL-3.0):
@@ -701,17 +654,6 @@ as a plain product behind the class-test and non-finite guards (vodka's `emit/lo
 `med3`, `trig_turns`, `legacy_mul`). vodka's clean-up passes under fast math and its `FMad` contraction were not
 ported.
 
-From VODKA 0.6.1 by skuza (skuza-oss, github.com/skuza-oss/vodka, commit a3afc7a; GPL-3.0-or-later; branch
-`port/vodka-shaders`, for 1.4.1): nine of its hand-written compute replacement shaders, `2dc364df5d3278b8`,
-`940c2635dc1312f4`, `34fb51b8a0312e82`, `0908c3a85098c08c`, `a25ed0e3d4d521ba`, `f0c91b4d2578f5bf`,
-`1aa247ed3653b616`, `b1317a69b11072be` and `eae3498e6553afa8`, with its `view_heap_layout.hlsli`, copied unchanged
-(local, not in the repository: `<hash>.compute.vodka.hlsl`; only their compiled `.dxil` ship), read with
-`LARP_VODKA_SHADERS` (on by default since 1.4.1, `=0` turns it off). vodka's changelog lists `b1317a69b11072be` with its port of larpcity/larp's shader optimizer
-work (#3145, #3096, #3121, #1965). The idea of `LARP_FAST_REPLACE` (our ray-tracing replacements without `precise`;
-kept on the programs vodka keeps it on) is vodka's too; the twins are made locally by a script. Ours: the two switches
-and the variants' loading (`crates/larp-gpu/src/shader_replace.rs` `Extras`, `apps/larp/build.rs`). vodka's 0.6.0
-local light march (`6697dff15287e544`), which its 0.6.1 retired, was not taken.
-
 From Nipeno's launcher 1.3.4 (pull request #2 on the development repository, branch `launcher/1.3.4`; GPL-3.0-or-later;
 branch `port/launcher-pr2-14`, for 1.4), read from its source and ported by hand into 1.4's launcher:
 - the console defaults (`launcher/Defaults.cs` `ConsolePresets` and `DefaultsForm`: the first start's question and
@@ -839,16 +781,14 @@ its author:
   branch `fix/nvidia-user-data`). Adapted: the vendor from `set_host_vendor`, `LARP_NV_USER_ZERO=0` added.
 - #3096 by eipastel (head c45ddd142, for 1.3, branch `fix/local-shadows-236`): `LARP_SHADOW_ATLAS_LAYOUT` (the
   ray-traced local shadows' atlas as `value << 2 | class`): the four code rules of the two translated writers
-  (`crates/larp-shader/src/emit/by_hash/shadow_atlas.rs`, words and reasoning theirs), the layout change of the seven
-  replacements (made locally as `<hash>.compute.atlas.hlsl`, not in the repository) and its test
+  (`crates/larp-shader/src/emit/by_hash/shadow_atlas.rs`, words and reasoning theirs) and its test
   (`crates/larp-shader/tests/shadow_atlas.rs`, adapted). The switch, the `.atlas` variants' loading
   (`crates/larp-gpu/src/shader_replace.rs`, `apps/larp/build.rs`) and the 6-bit clamp of the denoisers are ours.
   Since the rework (docs/dev/NATIVE-RULES.md) the layout of those seven programs is rules of the translator too,
   still after this PR: the code rules at the end of `shadow_atlas.rs` (ours, made from each program's own code) and
   the denoisers' clamp as operations (`emit/by_hash/ops.rs`, `emit/ops.rs`).
-- #521 by ZerefDragnee1l (the same change is SaymonMaster14/larp e4ad62310; GPL-3.0-or-later; for 1.3 it was
-  carried in local replacement shader files, not in the repository): of its fixes, the ones the translated
-  programs themselves need are rules since the rework. Theirs: the finding that a neighbour whose depth is not
+- #521 by ZerefDragnee1l (the same change is SaymonMaster14/larp e4ad62310; GPL-3.0-or-later): of its fixes, the
+  ones the translated programs themselves need are rules since the rework. Theirs: the finding that a neighbour whose depth is not
   finite must not count as a match in `CS_TraceShadowRays_Checkerboard`'s fill (shadow speckles), and that
   `CS_TraceShadowRays_Full` must decide over both host waves of its tile (blocky or two-tone squares). Ours: the
   forms they take here, the compare's sense as four `Guard` operations (`crates/larp-shader/src/emit/by_hash/ops.rs`,
@@ -881,37 +821,23 @@ Quality-of-life ports for 1.2.4 (branch `feat/qol-124`), each GPL-3.0-or-later l
 - larpcity/larp #613 by muhammed-aksoy (head 2f72d3bad): Exit Game (`crates/larp-hle/src/exitgame.rs`, the call in
   `crates/larp-hle/src/modules/dstorage.rs` `unpack`). Adapted: off by default behind `exit_game`, the build hash
   checked, the binding patched only once the slot is ours.
-- larpcity/larp #1889 by Anon0ne (head f42c0ba95): stuck mouse buttons let go
-  (`crates/larp-hle/src/modules/gameinput/mouse.rs` `release_buttons_let_go`).
-- larpcity/larp #1890 by Anon0ne (head 8dac5986f): the cursor clip kept
-  (`crates/larp-hle/src/modules/gameinput/mouse.rs` `keep_clipped`). Adapted to this tree's client-area clip.
-- larpcity/larp #1538 by vanya890: the cursor hidden in pad-only mode
-  (`crates/larp-hle/src/modules/gameinput/mouse.rs` `should_hide_pad_cursor`).
 - hawttawtyprincess's larp fork, commits 930b8f00c and e286b5dad (launcher 1.0.6/1.0.7): the idea of checking the game
   folder when it is picked (`launcher/Launcher.cs` `Settings.MissingGameFiles`); written anew for this launcher.
 - Bad3r/larp (branch `linux-support`), commit 57242d189 (from larp-linux 8c32f20): `LARP_OWNED_DURABLES`, falling back
   to `LARP_OWNED` and `VICTORY_OWNED_DURABLES`, invalid ids logged and skipped (`crates/larp-hle/src/modules/xstore.rs`
   `owned_source`, `parse_owned`). Adapted: ids must be 12 letters and digits; settings.ini's `owned_addons` last; the
   asked-ids line and the launcher row and F10 About row are ours.
-- The default keyboard layout is the owner's own keymap (`crates/larp-hle/src/modules/gameinput/keymap.txt`, from
-  another larp build's key mapper, preset 6). The aircraft test (`crates/larp-hle/src/vehicle.rs` `is_aircraft`) and
-  the flying and vehicle keys' pad inputs follow larp-frontier v2026.12.07.RC1 (`vehicle.rs`, `mnk.rs` `seat_pad`;
-  GPL-3.0-or-later, from gamingwithhomie/larp and Darner by TrustNo1).
+- The aircraft test (`crates/larp-hle/src/vehicle.rs` `is_aircraft`) and the flying and vehicle keys' pad inputs
+  follow larp-frontier v2026.12.07.RC1 (`vehicle.rs`, `mnk.rs` `seat_pad`; GPL-3.0-or-later, from gamingwithhomie/larp
+  and Darner by TrustNo1).
 
 Keyboard and mouse in 1.2.4 (branch `feat/kbm`):
 - Night6767/native-truekeys (github.com/Night6767/native-truekeys, MIT, (c) 2026 the truekeys contributors: Night6767,
   on FiveNine's truekeys): the native keyboard and mouse engine (`Night6767/src/native_input.rs` as
   `crates/larp-hle/src/native_input.rs`, kept as written with only its glue changed; `Night6767/src/native.rs` as
-  `crates/larp-hle/src/native.rs`), the action names and layout of its `native-bindings.ini` (larp's bindings made
-  from controls.ini, `binds.rs` `NATIVE`), its in-play finding that headlights are B tapped, and FiveNine's
+  `crates/larp-hle/src/native.rs`), its in-play finding that headlights are B tapped, and FiveNine's
   extended-key scan codes from its larp patch (`gameinput.rs` `extended_scan`). Its licence text ships in
   the package's `licenses/native-truekeys` (from `crates/larp-hle/native-truekeys-LICENSE.txt`). Its map mouse, menu hover and key-cap images are not taken (larp has its own).
-- The pad inputs of the game's actions (holster, objective, detonate, radio and vehicle menu, headlights, duck,
-  switch shoulder, scope zoom, the weapon wheel's item steps, the parachute) checked against ShirkNeko1/larp's
-  `keymap_default.tsv` (GPL-3.0, with SnakeD, shirkneko, Nicolas Ferreira), larp-frontier's README (cuddlyblanket),
-  larpcity's controls (Kadir Ates, #1207 and #1458) and modeape's `LARP_SCROLL_SCOPE_ZOOM` (larp-hybrid, c49199c16).
-- The bicycle's vehicle type (8) from the type list of Darner's mousehook by Elijah Rosen (SandBar-developer/
-  VIctory-SandBar 2f0b541b5, GPL-3.0).
 
 From cuddlyblanket/larp-frontier (github.com/cuddlyblanket/larp-frontier, GPL-3.0-or-later), for 1.2.4 (branch
 `port/frontier`), each ported by hand:
@@ -935,9 +861,8 @@ From cuddlyblanket/larp-frontier (github.com/cuddlyblanket/larp-frontier, GPL-3.
   monitor of `monitor` (c1a7ca039).
 - a2dc2ee10, 4b46e2e40, in part: the HDR tone mapping before the HUD (`crates/larp-gpu/src/tonemap.rs`; the layer's
   constants in `shader_replace.rs`, `pipeline/host.rs`, `draw.rs`; `.hdr` names in `apps/larp/build.rs`), itself after
-  sov87/hdr-larp (GPL-3.0-or-later: its PS_Composite tone mapper, grading and PQ shoulder bypass, the shaders kept
-  locally, not here) and RenoDX by clshortfuse (MIT: RenoDRT and the grading's conventions); here off by default, read
-  from a folder of its own (`replace-hdr`).
+  sov87/hdr-larp (GPL-3.0-or-later) and RenoDX by clshortfuse (MIT: RenoDRT and the grading's conventions); here off
+  by default, read from a folder of its own (`replace-hdr`).
 - The dark title bar (`crates/larp-hle/src/modules/theme.rs`, as frontier carries it from Darner's `theme.rs`, GPL-3.0-or-later).
 - For 1.3 (branch `fix/fg-cap-fixes`), from cuddlyblanket's write-up of frontier's frame generation and frame-rate cap
   fixes: 6a4495c, frame-rate caps above 60 reaching the frame clock (`crates/larp-gpu/src/frame.rs` `ask_frame_rate`,
@@ -984,11 +909,10 @@ From cuddlyblanket/larp-frontier (github.com/cuddlyblanket/larp-frontier, GPL-3.
 - For 1.3 (branch `port/frontier-rc7`), from v2026.12.09.RC7 (tag v2026.12.09.RC7, 2c32b54; its fixes in 78119f6,
   "2026.12.09 RC1"), each read from the diff and ported by hand, off by default: the PQ output's rebuilt hash
   `76cf21306691cd0c` and its finding that hdr-larp's shoulder bypass (sov87, GPL-3.0-or-later) never loaded under
-  it (`crates/larp-gpu/src/shader_replace.rs` `REBUILT_PQ_OUTPUT`, `LARP_HDR_PQ_REBUILD`; the shader a copy of our
-  local `6c948c6e56430fb7.pixel.hdr.hlsl`, kept locally as the others); the HUD mask's Auto, off under FSR frame
-  generation (`crates/larp-gpu/src/hudless.rs` `wanted`, `LARP_FG_HUDLESS=auto`; here it follows the generator
-  running, not the one chosen at the start); and the Ray Reconstruction retry's log line (`crates/larp-gpu/src/dlss.rs`
-  `resetting`, `create_context`, under `LARP_RR_FIXES=reset`). Its other fixes of that list were here already or do
+  it (`crates/larp-gpu/src/shader_replace.rs` `REBUILT_PQ_OUTPUT`, `LARP_HDR_PQ_REBUILD`); the HUD mask's Auto, off
+  under FSR frame generation (`crates/larp-gpu/src/hudless.rs` `wanted`, `LARP_FG_HUDLESS=auto`; here it follows the
+  generator running, not the one chosen at the start); and the Ray Reconstruction retry's log line
+  (`crates/larp-gpu/src/dlss.rs` `resetting`, `create_context`, under `LARP_RR_FIXES=reset`). Its other fixes of that list were here already or do
   not apply: the Ultra row's NaN guard and the three Ray Reconstruction fixes came with PR #248 from the same source
   (`LARP_RT_Q3_NAN_GUARD`, `LARP_RR_FIXES`; global illumination Ultra is held at High, so players never reach the
   Ultra row); the local shadows' boot guard (lamp shadows are Medium at least from the first settings apply, never
@@ -1048,8 +972,7 @@ For 1.3 (branch `perf/cpu-ports`), each ported by hand:
   hitch.rs` and its notes in `pipeline/make.rs`, `dlss.rs`, `dlssfg.rs`, `host/meter.rs`); here 50 ms by default.
   From v2026.12.07.RC6: the buffered file reads (`crates/larp-hle/src/modules/files/opens.rs`, the flag rewrite in
   `modules/files.rs`, DirectStorage's opens left as given in `modules/dstorage.rs`), which frontier took from GIMZZY
-  larp V4 (GPL-3.0-or-later); here `LARP_FILES_BUFFERED=1`, off by default. The cursor clip set only when Windows
-  dropped it (`crates/larp-hle/src/mouselook.rs` `set_captured`); here `LARP_CLIP_ONCE=1`, off by default.
+  larp V4 (GPL-3.0-or-later); here `LARP_FILES_BUFFERED=1`, off by default.
 
 - From gamingwithhomie/larp v1.2.0 (GPL-3.0-or-later; release 2026-12-06, `main` 05e5f00aa), one commit here per
   upstream commit, each naming it: translator fixes by owsware (R32_UINT shadow and raster classifier tables,
@@ -1197,36 +1120,29 @@ For 1.3 (branch `port/rain-rt-ultra`):
   longer-rain options are not ported.
 - sov87, PR #248 (RicerBoy/DropItLikeItsHot, on 1.2.4.2; reference github.com/sov87/larp-rt-ultra and its
   `docs/IMPLEMENTATION_GUIDE.md`): the RT quality table's addresses and values (`crates/larp-game/src/hooks.rs`
-  `RtTuning`, as in the PR), the Ultra QNaN guard, GI High+ and the clarity modes' values
-  (`crates/larp-hle/src/rt_tuning.rs`, after the PR's), `bvh_quality = ultra+`, the three DLSS Ray Reconstruction
-  fixes (`crates/larp-gpu/src/rrfixes.rs` and their places in `dlss.rs`, `gbuffer.rs`) and the full pool's warning
+  `RtTuning`, as in the PR), the Ultra QNaN guard and GI High+ (`crates/larp-hle/src/rt_tuning.rs`, after the PR's),
+  `bvh_quality = ultra+`, the three DLSS Ray Reconstruction fixes (`crates/larp-gpu/src/rrfixes.rs` and their places in `dlss.rs`, `gbuffer.rs`) and the full pool's warning
   (`rt.rs`); the reason global illumination Ultra is held at High. Ours: every part off unless asked, the checks of
-  each address before writing, the restore of only what was changed, `gi_high_plus` apart from the clarity mode.
+  each address before writing and the restore of only what was changed.
   Not ported: the launcher's Ultra+ preset and rows, the Transformer preset E default (`LARP_DLSS_RR_PRESET=e`
   has it), the 2 GiB default pool, the G-buffer size guard (#214's by-size list does it), the grown guide outputs
   and the `rt_local_shadows` boot guard (lamp shadows are Medium at least, never 0 at boot).
 - sov87, PR #282 (RicerBoy/DropItLikeItsHot, "rt_clarity: upgrade 1.3 PR #248 port to Ultra RT 2.0", head
   350e90bf1, GPL-3.0; reference github.com/sov87/larp-rt-ultra v2.0.0): the `sr_frame_update` and `sr_destroy`
   addresses and entries, the Ultra row's roughness, probe and tile addresses, the active GI tier and upscale switch
-  (`crates/larp-game/src/hooks.rs` `RtTuning`), the v2.0 clarity values, GI High+ without the roughness cutoff,
+  (`crates/larp-game/src/hooks.rs` `RtTuning`), GI High+ without the roughness cutoff,
   the full Q3 guard, the decoupled Ultra probes and the tile pointer guard (`crates/larp-hle/src/rt_tuning.rs`),
   and the Ultra-only indirect splits (`crates/larp-gpu/src/indirect.rs` `OVER_Q3`). Ours: the register-keeping
   entry thunks for its two new hooks (its forwarders took four integers and dropped float arguments), the frame's
   put-back under a lock it never waits for and only over the build's own values (one atomic access each), the
-  exact-value checks of the later writes, `rr_passthrough` on the breaking list, the tile guard only with the Q3
-  group verified, and the tests that nothing is placed or written with nothing asked.
-- RT denoiser tuning after sov87's larp-rt-ultra 2.0 (GPL-3.0-or-later), PR #282; presets, auto default and Ultra
-  guards as in cuddlyblanket/larp-frontier (GPL-3.0); RR reflection history cap after rickestrickster. For 1.4:
+  exact-value checks of the later writes, the tile guard only with the Q3 group verified, and the tests that nothing
+  is placed or written with nothing asked.
+- RT denoiser tuning after sov87's larp-rt-ultra 2.0 (GPL-3.0-or-later), PR #282; Ultra guards as in
+  cuddlyblanket/larp-frontier (GPL-3.0); RR reflection history cap after rickestrickster. For 1.4:
   - cuddlyblanket, larp-frontier (github.com/cuddlyblanket/larp-frontier, GPL-3.0, at d6f82f3, its
-    `crates/larp-hle/src/rtultra.rs` and `crates/larp-gpu/src/dlss.rs` `rr_active`): the GI Ultra guard on by
-    default (its "fixes, always"), so a player who picks global illumination Ultra gets no 8 x 8 grid; the `max`
-    preset's values and its local shadow blend addresses (`ls_blend`), `raw` held to Ray
-    Reconstruction, the `auto` rule (raw while Ray Reconstruction runs, else crisp; larp's 1.4 default is crisp,
-    the owner's choice, where frontier's is auto). Written anew in `crates/larp-hle/src/rt_tuning.rs` (then `rt_clarity.rs`) on our
-    checked, put-back-only-over-the-build's-own form; `LARP_RT_Q3_NAN_GUARD=0` turns the guard off.
-    The clarity presets (crisp, gi, max, raw, auto), their values and addresses and `rr_active` were
-    removed after 1.4.1 with the RT denoiser clarity setting; the guards, GI High+, the decoupled
-    Ultra probes and the tier log lines stay.
+    `crates/larp-hle/src/rtultra.rs`): the GI Ultra guard on by default (its "fixes, always"), so a player who picks
+    global illumination Ultra gets no 8 x 8 grid. Written anew in `crates/larp-hle/src/rt_tuning.rs` on our checked,
+    put-back-only-over-the-build's-own form; `LARP_RT_Q3_NAN_GUARD=0` turns the guard off.
   - rickestrickster, larp v1.3.0-rr-release (GPL-3.0-or-later), by way of larp-frontier: `LARP_RR_RT_BLEND`, the
     opaque reflections' temporal history cap and spatial blur bypass for Ray Reconstruction
     (`crates/larp-shader/src/emit/bitcode/opt.rs` `cap_rt_temporal_resolve`, `bypass_rt_spatial_filter`, copied
@@ -1296,12 +1212,8 @@ For 1.3 (branch `port/fork-cpu`), each behind a switch that is off by default (a
   `crates/larp-gpu/src/overlay/thread.rs`). Ours: the top panels too, a picture taken only for the panel shown now.
 - JiaTonyL33t, larpcity #4396 (head 8afbbacdd6): a remembered writable region kept until its slot is taken, and why
   that is safe (`LARP_REGION_KEEP`; `crates/larp-loader/src/console_insn.rs`).
-- callmejaf, larpcity #3135 (merged as 69cb4e3f3): live button prompts, the AVM2 bytecode writer
-  (`crates/larp-formats/src/abc.rs`), the sprite copier (`gfx.rs` `Movie::with_sprite_copies`), the served icon movie
-  carrying every look (`crates/larp-game/src/prompts.rs` `with_alternates`) and the hook on the UI runtime's class
-  lookup (`prompts/hook.rs` `class_lookup`), with their tests (`LARP_PROMPTS_LIVE`, on by default, 1.3.1). Ours: the
-  key-cap look is our drawing of the bound keys of the keyboard's situation, the device used last is our own
-  (`gameinput/lastused.rs`; its `LastInput` and mouse plumbing not ported).
+- callmejaf, larpcity #3135 (merged as 69cb4e3f3): the AVM2 bytecode writer
+  (`crates/larp-formats/src/abc.rs`) and the sprite copier (`gfx.rs` `Movie::with_sprite_copies`), with their tests.
 
 For 1.3.3 and 1.4 (branches `fix/ports2-132`, `perf/ports-lc-koda`), all GPL-3.0-or-later, read from their sources and ported by hand:
 - From larpcity/larp (github.com/larpcity/larp, main to cc87ef841):
@@ -1407,8 +1319,7 @@ ours, off by default:
   `emit/lower.rs`), and their tests (`crates/larp-shader/tests/reflection_cache.rs`, `reflection_filter.rs`, made
   to read the file of their own here). Ours: the switch, the LDS sizes keyed with it.
 - `LARP_LAMP_SHADOW_FIX` (commit 60d5d4a16): the local shadows' fixes of the seven shadow atlas replacements (the
-  value stored without its square root, one ballot a reservation, the denoisers' mean of nine), made locally as
-  `<hash>.compute.lamp.hlsl` from our `.atlas` variants (not in the repository), and their tests
+  value stored without its square root, one ballot a reservation, the denoisers' mean of nine) and their tests
   (`apps/larp/tests/local_shadow_records.rs` and the replacement tests of `tests/shadow_atlas.rs`, joined as
   `crates/larp-shader/tests/lamp_shadow_fix.rs`, made to read the variants). Ours: the switch, the variants'
   loading (`crates/larp-gpu/src/shader_replace.rs`, `apps/larp/build.rs`), our 6-bit clamp kept in the denoisers.
@@ -1418,10 +1329,8 @@ ours, off by default:
   `by_hash/ops.rs`, made by us from each program's own code. Ours: the same rule for the two screen-space
   writers of the atlas, which the files left with the square root. "One ballot a reservation" was a fix of the
   compiled files and has no rule.
-- `LARP_SUN_LEAF_ALPHA` (commits 60d5d4a16 and bb6e5732e): the sun shadows' alpha test (`sun_leaf_alpha.hlsli`)
-  and its calls in the twenty sun shadow trace replacements, with bb6e5732e's rule that one-sided see-through
-  decals do not shadow from behind; made locally as `<hash>.compute.leaf.hlsl` from our replacements (not in the
-  repository). Ours: the switch and the variants' loading.
+- `LARP_SUN_LEAF_ALPHA` (commits 60d5d4a16 and bb6e5732e): the sun shadows' alpha test, with bb6e5732e's rule that
+  one-sided see-through decals do not shadow from behind. Ours: the switch and the variants' loading.
 
 For 1.4's shader cache and pipelines (Nipeno, from the 1.3.4 work): `LARP_PIPELINES_REASK`
 (`crates/larp-gpu/src/pipeline/chunks/reask.rs`), `LARP_CACHE_LISTS_ON_UPDATE` (`pipeline/listkey.rs`,
