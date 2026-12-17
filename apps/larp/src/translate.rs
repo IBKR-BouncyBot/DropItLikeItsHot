@@ -699,10 +699,15 @@ fn check(
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        let _ = std::fs::write(
-            format!("{dir}/{}.dxil", &name[name.len().saturating_sub(100)..]),
-            &shader.dxil,
-        );
+        let stem = format!("{dir}/{}", &name[name.len().saturating_sub(100)..]);
+        let _ = std::fs::write(format!("{stem}.dxil"), &shader.dxil);
+        // A compute program's root signature beside it, for offline compilers that take one
+        // (AMD's Radeon GPU Analyzer in its offline mode).
+        if shader.stage == HwStage::Cs
+            && let Ok(rs) = host::compute_root_signature_blob(&shader)
+        {
+            let _ = std::fs::write(format!("{stem}.rs.bin"), rs);
+        }
     }
     if let Some((h, stub_ps)) = &checks.host {
         let began = std::time::Instant::now();

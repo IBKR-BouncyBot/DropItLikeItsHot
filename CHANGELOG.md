@@ -114,7 +114,10 @@
   - `LARP_FIRE_WALK_COUNT=1`: fire on burning cars, objects and people. The passes that draw it count how far they
     walk their lists of fire volumes, and every 10 seconds a `fire walks a frame` line in the log says how many walks
     there were, how long they were and how many were stopped by the limit of `LARP_FIRE_FIX` instead of ending by
-    themselves.
+    themselves. Since RC3 the line also says how many threads and 8 x 8-pixel tiles ran those passes. In RC2 the
+    counts went to the PC's memory one at a time, and with a lot of fire on screen the counting itself nearly froze
+    the game; they now stay in the graphics card's memory where Windows allows that (GPU upload heaps), and the
+    log's `fire walk count on` line says which.
   - `LARP_SAMPLER_BIAS2=1`: the game's own samplers add their secondary detail bias (issue #312).
   - `LARP_MESH_STRICT_TRI=1` and `LARP_MESH_PRUNE_OUTPUTS=1`: two ways of drawing the game's largest mesh programs
     within Direct3D 12's limits.
@@ -134,9 +137,9 @@
   `LARP_TILED_CB_LOCAL=1` still gives the RC1 form for comparison.
 - **AMD cards: ray-traced reflections fixed** (#437). In 1.5 RC1 AMD's graphics driver failed to prepare the six
   programs that find what the ray-traced reflections hit, so their work was skipped and water and other
-  reflections looked blocky. On AMD cards those programs are now prepared without the step the driver failed on
-  (`LARP_RT_OBJECT_RAY_MATRIX`, on for AMD cards). If a driver still refuses one of them, larp prepares it once more
-  in a simpler form (the reflected surfaces' lighting is then approximate) instead of skipping its work.
+  reflections looked blocky. On AMD cards those six are now prepared in the form the driver takes
+  (`LARP_AMD_KEEP_LATCHES`, on for AMD cards). If a driver refuses any compute program, larp now also prepares it
+  once more in that form before skipping its work.
 - **A crash no longer leaves the game hanging.** After a crash, larp writes its report and then ends the game
   itself, at the latest 15 seconds later (`LARP_CRASH_EXIT_S`; `0` as before). Before, the game's own crash handler
   could keep it open and "not responding" until it was closed by hand. The report goes into `crashes.log` line by

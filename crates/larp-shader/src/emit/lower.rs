@@ -1358,10 +1358,9 @@ fn waves_fixed_at(min: u32, max: u32, n: u32) -> bool {
 }
 
 /// Runs `f` with the wave-size pin left out of compute programs where the host's waves are
-/// all of that size anyway ([`pin_droppable`]), and the ray-query sites' corners in their
-/// plain form (`rayquery.rs`, `matrix_and_corners`): the retry after the host refused a
-/// program's pipeline (`super::translate_conservative`). Everything else is translated as
-/// before.
+/// all of that size anyway ([`pin_droppable`]), and every loop latch kept
+/// ([`Lower::folded_latch`]): the retry after the host refused a program's pipeline
+/// (`super::translate_conservative`). Everything else is translated as before.
 pub(super) fn with_unpinned<R>(f: impl FnOnce() -> R) -> R {
     let was = UNPINNED.replace(true);
     let r = f();
@@ -3077,6 +3076,11 @@ impl<'a> Lower<'a> {
             self.block[order[0]] = Some(self.cur);
         }
         self.words_prologue(order[0]).map_err(|w| unsupported(0, w))?;
+        // (`LARP_FIRE_WALK_COUNT`: a fire list program counts its lanes at its start)
+        if self.block[order[0]] == Some(self.cur) && firecount::counting().is_some() {
+            self.count_fire_entry();
+            self.block[order[0]] = Some(self.cur);
+        }
         for &b in &order {
             self.cur = self.block[b].expect("reachable");
             self.cur_ir = b;
@@ -12744,7 +12748,14 @@ impl<'a> Lower<'a> {
     fn folded_latch(&self, from: usize, latch: usize, other: usize) -> Option<usize> {
         // (Not where the other side is itself a back edge, "continue" of an outer loop: that
         // edge must keep its own count, `count_iteration`, which the fold would skip.)
-        if !super::loop_exit() || latch == from || self.rpo[other] <= self.rpo[from] {
+        // (Nor in the conservative translation, the retry after a refusal, nor for a program of
+        // `by_hash`'s latches list on AMD's compiler, `LARP_AMD_KEEP_LATCHES`.)
+        if !super::loop_exit()
+            || unpinned_on()
+            || super::by_hash::current_latches_kept()
+            || latch == from
+            || self.rpo[other] <= self.rpo[from]
+        {
             return None;
         }
         let LaneExit::Jump(h) = self.x.st.exits[latch] else { return None };

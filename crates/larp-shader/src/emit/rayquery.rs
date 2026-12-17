@@ -31,16 +31,6 @@
 //!                     outputs' values at E where it missed -> X
 //!                     (extended fields as above)
 //! ```
-//!
-//! The extended fields' object-space ray, which the stand-in corners are made square to, is
-//! `CommittedObjectRayDirection`, or on AMD cards ([`super::super::rt_object_ray_matrix`],
-//! #437) the traced ray's direction taken into the instance's space through the committed
-//! object-to-world matrix the fields read anyway. In the conservative translation (the retry
-//! after the host refused the program's pipeline, [`super::unpinned_on`]) the extended fields
-//! are plain: the identity for the matrix and the stand-in corners square to the traced ray,
-//! with no read of the committed instance's transform or of the host's copy of its triangles
-//! (the instance array and the pool are bound all the same, so the retry binds what the first
-//! translation did).
 
 use super::super::sites::{self, Kind, Meaning, RTAS_VIEWS, SLOT_RT_COUNTS, SLOT_RTAS, SAMPLE_DWORDS, SAMPLE_SITES, SAMPLES_AT, SAMPLES_KEPT, SITE_SAMPLES, Synthetic, Tmin, USER_RTAS};
 use super::{Attr, Bin, Cast, Inst, Lower, Reg, Term, V, Why, leaf, pred};
@@ -58,16 +48,6 @@ const RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES: u32 = 0x200;
 /// and the code after X makes the geometric normal (element 0 - element 3) x (element 6 -
 /// element 3) from them, the triangle's (v1 - v0) x (v2 - v0).
 const CORNERS: [usize; 3] = [1, 0, 2];
-
-/// Where the stand-in corners' object-space ray comes from ([`Lower::synthetic_triangle`]).
-#[derive(Clone, Copy)]
-enum ObjectRay {
-    /// `CommittedObjectRayDirection` of this query.
-    Getter(V),
-    /// This direction (made by [`Lower::object_direction`], or the traced ray's in the
-    /// conservative translation's plain form).
-    Direction([V; 3]),
-}
 
 /// What [`Lower::ray_query`] gives.
 struct Traced {
@@ -182,7 +162,7 @@ impl<'a> Lower<'a> {
     /// The query of site `s` in the lanes `guard` lets through ([`Traced`]). Ends in a block
     /// of its own (`self.cur`).
     fn ray_query(&mut self, inst: &Inst, s: Synthetic, site: &sites::Site, guard: Option<V>) -> Result<Traced, Why> {
-        let Ray { handle, tmax, origin, direction, tmin, clamp_tmin, ray, in_heap } = self.site_ray(inst, s, site)?;
+        let Ray { handle, tmax, origin, direction, tmin, clamp_tmin, ray: _, in_heap } = self.site_ray(inst, s, site)?;
         let mask_reg = self.mask_register(inst, site)?;
         let (i1, i32t, f32t) = (self.s.t.i1, self.s.t.i32, self.s.t.f32);
         let fls = self.s.m.bool(false);
@@ -219,7 +199,7 @@ impl<'a> Lower<'a> {
         if extended {
             committed = self.query_fields(done, rq, true);
             let view = self.view_index(s, site)?.0;
-            committed.extend(self.matrix_and_corners(rq, hit, view, [ray[3], ray[4], ray[5]]));
+            committed.extend(self.matrix_and_corners(rq, hit, view));
         }
         // (the corners' reads end in a block of their own)
         let done = self.cur;
@@ -269,83 +249,21 @@ impl<'a> Lower<'a> {
 
     /// The extended committed fields after the five ([`sites::Site::extended_fields`]), as
     /// dwords from block `self.cur`: the object-to-world matrix (`CommittedObjectToWorld3x4`,
-    /// row by row) and the triangle's corners ([`Self::committed_corners`]); `direction` is the
-    /// traced ray's, as dwords (world space, valid in `self.cur`). Ends in a block of its own.
-    ///
-    /// In the conservative translation ([`super::unpinned_on`]): the identity for the matrix
-    /// and the stand-in corners square to `direction`, the normal the title makes from them
-    /// facing the ray's origin as a front face's does; nothing of the committed instance's
-    /// transform or of the host's copy of its triangles is read, but the instance array and
-    /// the pool are bound as in the first translation.
-    fn matrix_and_corners(&mut self, rq: V, hit: V, view: u32, direction: [V; 3]) -> Vec<V> {
+    /// row by row) and the triangle's corners ([`Self::committed_corners`]). Ends in a block
+    /// of its own.
+    fn matrix_and_corners(&mut self, rq: V, hit: V, view: u32) -> Vec<V> {
         let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
         let c = self.cur;
         let mut floats = Vec::with_capacity(21);
-        if super::unpinned_on() {
-            let (zero, one) = (self.s.m.f32(0), self.s.m.f32(1.0f32.to_bits()));
-            for row in 0..3 {
-                for column in 0..4 {
-                    floats.push(if row == column { one } else { zero });
-                }
+        for row in 0..3 {
+            for column in 0..4 {
+                let (r, k) = (self.s.m.i32(row), self.s.m.i8(column));
+                floats.push(self.s.op(c, "rayQuery_StateMatrix.f32", Attr::ReadOnly, f32t, 188, &[rq, r, k]));
             }
-            self.s.root_uav_handle(sites::SLOT_INSTANCES + view as u8);
-            self.s.root_uav_handle(sites::SLOT_POOL);
-            let w = direction.map(|v| self.s.m.cast(c, Cast::Bitcast, v, f32t));
-            floats.extend(self.synthetic_triangle(c, ObjectRay::Direction(w)));
-        } else {
-            for row in 0..3 {
-                for column in 0..4 {
-                    let (r, k) = (self.s.m.i32(row), self.s.m.i8(column));
-                    floats.push(self.s.op(c, "rayQuery_StateMatrix.f32", Attr::ReadOnly, f32t, 188, &[rq, r, k]));
-                }
-            }
-            let object = if super::super::rt_object_ray_matrix() {
-                let rows: [V; 12] = std::array::from_fn(|k| floats[k]);
-                let w = direction.map(|v| self.s.m.cast(c, Cast::Bitcast, v, f32t));
-                ObjectRay::Direction(self.object_direction(c, rows, w))
-            } else {
-                ObjectRay::Getter(rq)
-            };
-            floats.extend(self.committed_corners(rq, hit, view, object));
         }
+        floats.extend(self.committed_corners(rq, hit, view));
         let j = self.cur;
         floats.into_iter().map(|v| self.s.m.cast(j, Cast::Bitcast, v, i32t)).collect()
-    }
-
-    /// The world-space direction `w` in the space of the instance whose object-to-world
-    /// matrix is `rows` (three rows of four, the fourth column the translation, which a
-    /// direction does not take), in block `c`: `A⁻¹ w` for the matrix's 3 x 3 part `A` with
-    /// rows a, b, c, whose inverse's columns are b x c, c x a and a x b over det A = a . (b x
-    /// c). What `CommittedObjectRayDirection` gives, from the matrix the extended fields read
-    /// anyway, without that getter (#437: AMD's compiler faults on the reflections'
-    /// programs that read it). A matrix without an inverse (det A 0) gives infinities or NaNs,
-    /// which the stand-in corners take as a direction of no length.
-    fn object_direction(&mut self, c: usize, rows: [V; 12], w: [V; 3]) -> [V; 3] {
-        let row = |r: usize| [rows[4 * r], rows[4 * r + 1], rows[4 * r + 2]];
-        let (a, b, e) = (row(0), row(1), row(2));
-        let cross = |l: &mut Self, u: [V; 3], v: [V; 3]| -> [V; 3] {
-            std::array::from_fn(|k| {
-                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                let p = l.s.m.bin(c, Bin::Mul, u[i], v[j]);
-                let q = l.s.m.bin(c, Bin::Mul, u[j], v[i]);
-                l.s.m.bin(c, Bin::Sub, p, q)
-            })
-        };
-        let (bc, ca, ab) = (cross(self, b, e), cross(self, e, a), cross(self, a, b));
-        let mut det = self.s.m.bin(c, Bin::Mul, a[0], bc[0]);
-        for k in 1..3 {
-            let p = self.s.m.bin(c, Bin::Mul, a[k], bc[k]);
-            det = self.s.m.bin(c, Bin::Add, det, p);
-        }
-        std::array::from_fn(|k| {
-            let x = self.s.m.bin(c, Bin::Mul, w[0], bc[k]);
-            let y = self.s.m.bin(c, Bin::Mul, w[1], ca[k]);
-            let z = self.s.m.bin(c, Bin::Mul, w[2], ab[k]);
-            let s = self.s.m.bin(c, Bin::Add, x, y);
-            let s = self.s.m.bin(c, Bin::Add, s, z);
-            // (SDiv of floats: fdiv)
-            self.s.m.bin(c, Bin::SDiv, s, det)
-        })
     }
 
     /// The committed triangle's corners in the bottom level's space, as nine floats in the
@@ -359,13 +277,12 @@ impl<'a> Lower<'a> {
     /// copy's byte offset in the pool for each instance index, or all ones for none). Where
     /// there is none (no hit, an instance whose bottom level has no copy, a geometry or
     /// triangle past the copy's counts), the stand-in corners ([`Self::synthetic_triangle`]).
-    /// Nothing is read unless the counts before it say it is in the copy. `object` gives the
-    /// committed object-space ray the stand-in corners are made square to. Ends in a block of
+    /// Nothing is read unless the counts before it say it is in the copy. Ends in a block of
     /// its own (`self.cur`).
-    fn committed_corners(&mut self, rq: V, hit: V, view: u32, object: ObjectRay) -> [V; 9] {
+    fn committed_corners(&mut self, rq: V, hit: V, view: u32) -> [V; 9] {
         let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
         let c = self.cur;
-        let stand_in = self.synthetic_triangle(c, object);
+        let stand_in = self.synthetic_triangle(c, rq);
         let array = self.s.root_uav_handle(sites::SLOT_INSTANCES + view as u8);
         let pool = self.s.root_uav_handle(sites::SLOT_POOL);
         let (undef, align) = (self.s.m.undef(i32t), self.s.m.i32(4));
@@ -442,28 +359,25 @@ impl<'a> Lower<'a> {
     /// Three object-space corners, as nine floats in the order of the loads' elements
     /// ([`sites::Field::TriangleVertex`] 0, 3, 6), that stand in for the committed triangle's
     /// where the host has no copy of them (`Lower::committed_corners`),
-    /// in block `c`: 0, A and B, where A and B complete the unit vector n of the committed
-    /// object-space ray direction (`ray`) to an orthonormal basis with A x B = n (Duff et al.,
+    /// in block `c`: 0, A and B, where A and B complete the committed object-space ray
+    /// direction's unit vector n to an orthonormal basis with A x B = n (Duff et al.,
     /// "Building an Orthonormal Basis, Revisited", 2017; branchless). The title's normal from
     /// the corners p, q, r its three loads give is (p - q) x (r - q) (q its triangle's first
     /// corner, p the second, r the third): here -A x (B - A) = -n, facing the ray's origin as
     /// a front face's does, which the title then turns by the hit kind. A direction of no
     /// length (or not finite) gives three zero corners.
-    fn synthetic_triangle(&mut self, c: usize, ray: ObjectRay) -> [V; 9] {
+    fn synthetic_triangle(&mut self, c: usize, rq: V) -> [V; 9] {
         let f32t = self.s.t.f32;
         let zero = self.s.m.f32(0);
         let one = self.s.m.f32(1.0f32.to_bits());
         let minus_one = self.s.m.f32((-1.0f32).to_bits());
         let infinity = self.s.m.f32(f32::INFINITY.to_bits());
         let least = self.s.m.f32(1.0e-30f32.to_bits());
-        let d: [V; 3] = match ray {
-            // (CommittedObjectRayDirection)
-            ObjectRay::Getter(rq) => std::array::from_fn(|k| {
-                let k = self.s.m.i8(k as u8);
-                self.s.op(c, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, 212, &[rq, k])
-            }),
-            ObjectRay::Direction(d) => d,
-        };
+        // (CommittedObjectRayDirection)
+        let d: [V; 3] = std::array::from_fn(|k| {
+            let k = self.s.m.i8(k as u8);
+            self.s.op(c, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, 212, &[rq, k])
+        });
         let mut len2 = zero;
         for v in d {
             let square = self.s.m.bin(c, Bin::Mul, v, v);
@@ -1022,8 +936,7 @@ impl<'a> Lower<'a> {
         // (a site that gives extended fields: the matrix and the corners after the five)
         if site.extended_fields() {
             let view = self.view_index(s, site)?.0;
-            // (the traced direction: dwords 3 to 5 of the ray as E traced it)
-            fields.extend(self.matrix_and_corners(rq, hit, view, [ray[3], ray[4], ray[5]]));
+            fields.extend(self.matrix_and_corners(rq, hit, view));
         }
         let (fls, zero, no_t) = (self.s.m.bool(false), self.s.m.i32(0), self.s.m.f32(0));
         let mut values = vec![(hit, fls), (t, no_t), (front, fls), (geometry, zero)];
@@ -1809,46 +1722,5 @@ mod tests {
         }
         assert!(corners([0.0; 3]).into_iter().flatten().all(|v| v == 0.0));
         assert!(corners([f32::INFINITY, 0.0, 0.0]).into_iter().flatten().all(|v| v == 0.0));
-    }
-
-    /// [`super::Lower::object_direction`] as floats, in its order of operations.
-    fn object_direction(rows: [[f32; 4]; 3], w: [f32; 3]) -> [f32; 3] {
-        let [a, b, e] = rows.map(|r| [r[0], r[1], r[2]]);
-        let cross = |u: [f32; 3], v: [f32; 3]| -> [f32; 3] {
-            std::array::from_fn(|k| {
-                let (i, j) = ((k + 1) % 3, (k + 2) % 3);
-                u[i] * v[j] - u[j] * v[i]
-            })
-        };
-        let (bc, ca, ab) = (cross(b, e), cross(e, a), cross(a, b));
-        let det = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
-        std::array::from_fn(|k| (w[0] * bc[k] + w[1] * ca[k] + w[2] * ab[k]) / det)
-    }
-
-    /// The object-space ray made from the object-to-world matrix is the one the matrix takes to
-    /// the world ray (what `CommittedObjectRayDirection` gives): turned, scaled, mirrored and
-    /// sheared instances, the translation left out; a matrix without an inverse gives a
-    /// direction the stand-in corners take as none (three zero corners).
-    #[test]
-    fn the_object_ray_from_the_matrix_is_the_inverse_of_the_instance_transform() {
-        let (c, s) = (0.6f32, 0.8f32);
-        let matrices: [[[f32; 4]; 3]; 5] = [
-            [[1.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, -3.0], [0.0, 0.0, 1.0, 100.0]],
-            [[c, -s, 0.0, 1.0], [s, c, 0.0, 2.0], [0.0, 0.0, 1.0, 3.0]],
-            [[2.0 * c, 0.0, 2.0 * s, 0.0], [0.0, 0.5, 0.0, 0.0], [-2.0 * s, 0.0, 2.0 * c, 0.0]],
-            [[-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 3.0, 7.0]],
-            [[1.0, 0.25, 0.0, 0.0], [0.0, 1.0, -0.5, 0.0], [0.125, 0.0, 1.0, 0.0]],
-        ];
-        let directions = [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.3, -0.4, 0.5], [-0.7, 0.2, -0.1]];
-        for m in matrices {
-            for w in directions {
-                let o = object_direction(m, w);
-                let back: [f32; 3] = std::array::from_fn(|r| m[r][0] * o[0] + m[r][1] * o[1] + m[r][2] * o[2]);
-                assert!((0..3).all(|k| (back[k] - w[k]).abs() < 1.0e-5), "{m:?} takes {o:?} to {back:?}, not {w:?}");
-            }
-        }
-        let flat = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]];
-        let o = object_direction(flat, [0.3, -0.4, 0.5]);
-        assert!(corners(o).into_iter().flatten().all(|v| v == 0.0), "{o:?}");
     }
 }

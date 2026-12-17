@@ -12,10 +12,17 @@
 //! - dword 1: rounds walked (every lane there);
 //! - dword 2: walks on their last round before the loop limit (`LARP_FIRE_FIX`'s rounds, or the
 //!   compute stage's): a walk that the limit stopped, unless its list happened to end on that
-//!   very round.
+//!   very round;
+//! - dword 3, of a program's first loop only: the lanes that started the program (its threads
+//!   run; a fire tile is a group of 64), added once at its start ([`Lower::count_fire_entry`]).
 //!
 //! One lane of the wave adds each (`WaveActiveBallot` counted, `WaveReadLaneFirst` of the lane
-//! index picks it), so a round costs the wave three ballots and, in one lane, three atomic adds.
+//! index picks it), and only a count that is not zero (most rounds add the rounds alone), so a
+//! round costs the wave three ballots and, in one lane, one to three atomic adds. The host keeps
+//! the buffer in the card's memory where it can (`crate::firecount` in larp-gpu): in the PC's
+//! memory every add crossed the bus, about a microsecond each one behind the other, and with
+//! fire over a quarter of the picture that alone held the card for seconds a frame (issue #409,
+//! 1.5 RC2: 0.4 fps, 2,293 ms on the GPU at 1.9 million walks of 11.7 rounds a frame).
 //! A part of `Lower` kept in its own file to keep `lower.rs` under the repository's file size
 //! limit.
 
@@ -83,20 +90,58 @@ impl Lower<'_> {
             n
         };
         let counts = [lanes(self, begun), lanes(self, yes), lanes(self, at_last)];
+        let first = (place as u32 * FIRE_COUNT_LOOPS + ordinal) * FIRE_COUNT_STRIDE;
+        self.add_fire_counts(first, &counts.into_iter().enumerate().map(|(k, n)| (k as u32, n)).collect::<Vec<_>>());
+    }
+
+    /// (`LARP_FIRE_WALK_COUNT`) At the program's start (`self.cur`, the entry): the lanes there,
+    /// added to dword 3 of the program's first loop (its threads run). Ends in a block of its own
+    /// (`self.cur`). Nothing outside the fire list programs, or with the switch off.
+    pub(super) fn count_fire_entry(&mut self) {
+        let Some(place) = counting() else { return };
+        if self.s.threads.is_none() || self.s.mesh.is_some() || self.s.pixel {
+            return;
+        }
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
+        let yes = self.s.m.bool(true);
+        let b = self.s.op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, &[yes]);
+        let mut n = self.s.m.i32(0);
+        for k in 0..4 {
+            let word = self.s.m.extract(c, b, k);
+            let bits = self.s.op(c, "unaryBits.i32", Attr::ReadNone, i32t, 31, &[word]);
+            n = self.s.m.bin(c, Bin::Add, n, bits);
+        }
+        self.add_fire_counts(place as u32 * FIRE_COUNT_LOOPS * FIRE_COUNT_STRIDE, &[(3, n)]);
+    }
+
+    /// One lane of the wave adds each wave-wide count `n` that is not zero to dword `first + k`
+    /// of the counts. Begins in `self.cur`, ends in a block of its own (`self.cur`).
+    fn add_fire_counts(&mut self, first: u32, counts: &[(u32, V)]) {
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let zero = self.s.m.i32(0);
         self.s.flags |= flags::WAVE_OPS;
         let lane = self.s.op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
-        let first = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[lane]);
-        let elected = self.s.m.cmp(c, pred::EQ, lane, first);
-        let (take, join) = (self.s.m.new_block(), self.s.m.new_block());
-        self.s.m.terminate(c, Term::CondBr(elected, take, join));
+        let lead = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[lane]);
+        let elected = self.s.m.cmp(c, pred::EQ, lane, lead);
+        let (mut at, join) = (self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(c, Term::CondBr(elected, at, join));
         let h = self.s.root_uav_handle(SLOT_FIRE_COUNTS);
         let iu = self.s.m.undef(i32t);
-        for (k, n) in counts.into_iter().enumerate() {
-            let byte = self.s.m.i32(((place as u32 * FIRE_COUNT_LOOPS + ordinal) * FIRE_COUNT_STRIDE + k as u32) * 4);
+        for &(k, n) in counts {
+            // (the count is the wave's: a uniform branch)
+            let some = self.s.m.cmp(at, pred::NE, n, zero);
+            let (add, next) = (self.s.m.new_block(), self.s.m.new_block());
+            self.s.m.terminate(at, Term::CondBr(some, add, next));
+            let byte = self.s.m.i32((first + k) * 4);
             // dx.op.atomicBinOp (78), add.
-            self.s.op(take, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[h, zero, byte, iu, iu, n]);
+            self.s.op(add, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[h, zero, byte, iu, iu, n]);
+            self.s.m.terminate(add, Term::Br(next));
+            at = next;
         }
-        self.s.m.terminate(take, Term::Br(join));
+        self.s.m.terminate(at, Term::Br(join));
         self.cur = join;
     }
 

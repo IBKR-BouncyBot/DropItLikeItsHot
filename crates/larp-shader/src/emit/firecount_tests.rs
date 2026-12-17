@@ -50,9 +50,10 @@ fn a_counting_programs_loop_header_adds_its_three_counts() {
     let (uavs, ops) = lowered(Some(2));
     assert!(uavs.contains(&SLOT_FIRE_COUNTS), "{uavs:?}");
     // walks begun, rounds, walks on their last round: a ballot and an add each, in one lane
-    assert_eq!(count(&ops, "atomicBinOp"), 3, "{ops:?}");
-    assert_eq!(count(&ops, "waveActiveBallot"), 3, "{ops:?}");
-    assert_eq!(count(&ops, "waveReadLaneFirst"), 1, "{ops:?}");
+    // (each add behind a test that its count is not zero); and at the start the lanes there
+    assert_eq!(count(&ops, "atomicBinOp"), 4, "{ops:?}");
+    assert_eq!(count(&ops, "waveActiveBallot"), 4, "{ops:?}");
+    assert_eq!(count(&ops, "waveReadLaneFirst"), 2, "{ops:?}");
 }
 
 #[test]

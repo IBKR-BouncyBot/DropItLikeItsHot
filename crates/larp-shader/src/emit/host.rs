@@ -146,97 +146,9 @@ impl Host {
         &self,
         stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)],
     ) -> Result<ID3D12RootSignature, String> {
-        let mut params: Vec<D3D12_ROOT_PARAMETER1> = stages
-            .iter()
-            .map(|&(s, vis)| D3D12_ROOT_PARAMETER1 {
-                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-                Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                    Constants: D3D12_ROOT_CONSTANTS {
-                        ShaderRegister: 0,
-                        RegisterSpace: super::USER_DATA_SPACE,
-                        Num32BitValues: s.user_data_dwords().max(1),
-                    },
-                },
-                ShaderVisibility: vis,
-            })
-            .collect();
-        // By slot, then kind: 0 CBV, 1 SRV, 2 UAV.
-        let mut views: Vec<(u8, u8)> = stages
-            .iter()
-            .flat_map(|(s, _)| {
-                let cbvs = s.root_cbvs.iter().map(|&r| (r, 0));
-                let srvs = s.root_srvs.iter().map(|&r| (r, 1));
-                cbvs.chain(srvs).chain(s.root_uavs.iter().map(|&r| (r, 2)))
-            })
-            .collect();
-        views.sort_unstable();
-        views.dedup();
-        for (slot, kind) in views {
-            params.push(D3D12_ROOT_PARAMETER1 {
-                ParameterType: match kind {
-                    1 => D3D12_ROOT_PARAMETER_TYPE_SRV,
-                    2 => D3D12_ROOT_PARAMETER_TYPE_UAV,
-                    _ => D3D12_ROOT_PARAMETER_TYPE_CBV,
-                },
-                Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                    Descriptor: D3D12_ROOT_DESCRIPTOR1 {
-                        ShaderRegister: u32::from(slot),
-                        RegisterSpace: super::ROOT_CBV_SPACE,
-                        Flags: D3D12_ROOT_DESCRIPTOR_FLAG_NONE,
-                    },
-                },
-                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
-            });
-        }
-        let mut samplers = Vec::new();
-        for &(s, vis) in stages {
-            for (n, d) in s.static_samplers.iter().enumerate() {
-                let [u, v, w] = d.address.map(|a| D3D12_TEXTURE_ADDRESS_MODE(a as i32));
-                samplers.push(D3D12_STATIC_SAMPLER_DESC {
-                    Filter: D3D12_FILTER(d.filter as i32),
-                    AddressU: u,
-                    AddressV: v,
-                    AddressW: w,
-                    MipLODBias: d.mip_lod_bias,
-                    MaxAnisotropy: d.max_anisotropy,
-                    ComparisonFunc: D3D12_COMPARISON_FUNC(d.comparison as i32),
-                    BorderColor: D3D12_STATIC_BORDER_COLOR(d.border as i32),
-                    MinLOD: d.min_lod,
-                    MaxLOD: d.max_lod,
-                    ShaderRegister: n as u32,
-                    RegisterSpace: super::SAMPLER_SPACE,
-                    ShaderVisibility: vis,
-                });
-            }
-        }
-        let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
-            Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
-            Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
-                Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
-                    NumParameters: params.len() as u32,
-                    pParameters: params.as_ptr(),
-                    NumStaticSamplers: samplers.len() as u32,
-                    pStaticSamplers: samplers.as_ptr(),
-                    Flags: D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
-                        | D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
-                        | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED,
-                },
-            },
-        };
-        // SAFETY: the description points at live arrays.
-        unsafe {
-            let mut blob = None;
-            let mut error = None;
-            D3D12SerializeVersionedRootSignature(&desc, &mut blob, Some(&mut error))
-                .map_err(err)?;
-            let blob: ID3DBlob = blob.ok_or("no root signature blob")?;
-            let bytes = std::slice::from_raw_parts(
-                blob.GetBufferPointer().cast::<u8>(),
-                blob.GetBufferSize(),
-            );
-            let root: ID3D12RootSignature = self.device.CreateRootSignature(0, bytes).map_err(err)?;
-            Ok(root)
-        }
+        let bytes = root_signature_blob(stages)?;
+        // SAFETY: a root signature D3D12 serialized.
+        unsafe { self.device.CreateRootSignature(0, &bytes) }.map_err(err)
     }
 
     /// A compute pipeline; user data is root parameter 0.
@@ -497,6 +409,107 @@ impl Host {
         let _zone = larp_tracy::zone!("pipeline: create (mesh)");
         // SAFETY: the stream points at live data and outlives the call.
         unsafe { device.CreatePipelineState(&desc) }.map_err(err)
+    }
+}
+
+/// [`root_signature_blob`] of a compute program alone, as [`Host::compute_pipeline`] makes it.
+pub fn compute_root_signature_blob(cs: &HostShader) -> Result<Vec<u8>, String> {
+    root_signature_blob(&[(cs, D3D12_SHADER_VISIBILITY_ALL)])
+}
+
+/// The serialized root signature (version 1.1) [`Host::root_signature_for`] makes for these
+/// stages, without a device: for offline compilers that take one beside the DXIL (`larp
+/// translate` with `LARP_EMIT_DUMP` writes it as `<name>.rs.bin`).
+pub fn root_signature_blob(stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)]) -> Result<Vec<u8>, String> {
+    let mut params: Vec<D3D12_ROOT_PARAMETER1> = stages
+        .iter()
+        .map(|&(s, vis)| D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: super::USER_DATA_SPACE,
+                    Num32BitValues: s.user_data_dwords().max(1),
+                },
+            },
+            ShaderVisibility: vis,
+        })
+        .collect();
+    // By slot, then kind: 0 CBV, 1 SRV, 2 UAV.
+    let mut views: Vec<(u8, u8)> = stages
+        .iter()
+        .flat_map(|(s, _)| {
+            let cbvs = s.root_cbvs.iter().map(|&r| (r, 0));
+            let srvs = s.root_srvs.iter().map(|&r| (r, 1));
+            cbvs.chain(srvs).chain(s.root_uavs.iter().map(|&r| (r, 2)))
+        })
+        .collect();
+    views.sort_unstable();
+    views.dedup();
+    for (slot, kind) in views {
+        params.push(D3D12_ROOT_PARAMETER1 {
+            ParameterType: match kind {
+                1 => D3D12_ROOT_PARAMETER_TYPE_SRV,
+                2 => D3D12_ROOT_PARAMETER_TYPE_UAV,
+                _ => D3D12_ROOT_PARAMETER_TYPE_CBV,
+            },
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                    ShaderRegister: u32::from(slot),
+                    RegisterSpace: super::ROOT_CBV_SPACE,
+                    Flags: D3D12_ROOT_DESCRIPTOR_FLAG_NONE,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        });
+    }
+    let mut samplers = Vec::new();
+    for &(s, vis) in stages {
+        for (n, d) in s.static_samplers.iter().enumerate() {
+            let [u, v, w] = d.address.map(|a| D3D12_TEXTURE_ADDRESS_MODE(a as i32));
+            samplers.push(D3D12_STATIC_SAMPLER_DESC {
+                Filter: D3D12_FILTER(d.filter as i32),
+                AddressU: u,
+                AddressV: v,
+                AddressW: w,
+                MipLODBias: d.mip_lod_bias,
+                MaxAnisotropy: d.max_anisotropy,
+                ComparisonFunc: D3D12_COMPARISON_FUNC(d.comparison as i32),
+                BorderColor: D3D12_STATIC_BORDER_COLOR(d.border as i32),
+                MinLOD: d.min_lod,
+                MaxLOD: d.max_lod,
+                ShaderRegister: n as u32,
+                RegisterSpace: super::SAMPLER_SPACE,
+                ShaderVisibility: vis,
+            });
+        }
+    }
+    let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+        Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+        Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+            Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
+                NumParameters: params.len() as u32,
+                pParameters: params.as_ptr(),
+                NumStaticSamplers: samplers.len() as u32,
+                pStaticSamplers: samplers.as_ptr(),
+                Flags: D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
+                    | D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
+                    | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED,
+            },
+        },
+    };
+    // SAFETY: the description points at live arrays.
+    unsafe {
+        let mut blob = None;
+        let mut error = None;
+        D3D12SerializeVersionedRootSignature(&desc, &mut blob, Some(&mut error))
+            .map_err(err)?;
+        let blob: ID3DBlob = blob.ok_or("no root signature blob")?;
+        let bytes = std::slice::from_raw_parts(
+            blob.GetBufferPointer().cast::<u8>(),
+            blob.GetBufferSize(),
+        );
+        Ok(bytes.to_vec())
     }
 }
 

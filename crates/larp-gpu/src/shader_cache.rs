@@ -157,7 +157,7 @@ fn build_key(unset: &[&str]) -> [u8; 32] {
         u8::from(larp_shader::emit::join_edges()),
         u8::from(larp_shader::emit::mad64_carry_dwords()),
         u8::from(larp_shader::emit::i64_compare_dwords()),
-        u8::from(larp_shader::emit::rt_object_ray_matrix()),
+        u8::from(larp_shader::emit::amd_keep_latches()),
     ]);
     // And `LARP_NO_LIVE_QUADS` as this host takes it (on by default on AMD under Windows).
     key_no_live_quads(&mut hash, larp_shader::emit::no_live_quads_key().as_deref());
@@ -877,7 +877,7 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         "LARP_MESH_STRICT_TRI",
         "LARP_MERGE_TABLE_LOADS",
         "LARP_NATIVE_CLASS_TESTS",
-        "LARP_RT_OBJECT_RAY_MATRIX",
+        "LARP_AMD_KEEP_LATCHES",
     ];
     // (the switches a plain twin's key leaves out are all among them)
     assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);

@@ -1253,6 +1253,24 @@ thread_local! {
     pub(super) static TEST_LDS_WAVE_FENCE: std::cell::RefCell<Option<Vec<u64>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Programs whose loop latches stay as they are on AMD's compiler (`LARP_AMD_KEEP_LATCHES`,
+/// [`super::amd_keep_latches`]): no latch of theirs is folded into its loop's exit
+/// (`Lower::folded_latch`, `LARP_LOOP_EXIT`), so a lane at a loop's iteration limit returns from
+/// the program at the latch as before 1.4.1. What AMD's compiler refuses and the evidence: with
+/// the entries.
+const LATCHES_KEPT: &[u64] = include!("by_hash/latches_kept.rs");
+
+/// Whether program `h` keeps its loop latches ([`LATCHES_KEPT`]): listed, its rules on
+/// (`LARP_NATIVE_RULES`), on a host where `LARP_AMD_KEEP_LATCHES` holds.
+pub(super) fn latches_kept_of(h: u64) -> bool {
+    super::amd_keep_latches() && LATCHES_KEPT.contains(&h) && native(h)
+}
+
+/// Whether the program being emitted on this thread keeps its loop latches ([`latches_kept_of`]).
+pub(super) fn current_latches_kept() -> bool {
+    latches_kept_of(current_hash())
+}
+
 /// Whether program `h` gets the fences of [`LDS_WAVE_FENCE`]: `LARP_LDS_WAVE_FENCE` unset or
 /// an on word gives that list, `0` (or another off word, or empty) none; else the hashes
 /// between commas or spaces (16 hex digits, `0x` or not), `default` among them adding the list.
@@ -1520,6 +1538,11 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
     }
     if stripped_gone_of(h) {
         f.u64(6);
+        any = true;
+    }
+    // [`LATCHES_KEPT`] (`LARP_AMD_KEEP_LATCHES`, tag 16)
+    if latches_kept_of(h) {
+        f.u64(16);
         any = true;
     }
     // [`LDS_WAVE_FENCE`] (`LARP_LDS_WAVE_FENCE`, tag 15; 11 to 14 are the native rules)
@@ -2076,6 +2099,19 @@ mod tests {
         assert_eq!(texts(&ghosts, Some(&NO_LENS_FLARE[0]))[0], "s_mov_b64 s[48:49], 0");
     }
 
+    /// The programs that keep their loop latches on AMD's compiler ([`LATCHES_KEPT`]) are the
+    /// six ray-traced reflection V-buffer programs: each a ray-query site program with candidate
+    /// bodies, and no other program is listed.
+    #[test]
+    fn the_kept_latches_are_the_reflections_six() {
+        assert_eq!(LATCHES_KEPT.len(), 6);
+        for &h in LATCHES_KEPT {
+            assert!(super::super::sites::listed(h) && super::super::sites::has_bodies(h), "{h:016x}");
+        }
+        // (off on a host that is not AMD's, as in tests: nothing kept, no key tag)
+        assert!(!LATCHES_KEPT.iter().any(|&h| latches_kept_of(h)));
+    }
+
     /// Each program once per table: of a hash [`TABLE`], [`WHOLE`] or [`OWN_BARRIERS`] names
     /// twice only the first entry would be read, and a list that names one twice holds a copy
     /// meant for another program. ([`CODE`] may hold several stretches of one program's code.)
@@ -2083,7 +2119,7 @@ mod tests {
     /// depend on the order.
     #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 16] = [
+        let tables: [(&str, Vec<u64>); 17] = [
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("OWN_BARRIERS", OWN_BARRIERS.iter().map(|e| e.0).collect()),
@@ -2100,6 +2136,7 @@ mod tests {
             ("LOOP_LIMITS", LOOP_LIMITS.iter().map(|e| e.0).collect()),
             ("LOOPS_OPEN", LOOPS_OPEN.to_vec()),
             ("TILED_PAIRS", TILED_PAIRS.to_vec()),
+            ("LATCHES_KEPT", LATCHES_KEPT.to_vec()),
         ];
         for (name, table) in tables {
             let mut seen = std::collections::HashSet::new();
