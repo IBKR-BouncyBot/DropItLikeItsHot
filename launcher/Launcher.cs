@@ -31,7 +31,7 @@ using System.Windows.Forms;
 [assembly: AssemblyFileVersion("1.5.0.0")]
 // The release's label as players read it (the Play page, F10's header through larp.exe, the package's name and
 // BUILD.txt): the version and, for a playtest, its RC. scripts\package-testers.ps1 reads it and builds it into larp.exe.
-[assembly: AssemblyInformationalVersion("1.5 RC3")]
+[assembly: AssemblyInformationalVersion("1.5 RC4")]
 
 namespace Larp
 {

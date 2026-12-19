@@ -1371,3 +1371,10 @@ the two equal), the console question per value, no view switch.
 For 1.5's memory work, from a read of larp-more-better v0.2.5 (GPL-3.0-or-later): the count of the raw-address
 memory copies and the idle ones among them (`crates/larp-gpu/src/memory.rs` `held`, after its `held`) and the
 audio lock's reach to the audio's own buffers and threads were leads from it; written here by hand.
+
+For #442, from toussoul/larp branch `linux-amd-only`, commit a6acea8cb by thomas oussoul (GPL-3.0-or-later):
+`LARP_YOUNG_WAIT`, the wait for the submissions in the air before a view slot is made after host memory was made
+(`crates/larp-gpu/src/host/young.rs` `born`, `settle_young`, their comments in part theirs; the calls in `hostmem.rs`,
+`texheap.rs` and `descriptor/host.rs`). Ours: off by default, the wait before the slot's lock and never on the
+threads that land submissions, the texture heaps told by the allocator's heap bytes instead of a change to the
+allocator's C++ shim.

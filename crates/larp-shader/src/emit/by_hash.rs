@@ -1327,6 +1327,56 @@ fn resolve_volumetrics_whole() -> bool {
     *ON.get_or_init(|| dilih_core::switch::on("LARP_RESOLVE_VOLUMETRICS_WHOLE"))
 }
 
+/// CS_ProjDecalResolve_Vectorized and CS_ProjDecalResolve_Scalarized (64 x 1 x 1, one console
+/// wave an 8 x 8 pixel tile): the projected decals (blood, dirt and stains on characters and
+/// the ground) resolved into the picture, tile by tile. [`WHOLE`] names both
+/// [`Rule::ConsoleBranches`], which `emit` tries only after the forms it takes as exact, so
+/// where one of those takes, the rule's form never runs. 1.4.2 ran both from replacement
+/// files; 1.5 translates them. With 1.5, #438 on RicerBoy/DropItLikeItsHot shows 8 x 4-pixel
+/// blocks (12 x 6 at DLSS Quality's 1.5 x) on a screen grid, along the edges of stains and blood
+/// on clothes: half a tile, one host wave of 32 lanes, with the decal and half without, as the
+/// entries' comments say a half-wave's own wave-wide values would do. With `LARP_DECAL_WHOLE=1`
+/// both are tried in the rule's form first, before the forms `emit` takes as exact; where it
+/// does not take, the program goes on through its forms as without the switch. Off by default
+/// until a run compares the stains with it (`seq-mat438.sh`).
+const DECAL_RESOLVE: [u64; 2] = [0xc418_3d3c_bee2_8e8e, 0xe4a9_f58e_3acf_cf7b];
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`decal_whole`] whatever the environment says.
+    static TEST_DECAL_WHOLE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_DECAL_WHOLE` (read once; off unless `1`): see [`DECAL_RESOLVE`].
+fn decal_whole() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_DECAL_WHOLE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_DECAL_WHOLE"))
+}
+
+/// Whether the program with hash `h` takes its [`Rule::ConsoleBranches`] form before the forms
+/// `emit` takes as exact ([`DECAL_RESOLVE`], `LARP_DECAL_WHOLE`).
+fn console_branches_first_of(h: u64) -> bool {
+    DECAL_RESOLVE.contains(&h) && decal_whole() && rule_of(h) == Some(Rule::ConsoleBranches)
+}
+
+/// [`console_branches_first_of`] for the program in `c`.
+pub(super) fn console_branches_first(c: &Container) -> bool {
+    console_branches_first_of(hash(c))
+}
+
+/// One line for a program [`WHOLE`] (or a switch) names a form for, where the program's own
+/// first form took, not the rule's: `NATIVE-FORM <hash>: translated in its own form (not the
+/// rule's <rule>)`. With [`form_note`] the precompile log says the form of every such program.
+pub(super) fn own_form_note(c: &Container) {
+    if let Some(rule) = rule(c) {
+        eprintln!("NATIVE-FORM {:016x}: translated in its own form (not the rule's {rule:?})", hash(c));
+    }
+}
+
 /// [`rules_for`] of a program no table names.
 pub const NO_RULES: [u8; 32] = [0; 32];
 
@@ -1504,6 +1554,11 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
     if let Some(rule) = rule_of(h) {
         f.u64(3);
         f.u64(rule_code(rule));
+        any = true;
+    }
+    // `LARP_DECAL_WHOLE`: the rule's form first ([`DECAL_RESOLVE`])
+    if console_branches_first_of(h) {
+        f.u64(0x4445_4341_4c5f_5748); // "DECAL_WH"
         any = true;
     }
     // the lowering lists
@@ -2420,6 +2475,32 @@ mod tests {
             assert!(STRIPPED_GONE.contains(&h), "{h:016x}");
             assert!(!WHOLE.iter().any(|e| e.0 == h), "{h:016x}");
         }
+    }
+
+    /// `LARP_DECAL_WHOLE`: off, no program takes its rule's form first; on, the two decal resolve
+    /// programs (both [`Rule::ConsoleBranches`] in [`WHOLE`]) do, and no other program, not even
+    /// another of that rule; `LARP_NATIVE_RULES` leaving their rules out leaves this out too.
+    #[test]
+    fn decal_whole_puts_only_the_decal_resolves_rule_first() {
+        let before = TEST_DECAL_WHOLE.replace(Some(false));
+        for h in DECAL_RESOLVE {
+            assert_eq!(rule_of(h), Some(Rule::ConsoleBranches), "{h:016x}");
+            assert!(!console_branches_first_of(h), "{h:016x}");
+        }
+        TEST_DECAL_WHOLE.set(Some(true));
+        for h in DECAL_RESOLVE {
+            assert!(console_branches_first_of(h), "{h:016x}");
+            with_native_rules(NativeRules::None, || assert!(!console_branches_first_of(h), "{h:016x}"));
+            with_native_rules(NativeRules::Only(vec![format!("{h:016x}")]), || {
+                assert!(console_branches_first_of(h), "{h:016x}");
+            });
+        }
+        let others = WHOLE.iter().map(|e| e.0).filter(|h| !DECAL_RESOLVE.contains(h));
+        for h in others.chain([0, 0x1f1f_bd86_759b_3da2]) {
+            assert!(!console_branches_first_of(h), "{h:016x}");
+        }
+        assert!(WHOLE.iter().any(|e| e.1 == Rule::ConsoleBranches && !DECAL_RESOLVE.contains(&e.0)));
+        TEST_DECAL_WHOLE.set(before);
     }
 
     /// Runs `f` with `LARP_TILED_SHADOWS` on (`on`) or `0` on this thread.

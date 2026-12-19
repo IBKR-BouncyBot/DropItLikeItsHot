@@ -57,6 +57,13 @@ const LINE_EVERY: u64 = 600;
 const WINDOW: u64 = 1800;
 /// Seconds at the start the warnings leave out (caches fill).
 const SETTLE: u64 = 600;
+/// Seconds after the first look in the world that the settled slope leaves out
+/// ([`Watch::settled`]): the fill as the world streams in. #442's RX 7900 XT
+/// (RC3, driving): the card's use 10.4 GB a minute in, 11.6 GB at 6 minutes, 11.8
+/// GB at 10 to 12 minutes, the private bytes the same shape; the slope from the
+/// first look, +113 MB/min for the card and +185 for the private bytes, read as a
+/// leak that was not there.
+const FILL: u64 = 300;
 
 // Defaults from the 1.2.3 leak check (2026-12-07; RTX 5080 16 GB, 64 GB commit
 // limit, defaults, 49 minutes of continuous pans; run 20261207-050509-PERF-123-hour):
@@ -99,15 +106,17 @@ const NOTICE_EVERY: u64 = 600;
 const NOTICE: &str = "Memory running low - save and restart soon";
 
 /// The categories: the account's pools, then what follows in [`category`].
-const CATS: usize = POOLS.len() + 5;
+const CATS: usize = POOLS.len() + 7;
 
 fn category(i: usize) -> &'static str {
     match i.checked_sub(POOLS.len()) {
         None => POOLS[i].name(),
         Some(0) => "kept mip textures",
-        Some(1) => "free in the layer's heaps",
-        Some(2) => "card, in no pool (runtime, driver)",
-        Some(3) => "the layer's own allocations",
+        Some(1) => "free in the texture heaps",
+        Some(2) => "free in the layer's other card heaps",
+        Some(3) => "free in the layer's PC heaps",
+        Some(4) => "card, in no pool (runtime, driver)",
+        Some(5) => "the layer's own allocations",
         _ => "other private bytes (title, runtime, driver)",
     }
 }
@@ -128,6 +137,8 @@ struct Sample {
     acted: Acted,
     /// Empty texture heaps kept now.
     spares: u64,
+    /// Whether the player had been in the game world by the look.
+    world: bool,
 }
 
 /// What the layer did against the card's memory, for the lines: the kept
@@ -189,6 +200,24 @@ fn growth(first: &[u64; CATS], last: &[u64; CATS]) -> Vec<(usize, i64)> {
     let mut g: Vec<(usize, i64)> = (0..CATS).map(|i| (i, last[i] as i64 - first[i] as i64)).collect();
     g.sort_by_key(|&(_, d)| std::cmp::Reverse(d));
     g
+}
+
+/// The settled slopes (card, private; MB a minute) over `minutes`, in words;
+/// `None`: not yet ([`Watch::settled`]).
+fn settled_words(slopes: Option<[f64; 2]>, minutes: u64) -> String {
+    match slopes {
+        Some([card, private]) => format!(
+            "from {} minutes in the world on (over {minutes} minutes) the card's use {card:+.1} MB/min, private \
+             {private:+.1} MB/min",
+            FILL / 60
+        ),
+        None => format!("not {} minutes in the world yet (the caches fill): no settled slope", FILL / 60 + 2),
+    }
+}
+
+/// [`settled_words`] of the looks `w` ([`Watch::settled`]).
+fn settled_part(w: Option<&[Sample]>) -> String {
+    settled_words(w.map(Watch::slopes), w.map_or(0, |v| (v[v.len() - 1].at - v[0].at) / 60))
 }
 
 /// Fires once when a value passes its limit; armed again once it falls under
@@ -284,6 +313,15 @@ impl Watch {
         self.ring.iter().filter(|s| s.at >= from).copied().collect()
     }
 
+    /// The looks of the window ending at `now` that are [`FILL`] seconds or
+    /// more past the first look in the world, if two or more minutes apart:
+    /// what the slope of a session that settled is read from. `None` before.
+    fn settled(&self, now: u64) -> Option<Vec<Sample>> {
+        let entered = self.ring.iter().find(|s| s.world)?.at;
+        let w = self.since(now.saturating_sub(WINDOW).max(entered + FILL));
+        (w.len() >= 2 && w[w.len() - 1].at - w[0].at >= 120).then_some(w)
+    }
+
     /// Slopes of the card's use and the private bytes over `w`, MB a minute.
     fn slopes(w: &[Sample]) -> [f64; 2] {
         let card: Vec<(u64, u64)> = w.iter().map(|s| (s.at, s.card[1])).collect();
@@ -306,10 +344,11 @@ impl Watch {
             .take(3)
             .map(|(i, d)| format!("{} {:+}", category(i), d / (1 << 20)))
             .collect();
+        let settled = settled_part(self.settled(s.at).as_deref());
         Some(format!(
             "memory watch: the card's memory {} of a budget of {} MB ({}%), shared {} MB; private {} MB, working set {} MB; \
              commit {} of {} MB; over the last {} minutes the card's use {card:+.1} MB/min, private {private:+.1} MB/min; \
-             grew most (MB): {}; pipelines {} ({:+}); acted: {}; empty texture heaps kept {}",
+             {settled}; grew most (MB): {}; pipelines {} ({:+}); acted: {}; empty texture heaps kept {}{}",
             mb(s.card[1]),
             mb(s.card[0]),
             pct(s.card[1], s.card[0]),
@@ -324,6 +363,7 @@ impl Watch {
             s.pipelines as i64 - first.pipelines as i64,
             acted(&first.acted, &s.acted),
             s.spares,
+            crate::host::young_note().map_or(String::new(), |n| format!("; {n}")),
         ))
     }
 
@@ -405,7 +445,11 @@ const L_SLOPE_PRIVATE: usize = 8;
 const L_TRIMS: usize = 9;
 const L_WARNINGS: usize = 10;
 const L_NOTICES: usize = 11;
-static LAST: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+/// The settled slopes ([`Watch::settled`], f64 bits) and the minutes they span (0: none yet).
+const L_SETTLED_CARD: usize = 12;
+const L_SETTLED_PRIVATE: usize = 13;
+const L_SETTLED_MINUTES: usize = 14;
+static LAST: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
 
 /// The memory in one line, from the last look: at exit and in crash reports.
 /// The card's use, its budget and the private bytes at the last look; `None` before one.
@@ -423,19 +467,20 @@ pub(crate) fn commit_figures() -> Option<[u64; 3]> {
 fn summary() -> String {
     let cats = last_categories();
     let cats = if cats.is_empty() { String::new() } else { format!("; by category at the last look (MB): {cats}") };
-    format!("{}; {}{cats}", summary_memory(), crate::pipeline::release_note())
+    let young = crate::host::young_note().map_or(String::new(), |n| format!("; {n}"));
+    format!("{}; {}{young}{cats}", summary_memory(), crate::pipeline::release_note())
 }
 
 fn summary_memory() -> String {
-    let l: [u64; 12] = std::array::from_fn(|i| LAST[i].load(Relaxed));
+    let l: [u64; 15] = std::array::from_fn(|i| LAST[i].load(Relaxed));
     if l[L_MINUTES] == 0 {
         return "memory watch: no look yet".to_owned();
     }
     let mb = |b: u64| b >> 20;
     format!(
         "memory watch, last look: the card's memory {} of a budget of {} MB ({}%), shared {} MB; private {} MB; commit {} \
-         of {} MB; over the last 30 minutes the card's use {:+.1} MB/min, private {:+.1} MB/min; {} minutes watched, {} \
-         trims, {} warnings, {} low-memory notices; since the start {}",
+         of {} MB; over the last {} minutes (the start counted) the card's use {:+.1} MB/min, private {:+.1} MB/min; {}; \
+         {} minutes watched, {} trims, {} warnings, {} low-memory notices; since the start {}",
         mb(l[L_USED]),
         mb(l[L_BUDGET]),
         pct(l[L_USED], l[L_BUDGET]),
@@ -443,8 +488,14 @@ fn summary_memory() -> String {
         mb(l[L_PRIVATE]),
         mb(l[L_COMMIT]),
         mb(l[L_LIMIT]),
+        l[L_MINUTES].min(WINDOW / 60),
         f64::from_bits(l[L_SLOPE_CARD]),
         f64::from_bits(l[L_SLOPE_PRIVATE]),
+        settled_words(
+            (l[L_SETTLED_MINUTES] > 0)
+                .then(|| [f64::from_bits(l[L_SETTLED_CARD]), f64::from_bits(l[L_SETTLED_PRIVATE])]),
+            l[L_SETTLED_MINUTES]
+        ),
         l[L_MINUTES],
         l[L_TRIMS],
         l[L_WARNINGS],
@@ -556,6 +607,9 @@ fn run(mut w: Watch) {
         }
         let recent = w.since(s.at.saturating_sub(WINDOW));
         let [card, private] = Watch::slopes(&recent);
+        let settled = w.settled(s.at);
+        let [settled_card, settled_private] = settled.as_deref().map_or([0.0; 2], Watch::slopes);
+        let settled_minutes = settled.as_deref().map_or(0, |v| (v[v.len() - 1].at - v[0].at) / 60);
         // The budget Windows gives moves with other programs' use of the card: said when it moves 5% or more.
         let was = LAST[L_BUDGET].load(Relaxed);
         if was > 0 && s.card[0] > 0 && s.card[0].abs_diff(was) >= was / 20 {
@@ -571,6 +625,9 @@ fn run(mut w: Watch) {
             (L_MINUTES, s.at.div_ceil(60)),
             (L_SLOPE_CARD, card.to_bits()),
             (L_SLOPE_PRIVATE, private.to_bits()),
+            (L_SETTLED_CARD, settled_card.to_bits()),
+            (L_SETTLED_PRIVATE, settled_private.to_bits()),
+            (L_SETTLED_MINUTES, settled_minutes),
         ] {
             LAST[i].store(v, Relaxed);
         }
@@ -748,6 +805,7 @@ fn read(at: u64, kept: &mut u64) -> Sample {
         ],
     };
     s.spares = crate::texheap::blocks().map_or(0, |b| b[3]);
+    s.world = crate::capture::in_world();
     let a = crate::hostmem::now();
     if let Some(k) = crate::mips::kept_bytes_now() {
         *kept = k;
@@ -761,10 +819,12 @@ fn read(at: u64, kept: &mut u64) -> Sample {
     let n = POOLS.len();
     let ours = own_allocations();
     s.cats[n] = k;
-    s.cats[n + 1] = a.free[0] + a.free[1];
-    s.cats[n + 2] = s.card[1].saturating_sub(a.total(Place::Card));
-    s.cats[n + 3] = ours;
-    s.cats[n + 4] = s.private.saturating_sub(ours + a.total(Place::Pc));
+    s.cats[n + 1] = a.streamed_free;
+    s.cats[n + 2] = a.free[Place::Card as usize].saturating_sub(a.streamed_free);
+    s.cats[n + 3] = a.free[Place::Pc as usize];
+    s.cats[n + 4] = s.card[1].saturating_sub(a.total(Place::Card));
+    s.cats[n + 5] = ours;
+    s.cats[n + 6] = s.private.saturating_sub(ours + a.total(Place::Pc));
     s
 }
 
@@ -862,6 +922,33 @@ mod tests {
         assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), [10, 20, 30]);
         assert!(lines[2].1.contains("grew most (MB): title memory copies +290, bind scratch, tables +29"), "{}", lines[2].1);
         assert!(lines[2].1.contains("the card's use +1.0 MB/min"), "{}", lines[2].1);
+    }
+
+    #[test]
+    fn the_settled_slope_leaves_out_the_load_and_the_fill() {
+        // #442's shape: the menus at 2 GB, the world from minute 1 filling to 11.6 GB by
+        // minute 6, then flat; the slope from the first look reads as a leak.
+        let mut w = Watch::new(WARN_MB_MIN, TRIM_PCT);
+        let mut said = Vec::new();
+        for m in 0..=12u64 {
+            let used = match m {
+                0 => 2000,
+                1..=6 => 10400 + (m - 1) * 240,
+                _ => 11600 + (m - 6) * 2,
+            };
+            let mut s = sample(m * 60, used, 19652);
+            s.world = m >= 1;
+            w.push(s);
+            said.push(w.settled(s.at).map(|v| Watch::slopes(&v)[0]));
+        }
+        assert!(said[..8].iter().all(Option::is_none), "{said:?}");
+        let settled = said[12].expect("settled from minute 6 on");
+        assert!((settled - 2.0).abs() < 0.01, "{settled}");
+        let all = Watch::slopes(&w.since(0))[0];
+        assert!(all > 100.0, "{all}");
+        let words = settled_part(w.settled(12 * 60).as_deref());
+        assert!(words.contains("from 5 minutes in the world on (over 6 minutes) the card's use +2.0 MB/min"), "{words}");
+        assert!(settled_part(None).contains("no settled slope"));
     }
 
     #[test]

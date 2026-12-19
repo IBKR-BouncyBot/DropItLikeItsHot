@@ -252,6 +252,9 @@ pub(crate) fn texture(
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
+    // `LARP_YOUNG_WAIT`: the allocator's heap bytes before, to tell whether a heap was made for it
+    // (by this call or one beside it, either way memory at an address the card has not had).
+    let heaps_before = (crate::host::young_wait() != 0).then(|| heap_bytes(allocator));
     // SAFETY: the allocator and the device are live; `desc` is a whole
     // description the caller holds; the out pointers are ours.
     let made = if fast().1 {
@@ -297,6 +300,11 @@ pub(crate) fn texture(
         });
         return None;
     }
+    if let Some(before) = heaps_before
+        && (how & 3 == 2 || heap_bytes(allocator) > before)
+    {
+        crate::host::born(crate::host::BORN_TEXTURE_HEAP);
+    }
     match how & 3 {
         1 => crate::cardmem::add(crate::cardmem::PAST_TARGET, 1),
         2 => crate::cardmem::add(crate::cardmem::OWN_HEAP, 1),
@@ -318,6 +326,14 @@ pub(crate) fn texture(
 /// itself goes back to the system only when it is empty, so letting
 /// textures go lowers the second figure and, as a rule, not the card's
 /// memory in use.
+/// The bytes of the allocator's heaps (its own count, no pass over them).
+fn heap_bytes(allocator: &Allocator) -> u64 {
+    let (mut heaps, mut taken) = (0u64, 0u64);
+    // SAFETY: the allocator is live for the run; the out pointers are ours.
+    unsafe { larp_d3d12ma_bytes(allocator.0, &mut heaps, &mut taken) };
+    heaps
+}
+
 pub(crate) fn bytes() -> Option<[u64; 2]> {
     let allocator = ALLOCATOR.get()?.as_ref()?;
     let (mut heaps, mut taken) = (0u64, 0u64);

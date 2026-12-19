@@ -2,6 +2,18 @@
 
 ## dilih-stable 1.5 (unreleased)
 
+### Fixed
+
+- Blocky squares along the edges of dirt and stains on characters' clothing. A new option restores the
+  look from before: add `LARP_DECAL_WHOLE=1` in Settings > Advanced > Further switches (it will be on by
+  default in a later build once it is confirmed on a stained outfit).
+- Some AMD cards freezing after a while (black screen, "device removed" or an AMD driver timeout). A test
+  option, `LARP_YOUNG_WAIT=1` in Further switches, makes the card finish work already in flight before fresh
+  graphics memory is reused; please try it if you hit this. When a freeze does happen, more is now captured
+  about it, and the log notes when a raised Windows `TdrDelay` is hiding the card's reset.
+- When a game data file cannot be unpacked, the log line now names the file and counts how often it has
+  failed, so a damaged copy can be found quickly.
+
 ### Changed
 
 - **No replacement shader files.** The package no longer includes replacement shader files, and larp no longer
@@ -126,6 +138,11 @@
     shader translation, none of which changes what a shader computes.
   - `LARP_NATIVE_FAST=1` and `LARP_NATIVE_SPEED=exact` (or `all`): rules for the shaders that used to come from
     replacement files. Each changes only those shaders when it is turned on.
+  - `LARP_DECAL_WHOLE=1` (#438): stains, dirt and blood on clothes and skin with stair-stepped edges of small
+    blocks. The two shaders that draw these marks work on squares of 8 x 8 pixels, and on NVIDIA cards each half
+    of a square could decide on its own which marks it shows. With the switch both shaders are prepared so that the
+    whole square decides together, as on the console. Only these two shaders are prepared again. When shaders are
+    prepared, the log now also says for each shader with such a rule which form it took (`NATIVE-FORM` lines).
   - Live switches for comparing within one run: `LARP_TILED_CB_LOCAL_LIVE=0` (with `LARP_TILED_CB_LOCAL=1`),
     `LARP_LMB_PASSES_LIVE=0`.
 
@@ -150,6 +167,22 @@
   takes the newest one from the last 24 hours, with the Windows user name in it overwritten.
 - A crash report says whether the game was refused memory before it crashed ("out of memory for the title"), and
   such a refusal is now an error line in the log with the size asked for.
+- Memory lines: the memory watch's lines and a crash report give the memory's growth from 5 minutes in the world
+  on, besides the figure counted from the start, which took the loading and the first minutes of streaming in as
+  growth (#442: a session that had levelled off read as growing 100 MB a minute). The free space in larp's own
+  memory blocks is split into the texture blocks, the other blocks on the card and those in the PC's memory.
+- `LARP_YOUNG_WAIT=1` (off; for testing #442, AMD cards that reset during long drives): when larp has made new
+  memory on the card, it waits for the card's work already sent before it changes a view the game wrote, so that
+  work never looks at memory the driver has not set up for it yet. `2` also counts single buffers.
+- When the game stops because the graphics card stopped finishing its work, and Windows' GPU timeout (`TdrDelay`)
+  was raised by hand past 20 seconds, the log says so: the game's own hang watchdog then ends it before Windows
+  resets the card, so a bug report cannot hold what the card was doing. For such a report, remove `TdrDelay` and
+  `TdrDdiDelay` from the registry or add `LARP_TITLE_WATCHDOG=0`.
+- When the graphics card stops finishing its work, the log says so within 5 seconds and every 10 seconds after:
+  which of larp's two card queues it waits for and at what point, how far each queue got, whether Windows has
+  removed the card, and the work still on the card (the first time, with the shader programs of each piece of
+  work). A card that Windows has removed meanwhile now ends the game with the full crash report at once. Before,
+  such a wait said nothing until the game's own hang watchdog ended it.
 - Long sessions: every log has a line every 30 minutes with the memory of every kind larp counts (every minute with
   `LARP_MEM_STATS=1`), and a crash report lists them too, so a session that grew can be read back.
 - Long sessions: `tex-drops.tsv` (a row for every texture dropped from the cache) is no longer written by default; it

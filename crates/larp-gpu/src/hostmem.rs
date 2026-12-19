@@ -183,6 +183,12 @@ fn sub(pool: usize, place: usize, bytes: u64) {
 pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3D12Resource) {
     // SAFETY: a plain query of a live resource.
     let desc = unsafe { resource.GetDesc() };
+    // Memory at an address the card has not had (`LARP_YOUNG_WAIT`).
+    crate::host::born(if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
+        crate::host::BORN_BUFFER
+    } else {
+        crate::host::BORN_TEXTURE
+    });
     let bytes = if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
         desc.Width.next_multiple_of(64 << 10)
     } else {
@@ -198,12 +204,14 @@ pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3
 pub(crate) fn heap(pool: Pool, heap: &ID3D12Heap) {
     // SAFETY: a plain query of a live heap.
     let desc = unsafe { heap.GetDesc() };
+    crate::host::born(crate::host::BORN_HEAP);
     tag(heap, pool, place_of(&desc.Properties), desc.SizeInBytes);
 }
 
 /// A heap of `crate::heaps`' of `bytes` was made at `place`;
 /// [`heap_of_pieces_gone`] when it is released.
 pub(crate) fn heap_of_pieces(place: Place, bytes: u64) {
+    crate::host::born(crate::host::BORN_HEAP);
     HEAPS[place as usize].fetch_add(bytes, Ordering::Relaxed);
 }
 

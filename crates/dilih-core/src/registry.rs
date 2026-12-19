@@ -33,7 +33,7 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 826] = [
+pub static REGISTRY: [Switch; 828] = [
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),
@@ -171,6 +171,7 @@ pub static REGISTRY: [Switch; 826] = [
     sw("LARP_DARK_TITLE", Enum, "auto", "1|0|auto (trimmed; anything but 1 and 0: auto)", Startup, 0, "larp-hle", "The window's title bar: 1 always dark, 0 left alone, else it follows Windows' app theme"),
     sw("LARP_DATA_DIR", Path, "", "a folder; empty: as unset", Startup, 0, "larp-gpu", "The folder of saves and settings; here only: unset or empty means started without the launcher (data is seeded)"),
     sw("LARP_DAY_LENGTH", Enum, "1.0x (2 h)", "0.1x (12 min)|0.2x (24 min)|0.3x (36 min)|0.4x (48 min)|0.5x (1 h)|0.6x (1 h 12 min)|0.7x (1 h 24 min)|0.8x (1 h 36 min)|0.9x (1 h 48 min)|1.0x (2 h)|1.1x (2 h 12 min)|1.2x (2 h 24 min)|1.3x (2 h 36 min)|1.4x (2 h 48 min)|1.5x (3 h)|1.6x (3 h 12 min)|1.7x (3 h 24 min)|1.8x (3 h 36 min)|1.9x (3 h 48 min)|2.0x (4 h)", Startup, 0, "larp-game", "How long an in-game day lasts, as a multiple of the 2 hours of the game"),
+    sw("LARP_DECAL_WHOLE", Bool(Core), "0", "", Startup, 0, "larp-shader", "The projected decals' two resolve programs take their whole-wave form first on cards with 32-lane waves (test for #438)"),
     sw("LARP_DEEP_BARRIERS", Bool(CoreOn), "1", "", Startup, 0, "larp-gpu", "More barrier narrowing: buffered globals subsumed, read textures narrowed before dispatches; 0 turns it off"),
     sw("LARP_DEFER_LISTS", Enum, "0", "1|on|true|auto (trimmed, any case); anything else: off", Startup, 0, "larp-gpu", "1: the title's list calls are written down and made by threads of ours; auto: who translates is tried and chosen"),
     sw("LARP_DEFER_LISTS_THREADS", Int, "", "1..=32 clamped above; under 1 or unparseable: unset", Startup, 0, "larp-gpu", "Translating threads for LARP_DEFER_LISTS; unset: half the usable processors, at most 8"),
@@ -860,4 +861,5 @@ pub static REGISTRY: [Switch; 826] = [
     sw("LARP_XMA_REFILL", Bool(CoreOn), "1", "", Startup, 0, "larp-hle", "A voice whose input ran out plays on when the game refills it; 0 restarts it"),
     sw("LARP_XMA_RESCAN", Bool(CoreOn), "1", "", Startup, 0, "larp-hle", "A voice enabled during a decoding pass is taken into that pass; 0 leaves it to the next pass"),
     sw("LARP_XMA_STREAMS", Path, "", "a folder of *.xma files with their *.ctx", Startup, 0, "larp-formats", "Test only: a folder of saved XMA input buffers an ignored test walks and decodes"),
+    sw("LARP_YOUNG_WAIT", Enum, "0", "1|2 (trimmed); anything else: 0", Startup, 0, "larp-gpu", "1: before a view slot is made after a heap or committed texture was made, the submissions in the air are waited for; 2: committed buffers too; 0: off"),
 ];

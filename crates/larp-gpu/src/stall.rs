@@ -429,6 +429,7 @@ pub(crate) fn say(why: &str) {
     let taken = (TAKEN.load(Relaxed) as usize).min(SLOTS);
     let mut lines = Vec::new();
     let mut idle = 0;
+    let mut card_wait = 0u64;
     for s in &SLOT[..taken] {
         let what = Doing::from(s.what.load(Relaxed));
         match what {
@@ -437,6 +438,7 @@ pub(crate) fn say(why: &str) {
                 idle += 1;
                 continue;
             }
+            Doing::CardWait => card_wait = card_wait.max(now.saturating_sub(s.since.load(Relaxed))),
             _ => {}
         }
         let thread = s.thread.load(Relaxed);
@@ -483,5 +485,8 @@ pub(crate) fn say(why: &str) {
     tracing::warn!("{head}");
     for line in lines.iter().chain(&queues) {
         tracing::warn!("  stall: {line}");
+    }
+    if let Some(note) = crate::tdr::stall_note(card_wait / 1000, crate::tdr::Tdr::read().delay) {
+        tracing::warn!("  stall: {note}");
     }
 }

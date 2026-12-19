@@ -164,7 +164,8 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let id = store::FileId::of(&name, &file);
     let readers = readers::Readers::of(&file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, readers, id });
+    let file =
+        Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, readers, id, path: name.into() });
     put(out, file)
 }
 
@@ -294,6 +295,8 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    /// The path it was opened with, for the log.
+    path: Box<str>,
 }
 
 static FILE_VTABLE: Methods<8> = Methods([
@@ -1220,9 +1223,40 @@ extern "system" fn close(this: QueueRef) {
     close_lane(unsafe { &*this }.state.id);
 }
 
+/// The file a request reads, for the log: its path as the title opened it,
+/// or what stands in for one (a memory source; no file we can tell).
+fn source_name(request: &Request) -> &str {
+    if request.options & MEMORY_SOURCE != 0 {
+        return "(memory)";
+    }
+    match request.file_source() {
+        // SAFETY: a file object we created; the request holds a reference
+        // until it has run (`QueuedRequest`).
+        Some(file) => &unsafe { &*file }.state.path,
+        None => "(no file)",
+    }
+}
+
+/// Counts a failed request of `file`; how many of that file's requests have
+/// failed with it.
+fn count_failure(file: &str) -> u64 {
+    static FAILED: Mutex<BTreeMap<Box<str>, u64>> = Mutex::new(BTreeMap::new());
+    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(n) = failed.get_mut(file) {
+        *n += 1;
+        return *n;
+    }
+    failed.insert(file.into(), 1);
+    1
+}
+
 /// Says why a request failed; its result.
 fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
+    let file = source_name(request);
     tracing::warn!(
+        file,
+        // 1 on a file's first failure: the line to look for in a report.
+        file_failures = count_failure(file),
         options = format_args!("{:#x}", request.options),
         offset = request.offset,
         source_size = request.source_size,
@@ -2161,12 +2195,20 @@ mod queue_tests {
         let file = std::fs::File::open(&path).unwrap();
         let readers = readers::Readers::of(&file);
         let file: *mut Instance<File> =
-            Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, readers, id: None }).cast();
+            Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, readers, id: None, path: "test.bin".into() }).cast();
         // SAFETY: alive while the test holds a reference.
         let refs = || unsafe { &*file }.refs.load(Ordering::Acquire);
         let read = |options| Request { source: file.cast_const().cast(), ..test_req(16, options) };
         let mut queued = QueuedRequest::new(read(ZLIB));
         assert_eq!(refs(), 2);
+        // What a failure's log line names, and its count per file.
+        assert_eq!(source_name(&queued), "test.bin");
+        assert_eq!(source_name(&read(MEMORY_SOURCE)), "(memory)");
+        assert_eq!(source_name(&read(PAGE_DESTINATION)), "(no file)");
+        assert_eq!(source_name(&Request { source: std::ptr::null(), ..read(ZLIB) }), "(no file)");
+        assert_eq!(count_failure("synthetic-a.bin"), 1);
+        assert_eq!(count_failure("synthetic-b.bin"), 1);
+        assert_eq!(count_failure("synthetic-a.bin"), 2);
         drop(QueuedRequest::new(read(MEMORY_SOURCE)));
         drop(QueuedRequest::new(read(PAGE_DESTINATION)));
         assert_eq!(refs(), 2);
@@ -2194,7 +2236,7 @@ mod queue_tests {
         std::fs::write(&path, &bytes).unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let readers = readers::Readers::of(&file);
-        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, readers, id: None });
+        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, readers, id: None, path: "test.bin".into() });
         let file = file as usize; // shared by the threads; released at the end
         let scheduler = scheduler().unwrap();
         let staging = std::mem::replace(&mut scheduler.lock().staging, 2 * LEN as u64 + 1);

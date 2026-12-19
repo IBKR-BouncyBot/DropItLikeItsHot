@@ -4442,6 +4442,7 @@ pub(crate) fn late() -> bool {
     *ON.get_or_init(|| !dilih_core::switch::on("LARP_GPU_TIMING"))
 }
 
+
 /// Told when something joins [`LINE`], for the thread that lands flights
 /// ([`late`]); [`LINE_MOVED`] stays the word for the thread that looks at
 /// what queues hold.
@@ -6400,7 +6401,7 @@ fn relay_worker() {
                 // SAFETY: the flight's queue's fence and this thread's event.
                 let waited = unsafe {
                     host.fences[queue].SetEventOnCompletion(target, event).map(|()| {
-                        wait_card(event, "the relay");
+                        relay_wait_card(host, event, queue, target);
                     })
                 };
                 if waited.is_err() {
@@ -13751,6 +13752,12 @@ pub use window_mode::{alt_enter, cursor_free};
 /// `LARP_CARD_WAIT=report|1` (cnf-extras): timed, sliced card waits with a removed-device check and a bound.
 #[cfg_attr(feature = "diagnostics", allow(dead_code))]
 mod cardwait;
+/// `LARP_YOUNG_WAIT` (#442).
+mod young;
+pub(crate) use young::{BORN_BUFFER, BORN_HEAP, BORN_TEXTURE, BORN_TEXTURE_HEAP, born, settle_young, young_note, young_wait};
+/// The relay's watched wait for the card (#442).
+mod relaywatch;
+use relaywatch::relay_wait_card;
 /// `LARP_COPY_SCATTER`: the fed heap's copies as dispatches.
 pub(crate) mod scatter;
 /// `LARP_COPY_PARALLEL`: large runs of copy-queue copies recorded on four threads (PR #272).

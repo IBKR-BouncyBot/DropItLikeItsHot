@@ -1407,7 +1407,24 @@ fn emit_forms(
         // The retry must start with the needs from its own lowering.
         lower::take_needs();
     }
+    // `LARP_DECAL_WHOLE=1` (the projected decals' resolve programs, `by_hash::DECAL_RESOLVE`):
+    // the form of their rule, [`by_hash::Rule::ConsoleBranches`], before their own form, which
+    // would otherwise take first and leave the rule's form untried. Where it does not take, the
+    // program goes on through its forms as without the switch.
+    let wave32_cs = native.stage == HwStage::Cs && native.wave64 && host_uses_wave32();
+    if wave32_cs && by_hash::console_branches_first(c) {
+        let first = lower::with_console_branches(|| widen(c, native, p, true));
+        if matches!(&first, Ok((_, wave)) if *wave != Some(64)) {
+            by_hash::form_note(c, by_hash::Rule::ConsoleBranches);
+            return first.map(|(shader, _)| shader);
+        }
+        lower::take_needs();
+    }
     let original = emit_program(c, native, p, st, io, res);
+    if wave32_cs && matches!(&original, Ok((_, wave)) if *wave != Some(64)) {
+        // (the precompile log says the form of every program a rule names a form for)
+        by_hash::own_form_note(c);
+    }
     // A console wave64 compute program on a host that runs the console's waves (64 lanes,
     // AMD) refused where not every lane runs: once more without its early-outs, then
     // without its skips, as the 32-lane forms below do. Both forms are the program as it
@@ -1529,6 +1546,7 @@ fn emit_forms(
                 if by_hash::rule(c) == Some(by_hash::Rule::ConsoleBranches) {
                     let again = lower::with_console_branches(|| widen(c, native, p, true));
                     if done(&again) {
+                        by_hash::form_note(c, by_hash::Rule::ConsoleBranches);
                         return again.map(|(shader, _)| shader);
                     }
                 }

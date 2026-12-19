@@ -1740,6 +1740,10 @@ impl HostHeap {
             }
             return None;
         }
+        // `LARP_YOUNG_WAIT` (off by default): host memory made since the last wait, so the
+        // submissions in the air are waited for before the slot changes under them. Before the
+        // slot's lock: the thread that lands them releases what they held.
+        crate::host::settle_young();
         // `LARP_BUFFER_AHEAD`: a draw's making, for its buffer fetches' account. Off: none.
         let _drawing = if for_draw { crate::bufahead::drawing() } else { None };
         let stripe = &self.made_locks[self.stripes.at(index)].0;
