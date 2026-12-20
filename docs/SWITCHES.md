@@ -3344,6 +3344,7 @@ read alike; what changed for which is in `docs/dev/SWITCH-QUIRKS.md`.
 | `LARP_KEYDUMP_OUT` | Path | - | a file | at start | larp-gpu | Test tool only: the file the keydump tool writes |
 | `LARP_KEY_QUARANTINE` | on/off | 0 | - | at start | larp-hle | A key held when a menu, the pause screen or the map closes is kept from the game until it is let go |
 | `LARP_LAMP_SHADOW_FIX` | on/off | 1 | - | at start | larp-shader | The ray-traced lamp shadows' atlas holds the visibility itself, the denoisers store a mean (rules of the nine atlas programs), with the shadow atlas layout on; 0 turns it off |
+| `LARP_LANE_PAIRS_LDS` | on/off | 1 | - | by the translation (in the shader cache's key) | larp-shader | Console wave64 compute programs with group memory and group barriers of their own may run as lane pairs (two console lanes to a host thread) where a speed rule asks for that form; 0 turns it off |
 | `LARP_LAUNCHER_DIR` | Path | - | a folder; empty: as unset | at start | larp | The own folder of the launcher, where larp zip-logs looks for its logs; unset: the one under LOCALAPPDATA |
 | `LARP_LAZY_TOUCH` | on/off | 0 | - | at start | larp-gpu | What the lists of a flight touch is worked out only when the other host queue asks |
 | `LARP_LDS_ONE_HALF` | on/off | 1 | - | by the translation (in the shader cache's key) | larp-shader | The meeting before an LDS write is left out where only one half of the console wave touched LDS; 0: off |
@@ -3585,6 +3586,7 @@ read alike; what changed for which is in `docs/dev/SWITCH-QUIRKS.md`.
 | `LARP_RR_HOLD` | on/off | 1 | - | at start | larp-gpu | Frames without guides or camera are evaluated on the last held ones, no new feature made; 0 turns it off |
 | `LARP_RR_RT_BLEND` | Float | - | below 0.999, clamped to 0..=0.99; 0.999 or more, or not finite: off | at start | larp-shader | Caps the history weight of the opaque reflections' temporal resolve; unset or 1: the game's own |
 | `LARP_RR_SPECULAR` | Enum | hitdist | hitdist\|1\|0\|off | at start | larp-gpu | Ray reconstruction gets the specular hit distance of the reflections; 0 or off: off; other words: off, warned |
+| `LARP_RT_BLAS_VALID` | on/off | 0 | - | at start | larp-gpu | 1: top levels name only bottom levels built by the time they run (else the last place built, else none), their memory is held a few frames past the top level, bottom-level builds wait for every shader stage, top-level updates are full builds; a line once a minute (AMD device-removed guard) |
 | `LARP_RT_COUNTS` | Enum | card | host | at start | larp-gpu | host (any case): the ray-tracing counts buffer is made in system memory the CPU maps; else card memory |
 | `LARP_RT_ENHANCED_BARRIERS` | on/off | 1 | - | at start | larp-gpu | The barriers of the ray-tracing builds are scoped enhanced barriers; 0 turns it off |
 | `LARP_RT_FAST_TRACE` | Int | 0 | 0..=4 clamped | at start | larp-gpu | Build-flag mode of the host ray-tracing structures: 0 the title flags, 1 to 4 fast trace or fast build (dev) |

@@ -33,7 +33,7 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 838] = [
+pub static REGISTRY: [Switch; 840] = [
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),
@@ -415,6 +415,7 @@ pub static REGISTRY: [Switch; 838] = [
     sw("LARP_KEYDUMP_OUT", Path, "", "a file", Startup, 0, "larp-gpu", "Test tool only: the file the keydump tool writes"),
     sw("LARP_KEY_QUARANTINE", Bool(Core), "0", "", Startup, 0, "larp-hle", "A key held when a menu, the pause screen or the map closes is kept from the game until it is let go"),
     sw("LARP_LAMP_SHADOW_FIX", Bool(CoreOn), "1", "", Startup, 0, "larp-shader", "The ray-traced lamp shadows' atlas holds the visibility itself, the denoisers store a mean (rules of the nine atlas programs), with the shadow atlas layout on; 0 turns it off"),
+    sw("LARP_LANE_PAIRS_LDS", Bool(CoreOn), "1", "", Translate, 76, "larp-shader", "Console wave64 compute programs with group memory and group barriers of their own may run as lane pairs (two console lanes to a host thread) where a speed rule asks for that form; 0 turns it off"),
     sw("LARP_LAUNCHER_DIR", Path, "", "a folder; empty: as unset", Startup, 0, "larp", "The own folder of the launcher, where larp zip-logs looks for its logs; unset: the one under LOCALAPPDATA"),
     sw("LARP_LAZY_TOUCH", Bool(Core), "0", "", Startup, 0, "larp-gpu", "What the lists of a flight touch is worked out only when the other host queue asks"),
     sw("LARP_LDS_ONE_HALF", Bool(CoreOn), "1", "", Translate, 21, "larp-shader", "The meeting before an LDS write is left out where only one half of the console wave touched LDS; 0: off"),
@@ -656,6 +657,7 @@ pub static REGISTRY: [Switch; 838] = [
     sw("LARP_RR_HOLD", Bool(CoreOn), "1", "", Startup, 0, "larp-gpu", "Frames without guides or camera are evaluated on the last held ones, no new feature made; 0 turns it off"),
     sw("LARP_RR_RT_BLEND", Float, "", "below 0.999, clamped to 0..=0.99; 0.999 or more, or not finite: off", Startup, 0, "larp-shader", "Caps the history weight of the opaque reflections' temporal resolve; unset or 1: the game's own"),
     sw("LARP_RR_SPECULAR", Enum, "hitdist", "hitdist|1|0|off", Startup, 0, "larp-gpu", "Ray reconstruction gets the specular hit distance of the reflections; 0 or off: off; other words: off, warned"),
+    sw("LARP_RT_BLAS_VALID", Bool(Core), "0", "", Startup, 0, "larp-gpu", "1: top levels name only bottom levels built by the time they run (else the last place built, else none), their memory is held a few frames past the top level, bottom-level builds wait for every shader stage, top-level updates are full builds; a line once a minute (AMD device-removed guard)"),
     sw("LARP_RT_COUNTS", Enum, "card", "host", Startup, 0, "larp-gpu", "host (any case): the ray-tracing counts buffer is made in system memory the CPU maps; else card memory"),
     sw("LARP_RT_ENHANCED_BARRIERS", Bool(CoreOn), "1", "", Startup, 0, "larp-gpu", "The barriers of the ray-tracing builds are scoped enhanced barriers; 0 turns it off"),
     sw("LARP_RT_FAST_TRACE", Int, "0", "0..=4 clamped", Startup, 0, "larp-gpu", "Build-flag mode of the host ray-tracing structures: 0 the title flags, 1 to 4 fast trace or fast build (dev)"),

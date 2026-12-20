@@ -675,6 +675,26 @@ pub fn gfx_table_roots() -> bool {
     *ON.get_or_init(|| dilih_core::switch::on("LARP_GFX_TABLE_ROOTS"))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_LANE_PAIRS_LDS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_LANE_PAIRS_LDS` (on by default since 1.5 RC6, `=0` turns it off; read once): lane pairs ([`lane_pairs`], two console
+/// lanes to a host thread) also take a console wave64 compute program with group memory and
+/// group barriers of its own (`bitcode/pairs.rs`), as the speed rules' `LanePairs` entries ask
+/// for the raster classification programs and `CS_TV_Tiled`; without it those go on to their
+/// stripped forms, which run every lane through the skips the console takes. Exact where it
+/// takes. Part of the translation: in [`crate::SWITCHES`], so the shader cache keys on it.
+pub fn lane_pairs_lds() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_LANE_PAIRS_LDS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_LANE_PAIRS_LDS"))
+}
+
 /// `LARP_LEGACY_SWEEP=1` (off by default; read once): the clean-up pass
 /// `bitcode::opt::LEGACY_SWEEP` (`opt/lmb/flm3.rs`, `sweep_legacy_mul_guards`): at the end of
 /// the clean-up the legacy multiplies' guards are asked again whether their factors are finite,
@@ -1468,6 +1488,13 @@ fn emit_forms(
                 if matches!(&paired, Ok((_, wave)) if *wave != Some(64)) {
                     by_hash::form_note(c, by_hash::Rule::LanePairs);
                     return paired.map(|(shader, _)| shader);
+                }
+                // (`LARP_LANE_PAIRS_LDS`: the precompile log says why the rule's form did not take)
+                if lane_pairs_lds() {
+                    match &paired {
+                        Err(e) => eprintln!("NATIVE-FORM {:016x}: LanePairs refused: {e}", by_hash::hash(c)),
+                        Ok(_) => eprintln!("NATIVE-FORM {:016x}: LanePairs refused: still needs waves of 64", by_hash::hash(c)),
+                    }
                 }
                 lower::take_needs();
             }

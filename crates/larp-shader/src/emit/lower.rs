@@ -1436,6 +1436,10 @@ mod firecount_tests;
 mod lds_fence_tests;
 
 #[cfg(test)]
+#[path = "lane_pairs_lds_tests.rs"]
+mod lane_pairs_lds_tests;
+
+#[cfg(test)]
 #[path = "passes_golden_tests.rs"]
 mod passes_golden_tests;
 
@@ -7260,14 +7264,15 @@ impl<'a> Lower<'a> {
             }
         }
         // a console wave that runs as one host wave, in one of `by_hash::LDS_WAVE_FENCE`'s
-        // programs (`LARP_LDS_WAVE_FENCE`)
+        // programs (`LARP_LDS_WAVE_FENCE`), or as lane pairs with group memory
+        // (`LARP_LANE_PAIRS_LDS`)
         let lds_wave_fence = !self.split_lds
             && self.x.native.stage == HwStage::Cs
             && self.s.threads.is_some()
             && self.s.lds_dwords > 0
             && matches!(inst.fields, Fields::Ds { .. })
             && !(name.starts_with("ds_swizzle") || name.contains("permute"))
-            && super::by_hash::current_lds_wave_fence();
+            && (super::by_hash::current_lds_wave_fence() || LANE_PAIRS.get() && super::lane_pairs_lds());
         if live.is_none() || lds_barrier || lds_wave_fence {
             self.close_span();
         }

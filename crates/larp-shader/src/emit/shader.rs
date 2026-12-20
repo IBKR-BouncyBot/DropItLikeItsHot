@@ -503,19 +503,28 @@ impl Shader {
     /// width that is a multiple of the wave size, so the host fills its waves). A group of
     /// several console waves gets one dword of group memory, from which its host waves take
     /// their console wave's number behind a group barrier of `mode` in the entry block.
+    /// With `LARP_LANE_PAIRS_LDS` ([`super::lane_pairs_lds`]) a program with group memory and
+    /// group barriers of its own is taken too: that dword goes behind the program's own.
     pub fn pair_lanes(&mut self, mode: u32) -> Result<(), &'static str> {
+        let memory = super::lane_pairs_lds();
         let threads = self.threads.map(|t| t.iter().product::<u32>());
+        let own_lds = self.lds_dwords != 0 || self.lds.is_some();
         let group = match (threads, self.wave_size, self.mesh) {
-            (Some(g), Some(64), None) if g % 64 == 0 && self.lds_dwords == 0 && self.lds.is_none() => g,
+            // (32 KiB of group memory at most, the counter's dword with it)
+            (Some(g), Some(64), None) if g % 64 == 0 && (!own_lds || memory && self.lds_dwords < 8191) => g,
             _ => return Err("lane pairs: not a compute program of whole 64-lane waves without group memory"),
         };
         let counter = if group > 64 {
-            self.lds_dwords = 1;
-            Some((self.lds(), 0, mode))
+            // (0 without group memory of the program's own: the one dword, as before)
+            let slot = self.lds_dwords;
+            self.lds_dwords += 1;
+            let lds = self.lds();
+            self.sync_lds_size();
+            Some((lds, slot, mode))
         } else {
             None
         };
-        self.m.pair_lanes(counter)?;
+        self.m.pair_lanes(counter, memory)?;
         self.threads = Some([group / 2, 1, 1]);
         self.wave_size = Some(32);
         self.flags |= flags::WAVE_OPS;

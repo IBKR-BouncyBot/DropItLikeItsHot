@@ -216,13 +216,14 @@ fn key_value(
 
 /// The on/off switches of the key that are on by default and keyed by whether they are on
 /// ([`key_value`]), not by the environment's text.
-const KEYED_IN_FORCE: [&str; 6] = [
+const KEYED_IN_FORCE: [&str; 7] = [
     "LARP_TILED_CB_LOCAL",
     "LARP_LMB_FLM3",
     "LARP_LMB_FLM3_CLASS",
     "LARP_LMB_GUARD_SELECTS",
     "LARP_SHIFTED_RAW",
     "LARP_CS_CONST_ROOTS",
+    "LARP_LANE_PAIRS_LDS",
 ];
 
 /// The part of [`build`]'s key for the switches a translation reads: each of `names`, in
@@ -909,6 +910,7 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         "LARP_CS_CONST_ROOTS",
         "LARP_CS_TABLE_ROOTS",
         "LARP_GFX_TABLE_ROOTS",
+        "LARP_LANE_PAIRS_LDS",
     ];
     // (the switches a plain twin's key leaves out are all among them)
     assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);
@@ -954,7 +956,8 @@ fn a_twins_key_is_the_key_without_its_switches() {
     let lmb: &[&str] = &larp_shader::emit::LMB_SWITCHES;
     // The switches on by default, turned off: the environment every twin's key is compared in
     // but for its own switches.
-    const OFF: [(&str, &str); 7] = [
+    const OFF: [(&str, &str); 8] = [
+        ("LARP_LANE_PAIRS_LDS", "0"),
         ("LARP_CS_CONST_ROOTS", "0"),
         ("LARP_TILED_CB_LOCAL", "0"),
         ("LARP_LMB_FLM3", "0"),

@@ -40,4 +40,23 @@
     // for dark blocks (`stripped_gone.rs`); here a fault would show as wrong lighting tiles.
     (0xb8f3_f797_9d6b_bc50, Speed::Form(Rule::LanePairs), true),
     (0xeae3_498e_6553_afa8, Speed::Form(Rule::LanePairs), true),
+    // These two have group memory and group barriers of their own, which lane pairs take only
+    // with `LARP_LANE_PAIRS_LDS` (`bitcode/pairs.rs`); without it the form is refused and they
+    // go on as above. CS_TV_Tiled (1,024 threads, group memory, in `STRIPPED_GONE` as wave-wide
+    // branches: every lane walks the skips the console takes, 0.12 ms a frame at the bench
+    // where larp-more-better v0.4.1 takes under 0.01) the same way: as the console runs it,
+    // where the form takes. Exact.
+    (0x5dc3_b259_8662_2949, Speed::Form(Rule::LanePairs), true),
+    // The particle emitters on models (`emit_loops.rs`, issue #409's fire): one console wave of
+    // 64 lanes a group, here two host waves of 32 that meet in group memory, and some walks of
+    // their outer work loop never see its end vote (`LARP_EMIT_FIX` bounds them). As lane pairs
+    // (with `LARP_LANE_PAIRS_LDS`) the console wave is one host wave: the vote, the atomic adds
+    // on the group's work counters and the first lane's picks are that wave's own, as on the
+    // console, with no exchange between halves. Exact where it takes.
+    (0x18d9_57e6_2926_ed3e, Speed::Form(Rule::LanePairs), true),
+    (0x407e_ca66_9212_d400, Speed::Form(Rule::LanePairs), true),
+    (0x57f1_b81d_e55c_2842, Speed::Form(Rule::LanePairs), true),
+    (0x5e3d_d99e_0f06_7aee, Speed::Form(Rule::LanePairs), true),
+    (0x9fe7_1156_6bec_0d0a, Speed::Form(Rule::LanePairs), true),
+    (0xae0d_eeaf_e219_c15c, Speed::Form(Rule::LanePairs), true),
 ]

@@ -2,6 +2,16 @@
 
 ## dilih-stable 1.5 (unreleased)
 
+### New in RC6
+
+- Some AMD cards stopping with "device removed" while ray tracing is on (#444, #442). A test option,
+  `LARP_RT_BLAS_VALID=1` in Settings > Advanced > Further switches, makes sure the ray-tracing structures are only
+  used once they are built, and includes the RC5 test option `LARP_RT_TLAS_GUARD`. If your AMD card crashes with ray
+  tracing on, please try it and tell us in the issue; when it catches something, the log says so once a minute.
+- Graphics internals update: some of the game's compute shaders that share memory within a group are prepared in a
+  new form. It is on by default; `LARP_LANE_PAIRS_LDS=0` in Further switches turns it off. The first start after the
+  update prepares the shaders again.
+
 ### Fixed
 
 - Blocky squares along the edges of dirt and stains on characters' clothing. A new option restores the

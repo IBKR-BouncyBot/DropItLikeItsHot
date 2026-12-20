@@ -114,12 +114,17 @@ mod cache;
 /// `LARP_RT_REHYDRATE_SLIM` (rehydrated structures compacted, copies of positions nothing reads
 /// left out; off by default).
 mod slim;
+/// `LARP_RT_BLAS_VALID` (top levels name only bottom levels built when they run; issue #444; off
+/// by default).
+mod valid;
 
 /// The per-frame line of [`cache`] (every build; only with its switch), the 5 s line of
-/// [`slim`] (only with its switch), and of `LARP_ASYNC_RT_BUILD` (set at all).
+/// [`slim`] (only with its switch), the minute line of [`valid`] (only with its switch), and of
+/// `LARP_ASYNC_RT_BUILD` (set at all).
 pub(crate) fn log_switches(frames: f64) {
     cache::log(frames);
     slim::log();
+    valid::log();
     let [sent, waited, inline, same, full] = ASIDE.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
     let Some(on) = async_mode() else { return };
     let f = |n: u64| n as f64 / frames.max(1.0);
@@ -990,6 +995,69 @@ struct Structure {
     /// #5464); a copy keeps its source's. `None`: not known, only the level and `ALLOW_UPDATE`
     /// are checked, as without the switch.
     built_as: Option<(u32, u64)>,
+    /// With `LARP_RT_BLAS_VALID=1`: whether its place is built by the time work recorded now
+    /// runs ([`valid`]): a top level that reads a bottom level, a trace that binds a top level
+    /// ([`structure`]). `None`: known built, or the switch off.
+    track: Option<Arc<valid::Track<Kept>>>,
+}
+
+/// What keeps the memory of a bottom level's place ([`valid::Version`]): its buffer, its
+/// range of a slab or span of a reserved block, its copy of positions.
+#[derive(Clone)]
+struct Kept {
+    resource: ID3D12Resource,
+    lease: Option<Arc<Lease>>,
+    span: Option<Arc<Span>>,
+    range: Option<Arc<Range>>,
+}
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Kept {}
+// SAFETY: as above.
+unsafe impl Sync for Kept {}
+
+impl Kept {
+    fn of(s: &Structure) -> Kept {
+        Kept { resource: s.resource.clone(), lease: s.lease.clone(), span: s.span.clone(), range: s.range.clone() }
+    }
+}
+
+/// A top level's holds and memory kept past its record (`LARP_RT_BLAS_VALID`, [`valid::bury`]).
+struct Buried(
+    #[allow(dead_code)] Option<Arc<Holds>>,
+    #[allow(dead_code)] Option<Arc<Vec<Arc<Range>>>>,
+    #[allow(dead_code)] Option<Arc<Range>>,
+    #[allow(dead_code)] Option<Arc<Span>>,
+    #[allow(dead_code)] ID3D12Resource,
+);
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Buried {}
+
+/// With `LARP_RT_BLAS_VALID=1`, a top level's record replaced or ended: what it holds is kept
+/// [`valid::HOLD_FRAMES`] frames, for lists recorded before its build that trace it.
+fn bury_top(old: &mut Structure) {
+    if old.top && valid::on() {
+        valid::bury(Box::new(Buried(old.holds.take(), old.ranges.take(), old.range.take(), old.span.take(), old.resource.clone())));
+    }
+}
+
+/// The track of a structure of level `top` written (`write`, marked `mark`) at card address
+/// `gpu` for the name `at` of `m`, with `LARP_RT_BLAS_VALID=1` ([`valid::Track::next`]).
+fn track_of(
+    m: &BTreeMap<u64, Structure>,
+    at: u64,
+    top: bool,
+    gpu: u64,
+    write: valid::Write,
+    mark: &Arc<valid::Mark>,
+) -> Arc<valid::Track<Kept>> {
+    let built = valid::Track::built();
+    let old = m.get(&at).filter(|s| s.top == top).map(|s| (s.track.as_deref().unwrap_or(&built), s.gpu, Kept::of(s)));
+    Arc::new(valid::Track::next(old, gpu, write, mark.clone()))
+}
+
+/// The list `l` as a [`valid::Mark`] names it.
+fn list_key(l: &HostList) -> valid::ListKey {
+    (std::ptr::from_ref(l) as usize, l.id())
 }
 
 impl Structure {
@@ -1110,18 +1178,27 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
     if !s.top {
         crate::rtbuilds::bottom_changed();
     }
-    let old = m.insert(at, s);
-    if new != old.as_ref().and_then(bottom) {
+    // (`LARP_RT_BLAS_VALID`: a bottom level whose place is not built yet makes the table again,
+    // so the next top level checks it at its submission)
+    let unbuilt = !s.top && s.track.as_ref().is_some_and(|t| !t.built_here());
+    let mut old = m.insert(at, s);
+    if unbuilt || new != old.as_ref().and_then(bottom) {
         BOTTOMS.fetch_add(1, Ordering::Relaxed);
+    }
+    if let Some(o) = old.as_mut() {
+        bury_top(o);
     }
 }
 
 /// Takes the structure mapped at `at` out.
 fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
-    let old = m.remove(&at);
+    let mut old = m.remove(&at);
     if old.as_ref().is_some_and(|s| !s.top) {
         crate::rtbuilds::bottom_changed();
         BOTTOMS.fetch_add(1, Ordering::Relaxed);
+    }
+    if let Some(o) = old.as_mut() {
+        bury_top(o);
     }
     old
 }
@@ -1136,6 +1213,37 @@ struct Live {
     offsets: Vec<u32>,
     holds: Arc<Holds>,
     ranges: Arc<Vec<Arc<Range>>>,
+    /// `LARP_RT_BLAS_VALID=1`: the entries whose place was not built when the table was made,
+    /// checked again at the submission of each top level's list ([`valid::decide`]); what
+    /// keeps their prior places is in `holds` and `ranges`.
+    checks: Arc<Vec<valid::Check<Kept>>>,
+}
+
+/// `LARP_RT_BLAS_VALID=1`: entry `index` of a table being made for the bottom level `name`
+/// with `track`, a [`valid::Check`] into `checks` when its place is not built now, with what
+/// keeps its prior place put into the table's holds.
+#[allow(clippy::too_many_arguments)]
+fn check_entry(
+    index: usize,
+    name: u64,
+    track: Option<&Arc<valid::Track<Kept>>>,
+    checks: &mut Vec<valid::Check<Kept>>,
+    buffers: &mut Vec<ID3D12Resource>,
+    leases: &mut Vec<Arc<Lease>>,
+    spans: &mut Vec<Arc<Span>>,
+    ranges: &mut Vec<Arc<Range>>,
+) {
+    let Some(track) = track else { return };
+    if track.pick() == valid::Pick::Here {
+        return;
+    }
+    if let Some(p) = track.prior() {
+        buffers.push(p.keep.resource.clone());
+        leases.extend(p.keep.lease.clone());
+        spans.extend(p.keep.span.clone());
+        ranges.extend(p.keep.range.clone());
+    }
+    checks.push(valid::Check { index: index as u32, name, track: track.clone() });
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Live {}
@@ -1156,7 +1264,10 @@ fn live() -> Arc<Live> {
         return live_lean(&mut kept);
     }
     #[allow(clippy::type_complexity)]
-    let (at, live): (u64, Vec<(u64, u64, ID3D12Resource, Option<Arc<Range>>, Option<Arc<Lease>>, Option<Arc<Span>>)>) = {
+    let (at, live): (
+        u64,
+        Vec<(u64, u64, ID3D12Resource, Option<Arc<Range>>, Option<Arc<Lease>>, Option<Arc<Span>>, Option<Arc<valid::Track<Kept>>>)>,
+    ) = {
         let m = map_read();
         let at = BOTTOMS.load(Ordering::Relaxed);
         if let Some((made_at, live)) = kept.as_ref()
@@ -1169,7 +1280,7 @@ fn live() -> Arc<Live> {
             .map(|m| {
                 m.iter()
                     .filter(|(_, s)| !s.top)
-                    .map(|(&a, s)| (a, s.gpu, s.resource.clone(), s.range.clone(), s.lease.clone(), s.span.clone()))
+                    .map(|(&a, s)| (a, s.gpu, s.resource.clone(), s.range.clone(), s.lease.clone(), s.span.clone(), s.track.clone()))
                     .collect()
             })
             .unwrap_or_default();
@@ -1177,15 +1288,21 @@ fn live() -> Arc<Live> {
     };
     // (in the order of the title addresses: the map's)
     let mut buffers: Vec<ID3D12Resource> = live.iter().map(|e| e.2.clone()).collect();
+    let mut leases: Vec<Arc<Lease>> = live.iter().filter_map(|e| e.4.clone()).collect();
+    let mut spans: Vec<Arc<Span>> = live.iter().filter_map(|e| e.5.clone()).collect();
+    let mut ranges: Vec<Arc<Range>> = live.iter().filter_map(|e| e.3.clone()).collect();
+    let mut checks = Vec::new();
+    for (i, e) in live.iter().enumerate() {
+        check_entry(i, e.0, e.6.as_ref(), &mut checks, &mut buffers, &mut leases, &mut spans, &mut ranges);
+    }
     buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
     buffers.dedup_by_key(|r| r.as_raw() as usize);
-    let leases = live.iter().filter_map(|e| e.4.clone()).collect();
-    let spans = live.iter().filter_map(|e| e.5.clone()).collect();
     let live = Arc::new(Live {
         table: live.iter().flat_map(|e| [e.0, e.1]).collect(),
         offsets: live.iter().map(|e| e.3.as_ref().map_or(NONE, |r| r.at as u32)).collect(),
-        ranges: Arc::new(live.iter().filter_map(|e| e.3.clone()).collect()),
+        ranges: Arc::new(ranges),
         holds: Arc::new(Holds { buffers, leases, spans }),
+        checks: Arc::new(checks),
     });
     TABLES.fetch_add(1, Ordering::Relaxed);
     *kept = Some((at, live.clone()));
@@ -1240,7 +1357,10 @@ fn live_lean(kept: &mut Option<(u64, Arc<Live>)>) -> Arc<Live> {
     let (mut leases, mut spans, mut buffers) = (Vec::new(), Vec::new(), Vec::<ID3D12Resource>::new());
     let mut seen = std::collections::HashSet::new();
     let mut last = 0usize;
-    for (&a, s) in m.iter().flat_map(|m| m.iter()).filter(|(_, s)| !s.top) {
+    let mut checks = Vec::new();
+    // (`LARP_RT_BLAS_VALID`: the prior places' buffers, beside those seen)
+    let mut priors = Vec::new();
+    for (i, (&a, s)) in m.iter().flat_map(|m| m.iter()).filter(|(_, s)| !s.top).enumerate() {
         table.extend([a, s.gpu]);
         offsets.push(s.range.as_ref().map_or(NONE, |r| r.at as u32));
         ranges.extend(s.range.clone());
@@ -1251,10 +1371,22 @@ fn live_lean(kept: &mut Option<(u64, Arc<Live>)>) -> Arc<Live> {
             buffers.push(s.resource.clone());
         }
         last = raw;
+        check_entry(i, a, s.track.as_ref(), &mut checks, &mut priors, &mut leases, &mut spans, &mut ranges);
     }
     drop(m);
+    for p in priors {
+        if seen.insert(p.as_raw() as usize) {
+            buffers.push(p);
+        }
+    }
     buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
-    let live = Arc::new(Live { table, offsets, ranges: Arc::new(ranges), holds: Arc::new(Holds { buffers, leases, spans }) });
+    let live = Arc::new(Live {
+        table,
+        offsets,
+        ranges: Arc::new(ranges),
+        holds: Arc::new(Holds { buffers, leases, spans }),
+        checks: Arc::new(checks),
+    });
     TABLES.fetch_add(1, Ordering::Relaxed);
     *kept = Some((at, live.clone()));
     live
@@ -1472,8 +1604,17 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         return None;
     };
     let pool = ready.copies.gpu;
+    // (`LARP_RT_BLAS_VALID`: a top level whose place no write submitted, or recorded on this list,
+    // has built yet holds no structure: the empty one in its place)
+    let usable = |s: &Structure| {
+        let ok = s.track.as_ref().is_none_or(|t| t.usable_on(list_key(list)));
+        if !ok {
+            valid::top_unbuilt_bound();
+        }
+        ok
+    };
     if let Some(title) = title
-        && let Some(s) = map_read().as_ref().and_then(|m| m.get(&title)).filter(|s| s.top)
+        && let Some(s) = map_read().as_ref().and_then(|m| m.get(&title)).filter(|s| s.top && usable(s))
     {
         list.keep(&s.resource);
         keep_span(list, &s.span);
@@ -2300,6 +2441,9 @@ struct Job {
     instances: Option<(u64, u32)>,
     /// Top level: its instance array's range ([`instance_array`]).
     array: Option<Arc<Range>>,
+    /// Top level: the title's instance descriptions (title address, count), for
+    /// `LARP_RT_BLAS_VALID`'s counts ([`valid`]).
+    title_instances: Option<(u64, u32)>,
     /// The host's sizes of the structure, built in full ([`size_job`]).
     info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO,
     /// A build's: the [`Block`] its destination lies in ([`placed`]). `None` for a rehydrate's
@@ -2352,6 +2496,13 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         let posts = post_asks(d);
         if let Some(mut job) = job(dest, d + 8) {
             job.posts = posts;
+            // `LARP_RT_BLAS_VALID=1`: a top-level update is a full build (an update may not change
+            // which instances are inactive, and the instance pass's table can; it is given the
+            // layer's scratch where the title's is short of a full build's, [`record_jobs`]).
+            if valid::on() && job.top && job.flags & 0x20 != 0 {
+                job.flags &= !0x20;
+                valid::top_update_rebuilt();
+            }
             size_job(ready, &mut job);
             // An update writes where its source stands and needs the source's bytes (D3D12: "the
             // memory requirement for the output acceleration structure is the same as in the
@@ -2536,6 +2687,9 @@ fn reuse(dest: u64, hit: cache::Hit) {
             refits: 0,
             inputs: 0,
             built_as: None,
+            // (a kept structure: not tracked, `LARP_RT_STRUCT_CACHE` and `LARP_RT_BLAS_VALID`
+            // are not meant together)
+            track: None,
         },
     );
     #[cfg(feature = "diagnostics")]
@@ -2676,6 +2830,14 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         l.keep(&resource);
         keep_span(l, &from_span);
         keep_span(l, &span);
+        // (`LARP_RT_BLAS_VALID`: a structure copied is built at its place when this list is
+        // submitted)
+        let track = valid::on().then(|| {
+            let mark = valid::Mark::new(list_key(l));
+            let submitted = mark.clone();
+            l.defer_host(move || submitted.submit());
+            track_of(m, dest, top, gpu, valid::Write::Full, &mark)
+        });
         put(
             m,
             dest,
@@ -2698,6 +2860,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 refits: 0,
                 inputs: 0,
                 built_as,
+                track,
             },
         );
         C[C_COPIES].fetch_add(1, Ordering::Relaxed);
@@ -2743,6 +2906,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         transforms: Vec::new(),
         instances: None,
         array: None,
+        title_instances: None,
         info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
         block: None,
         span: None,
@@ -2770,6 +2934,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
             return refuse(Refusal::Alignment);
         }
         job.instances = Some((gpu, (gpu & 15) as u32));
+        job.title_instances = Some((at, count));
         #[cfg(feature = "diagnostics")]
         {
             let mut d = vec![[0u32; 16]; count.min(1 << 16) as usize];
@@ -3347,6 +3512,38 @@ const T_CHANGED: usize = 1;
 #[cfg(feature = "diagnostics")]
 const T_UNREADABLE: usize = 2;
 
+/// `LARP_RT_BLAS_VALID=1`: the entries of `live` whose place was not built when the table was
+/// made are checked again when `l` is submitted (a step of the list: the writes on lists
+/// submitted before it, and those recorded before it on it, have set their marks), and patched
+/// in the table's upload memory (`table`, `offsets`: the copies the instance pass reads, which
+/// the list holds until it is reset and the card reads only after the submission): held at
+/// their prior place, or dropped ([`valid::decide`]). `instances`: the title's descriptions,
+/// for the counts.
+fn check_at_submission(l: &HostList, live: &Arc<Live>, table: *mut u8, offsets: *mut u8, instances: Option<(u64, u32)>) {
+    if live.checks.is_empty() {
+        return;
+    }
+    let checks = live.checks.clone();
+    let entries = live.offsets.len();
+    let (table, offsets) = (table as usize, offsets as usize);
+    l.defer_host(move || {
+        let d = valid::decide(&checks, NONE, |v| v.keep.range.as_ref().map_or(NONE, |r| r.at as u32));
+        for p in &d.patches {
+            let i = p.index as usize;
+            if i >= entries {
+                continue;
+            }
+            // SAFETY: the table's `2 * entries` qwords and the offsets' `entries` dwords of upload
+            // memory the list holds until it is reset; the list's steps run before it is sent.
+            unsafe {
+                (table as *mut u8).add((2 * i + 1) * 8).cast::<u64>().write_unaligned(p.gpu);
+                (offsets as *mut u8).add(i * 4).cast::<u32>().write_unaligned(p.offset);
+            }
+        }
+        valid::decided(&d, instances);
+    });
+}
+
 /// Records `jobs` on the host list of the title's list `list`: the decodes and instance
 /// passes, then the builds and the compacted sizes.
 fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
@@ -3401,6 +3598,11 @@ fn record_then(list: usize, jobs: Vec<Job>, rehydrate: bool, then: impl FnOnce(&
 fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
     let _zone = larp_tracy::zone!("ray tracing: host structure builds recorded");
     let l4 = &l.list7;
+    // `LARP_RT_BLAS_VALID`: top levels' holds kept long enough go (no lock of this module held).
+    let valid = valid::on();
+    if valid {
+        valid::exhume();
+    }
     // (`LARP_RT_REHYDRATE_SLIM`: once a frame, the compactions of rehydrates built earlier)
     if slim::slim().compact {
         // (`LARP_RT_PARALLEL_BUILDS`: the copies read what held builds write)
@@ -3509,18 +3711,25 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             Some(u) => (u.1, u.2),
             None => {
                 let bytes = (table.len() as u64 * 8).max(16);
-                let Some((table_gpu, data)) = l.scratch(bytes) else { continue };
+                let Some((table_gpu, table_data)) = l.scratch(bytes) else { continue };
                 // SAFETY: `bytes` of upload memory the list holds; the table fits.
-                unsafe { std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table.len() * 8) };
+                unsafe { std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), table_data, table.len() * 8) };
                 let bytes = (offsets.len() as u64 * 4).max(16);
-                let Some((offsets_gpu, data)) = l.scratch(bytes) else { continue };
+                let Some((offsets_gpu, offsets_data)) = l.scratch(bytes) else { continue };
                 // SAFETY: `bytes` of upload memory the list holds; the offsets fit.
-                unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4) };
+                unsafe { std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), offsets_data, offsets.len() * 4) };
                 crate::rtbuilds::table_uploaded(table.len() as u64 * 8 + offsets.len() as u64 * 4);
+                if valid {
+                    check_at_submission(l, &live, table_data, offsets_data, job.title_instances);
+                }
                 uploaded = Some((live.clone(), table_gpu, offsets_gpu));
                 (table_gpu, offsets_gpu)
             }
         };
+        if valid {
+            valid::top_recorded(!live.checks.is_empty());
+            valid::sample(job.title_instances);
+        }
         // (without the batch, a barrier before every pass)
         let bar = !batch || barred.is_empty() || barred.contains(&array.at);
         if bar {
@@ -3534,7 +3743,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let array_gpu = ready.copies.gpu + array.at;
         // SAFETY: an open list, live buffers.
         unsafe {
-            let constants = [job.count, (table.len() / 2) as u32, bias, 0];
+            let flags = if valid { valid::PASS_INACTIVE } else { 0 };
+            let constants = [job.count, (table.len() / 2) as u32, bias, flags];
             l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
             l.list.SetComputeRootShaderResourceView(2, table_gpu);
@@ -3617,6 +3827,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // ([`shown_built`]), once the builds are recorded.
     #[allow(clippy::type_complexity)]
     let mut tops: Vec<(u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>)> = Vec::new();
+    // (`LARP_RT_BLAS_VALID`: the marks of this call's bottom-level writes)
+    let mut marks: Vec<Arc<valid::Mark>> = Vec::new();
     {
         for (k, job) in jobs.iter_mut().enumerate() {
             let instances = tables.iter().find(|t| t.0 == k);
@@ -3733,6 +3945,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
             match &job.scratch {
+                // (`LARP_RT_BLAS_VALID`: a top-level update made a full build takes the layer's)
+                Some((_, range, _)) if need > *range && valid && job.top => {
+                    scratch_at.push(Err(scratch_len));
+                    scratch_len += need.max(1).next_multiple_of(256);
+                }
                 // (an update the layer makes a full build needs the full build's scratch, more
                 // than the title gave it)
                 Some((_, range, _)) if need > *range => {
@@ -3840,6 +4057,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let kind = crate::rtbuilds::Kind::of(job.top, rehydrate, updating, job.flags);
             let prims = if job.top { u64::from(job.count) } else { job.geometries.iter().map(|g| u64::from(triangles_of(g))).sum() };
             crate::rtbuilds::counted(kind, prims, size, job.flags, job.dest);
+            // (`LARP_RT_BLAS_VALID`: a structure's write, marked when this list is submitted)
+            let track = valid.then(|| {
+                let mark = valid::Mark::new(list_key(l));
+                marks.push(mark.clone());
+                let write = if updating { valid::Write::Update } else { valid::Write::Full };
+                track_of(m, job.dest, job.top, gpu, write, &mark)
+            });
             put(
                 m,
                 job.dest,
@@ -3862,6 +4086,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     refits,
                     inputs: job.inputs,
                     built_as,
+                    track,
                 },
             );
             descs.push((
@@ -3926,10 +4151,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
         }
     }
+    if !marks.is_empty() {
+        l.defer_host(move || marks.iter().for_each(|m| m.submit()));
+    }
     if descs.is_empty() {
         return passes;
     }
-    // The layer's scratch, for a rehydrate call's builds.
+    // The layer's scratch, for a rehydrate call's builds (and, with `LARP_RT_BLAS_VALID`, a
+    // top-level update made a full build whose title scratch is short).
     SCRATCH_MOST.fetch_max(scratch_len, Ordering::Relaxed);
     let scratch = if scratch_len == 0 {
         None
@@ -3955,11 +4184,42 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // `LARP_RT_PARALLEL_BUILDS=1` (Loom C50A/C65A/C66/C67A): a call of one level whose sizes no
     // copy reads on the card holds its barrier after the builds, and leaves out its barrier
     // before them when it follows such a call of its level with disjoint ranges.
-    let parallel = parallel_builds(&jobs, &descs, post.is_some(), !tops.is_empty() && !bottoms, bottoms);
+    // (`LARP_RT_BLAS_VALID`: a call with bottom levels never overlaps the work before it)
+    let parallel =
+        if valid && bottoms { None } else { parallel_builds(&jobs, &descs, post.is_some(), !tops.is_empty() && !bottoms, bottoms) };
     let ranges = parallel.map(|_| build_ranges(&descs, &scratch_at, &extents, base)).unwrap_or_default();
     let overlap = parallel.is_some_and(|top| crate::barriers::rt_prepare(l, &ranges, top) == crate::barriers::RtPrep::Overlap);
     if overlap {
         // (the builds of the call before run beside these: no barrier between)
+    } else if valid && bottoms {
+        // `LARP_RT_BLAS_VALID`: every stage before, a pixel shader's ray query among them (it may
+        // read a bottom level this call updates or builds again in place).
+        if enhanced_barriers() {
+            const AFTER: D3D12_BARRIER_SYNC = D3D12_BARRIER_SYNC(
+                D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0,
+            );
+            // (a compute list runs no other stage)
+            // SAFETY: an open list.
+            let before = unsafe {
+                if l.list.GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE { AFTER } else { D3D12_BARRIER_SYNC_ALL }
+            };
+            // SAFETY: an open list.
+            unsafe {
+                rt_global_barrier(
+                    l,
+                    [before, AFTER],
+                    [
+                        D3D12_BARRIER_ACCESS_UNORDERED_ACCESS | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+                        D3D12_BARRIER_ACCESS_SHADER_RESOURCE
+                            | D3D12_BARRIER_ACCESS_UNORDERED_ACCESS
+                            | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ
+                            | D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+                    ],
+                )
+            };
+        } else {
+            before.push(uav_barrier());
+        }
     } else if before_builds_barrier(fewer_barriers(), narrow_barriers(), !written.is_empty(), !writes.is_empty(), bottoms) {
         if enhanced_barriers() {
             // (`LARP_RT_ENHANCED_BARRIERS=1`: compute and earlier builds before, the builds and
@@ -4019,7 +4279,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // level of this call that is being updated (the builds of a call have no barrier between
         // them: a top level read a structure as it was written, which a card that follows the
         // addresses faults on). `parallel` calls are of one level.
-        let guard = parallel.is_none() && bottoms && !tops.is_empty() && crate::rtbuilds::tlas_guard();
+        // (`LARP_RT_BLAS_VALID` too)
+        let guard = parallel.is_none() && bottoms && !tops.is_empty() && (valid || crate::rtbuilds::tlas_guard());
         if guard {
             order.sort_by_key(|&i| jobs[descs[i].1].top);
         }
@@ -4955,8 +5216,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// Beside the table, a dword an entry (t2), the pool
 /// offset of the entry's copy or [`NONE`]; instance i's goes to dword i of the instance array
 /// (u2), [`NONE`] for an instance that names no bottom level or one with no host structure.
+/// An entry whose host address is 0 (`LARP_RT_BLAS_VALID`, a bottom level not built when the
+/// top level runs) gives its instances no structure: inactive. With `flags` bit 0
+/// ([`valid::PASS_INACTIVE`]) an instance with mask 0, or a transform not finite, names none.
 const INSTANCES: &str = r"
-cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
+cbuffer C : register(b0) { uint count; uint entries; uint bias; uint flags; };
 ByteAddressBuffer src : register(t0);
 ByteAddressBuffer table : register(t1);
 RWByteAddressBuffer outb : register(u0);
@@ -4975,6 +5239,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint4 d3 = src.Load4(at + 48u);
     // Of the flags byte only the four D3D12 instance flags: the title's can hold 0xC0.
     d3.y &= 0x0FFFFFFFu;
+    // flags 1 (LARP_RT_BLAS_VALID): an instance with mask 0, or a transform not finite, inactive.
+    if ((flags & 1u) != 0u) {
+        bool finite = all(isfinite(asfloat(d0))) && all(isfinite(asfloat(d1))) && all(isfinite(asfloat(d2)));
+        if ((d3.x >> 24) == 0u || !finite) d3.zw = uint2(0u, 0u);
+    }
     uint2 blas = d3.zw;
     uint copy = 4294967295u;
     if (blas.x != 0u || blas.y != 0u) {
@@ -6144,11 +6413,12 @@ mod tests {
     /// passes, which still compile.
     #[test]
     fn decode_and_positions_guard_and_compile() {
-        use super::{D3DCompile, DECODE, ID3DBlob, PCSTR, POSITIONS, s};
+        use super::{D3DCompile, DECODE, ID3DBlob, INSTANCES, PCSTR, POSITIONS, s};
         assert!(DECODE.contains("(tri >> 21) >= blocks"));
         assert!(DECODE.contains("v.x >= limit"));
         assert!(POSITIONS.contains("0x7FC00000u"));
-        for (name, src) in [("DECODE", DECODE), ("POSITIONS", POSITIONS)] {
+        assert!(INSTANCES.contains("(flags & 1u) != 0u"));
+        for (name, src) in [("DECODE", DECODE), ("POSITIONS", POSITIONS), ("INSTANCES", INSTANCES)] {
             let mut code: Option<ID3DBlob> = None;
             let mut errors: Option<ID3DBlob> = None;
             // SAFETY: a static source; the out pointers are ours.
