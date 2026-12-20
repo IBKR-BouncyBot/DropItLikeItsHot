@@ -27,8 +27,8 @@
 use super::Module;
 use super::opt::lmb;
 use super::opt::{
-    BARRIERS, CFG, DEAD, DIAMONDS, FACTS, FIXED, FOLD, HEAP_HOIST, LICM, LINEAR, LOADS, NARROW, OptContext, REUSE, SCAN, SELECT_TREES,
-    TABLE_LOADS, VODKA, WATERFALL, WAVE_UNIFORM, WIDE,
+    BARRIERS, CFG, DEAD, DIAMONDS, FACTS, FIXED, FOLD, HEAP_HOIST, LEGACY_SWEEP, LICM, LINEAR, LOADS, NARROW, OptContext, REUSE, SCAN,
+    SELECT_TREES, TABLE_LOADS, VODKA, WATERFALL, WAVE_UNIFORM, WIDE,
 };
 
 #[path = "passes/stats.rs"]
@@ -156,6 +156,15 @@ pub(crate) static D2_LDSRANGE: Pass = pass("d2-ldsrange", "LDS bounds checks a p
 pub(crate) static D2_DESCHOIST: Pass = pass("d2-deschoist", "descriptor and address work hoisted, adjacent scalar SRV loads merged", |m, cx| m.pass_deschoist(cx.ctx));
 pub(crate) static TABLE_READS: Pass =
     pass("table-loads", "reads of one table a few bytes apart, one above the other, as one", |m, _| m.merge_table_loads(false).any());
+/// `LARP_LEGACY_SWEEP` (`opt::LEGACY_SWEEP`): with `opt::lmb`'s [`lmb::FLM3`] in the program.
+pub(crate) static LEGACY_SWEEP_PASS: Pass =
+    pass("legacy-sweep", "legacy multiply guards over factors now found finite left out or narrowed to one test", |m, cx| {
+        if cx.lmb & lmb::FLM3 == 0 {
+            return false;
+        }
+        let (plain, narrowed) = m.sweep_legacy_mul_guards();
+        plain + narrowed > 0
+    });
 pub(crate) static D2_BARRIER: Pass = pass("d2-barrier", "group barriers a shader does not need left out or narrowed", |m, cx| m.pass_barrier(cx.ctx));
 pub(crate) static D2_MEMFENCE: Pass = pass("d2-memfence", "adjacent memory fences coalesced", |m, cx| m.pass_memfence(cx.ctx));
 pub(crate) static DEAD_CODE: Pass = Pass {
@@ -259,7 +268,7 @@ static ROUND: [Slot; 10] = [
 static ROUND_AFTER_D2: [Slot; 2] = [slot(&MERGE, MERGED), slot(&PRUNE, FOLD)];
 
 /// The order of the clean-up: what `Module::optimise_full` did in code before the manager.
-pub(crate) static ORDER: [Stage; 22] = [
+pub(crate) static ORDER: [Stage; 23] = [
     Stage::Rounds { max: 4, when: ROUNDS, body: &ROUND, after: &[] },
     Stage::Once(slot(&LOOP_INVARIANTS, LICM)),
     Stage::Once(lmb_slot(&LMB_LOOP_READS, lmb::LOOP_READS)),
@@ -279,11 +288,14 @@ pub(crate) static ORDER: [Stage; 22] = [
     Stage::Once(slot(&D2_BARRIER, D2)),
     Stage::Once(slot(&D2_MEMFENCE, D2)),
     Stage::Once(slot(&TABLE_READS, TABLE_LOADS)),
+    // (after everything that can make a factor a read or a constant late; the rounds fold
+    // what a guard that went leaves, dead code takes the unread tests)
+    Stage::Once(slot(&LEGACY_SWEEP_PASS, LEGACY_SWEEP)),
     Stage::Rounds {
         max: 4,
         when: MERGED as u64,
         body: &ROUND_AFTER_D2,
-        after: &[&D2_WAVESPLIT, &D2_LDSRANGE, &D2_DESCHOIST, &D2_BARRIER, &D2_MEMFENCE, &TABLE_READS],
+        after: &[&D2_WAVESPLIT, &D2_LDSRANGE, &D2_DESCHOIST, &D2_BARRIER, &D2_MEMFENCE, &TABLE_READS, &LEGACY_SWEEP_PASS],
     },
     Stage::Once(slot(&DEAD_CODE, DEAD)),
     Stage::Once(slot(&NARROW_LOADS, NARROW)),
@@ -321,7 +333,7 @@ impl Selection {
             let _the_switch = crate::emit::shader_d2;
             all & super::opt::D2_TEST != 0
         };
-        Self { mask: all & (super::opt::MODULE | TABLE_LOADS), d2, lmb: lmb::passes() }
+        Self { mask: all & (super::opt::MODULE | TABLE_LOADS | LEGACY_SWEEP), d2, lmb: lmb::passes() }
     }
 
     /// The selection of pass bits as a test gives them (`opt::D2_TEST`'s for D2), with a
@@ -535,6 +547,26 @@ mod tests {
         assert_eq!(super::super::opt::D2_TEST & TABLE_LOADS, 0);
         assert_eq!(D2 & TABLE_LOADS, 0);
         assert_eq!(Pipeline::build(&Selection { mask: DEFAULT | VODKA | TABLE_LOADS, d2: true, lmb: 0 }).gaps(), Vec::<String>::new());
+    }
+
+    /// `LARP_LEGACY_SWEEP`: the sweep after the D2 passes and the table reads, the rounds after it
+    /// when it changed something, dead code after them; not a bit of `LARP_SHADER_OPT`.
+    #[test]
+    fn the_legacy_sweep_comes_last_before_the_rounds() {
+        let with = names(&Selection { mask: DEFAULT | VODKA | TABLE_LOADS | LEGACY_SWEEP, d2: true, lmb: lmb::ALL });
+        let without = names(&Selection { mask: DEFAULT | VODKA | TABLE_LOADS, d2: true, lmb: lmb::ALL });
+        let at = with.iter().position(|n| n == "legacy-sweep").expect("the pass");
+        assert_eq!(with[at - 1], "table-loads");
+        assert_eq!(with[at + 1], "if changed: 4x[merge prune]");
+        assert!(with[at + 2..].contains(&"dead".to_string()));
+        let mut left = with.clone();
+        left.remove(at);
+        assert_eq!(left, without);
+        assert!(names(&Selection { mask: DEFAULT | LEGACY_SWEEP, d2: false, lmb: lmb::FLM3 }).contains(&"legacy-sweep".to_string()));
+        assert_eq!(ALL & LEGACY_SWEEP, 0);
+        assert_eq!(super::super::opt::D2_TEST & LEGACY_SWEEP, 0);
+        assert_eq!((D2 | TABLE_LOADS) & LEGACY_SWEEP, 0);
+        assert_eq!(Pipeline::build(&Selection { mask: DEFAULT | VODKA | LEGACY_SWEEP, d2: true, lmb: lmb::ALL }).gaps(), Vec::<String>::new());
     }
 
     #[test]

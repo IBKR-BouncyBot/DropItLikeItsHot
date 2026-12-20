@@ -37,6 +37,31 @@ pub const SAMPLER_SPACE: u32 = 0;
 /// Where root CBVs and SRVs are bound: `b<root parameter index>` and
 /// `t<root parameter index>` in this space.
 pub const ROOT_CBV_SPACE: u32 = 1;
+/// `LARP_CS_CONST_ROOTS`: where the root constant buffers a compute program reads the
+/// constants of its tables' constant views through are bound, `b<register>` in this space
+/// (`super::HostShader::const_roots`).
+pub const CONST_ROOT_SPACE: u32 = 2;
+/// The most constant views one program reads through root constant buffers.
+pub const CONST_ROOTS_MAX: usize = 6;
+/// The bytes from a view's first one its reads through a root constant buffer may reach: the
+/// buffer shows 64 KiB from an address on 256 bytes, the view's first byte at most 240 bytes in.
+pub const CONST_ROOT_REACH: u32 = 65536 - 256;
+/// `RootType::Other` code of a user-data dword the host sets for each constant view read
+/// through a root constant buffer (`slot`: its register in [`CONST_ROOT_SPACE`]): bits 0..4 the
+/// rows of 16 bytes from the bound address to the view's first byte, bits 4..17 the rows the
+/// program may read from there (at least 1; a row past them reads 0).
+pub const USER_CONST_ROOT: u32 = 0x10d;
+/// `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: where the root constant buffers a program reads
+/// view tables' words through are bound, `b<table's root parameter>` in this space
+/// (`super::HostShader::table_roots`).
+pub const TABLE_ROOT_SPACE: u32 = 3;
+/// The most view tables one program reads through root constant buffers.
+pub const TABLE_ROOTS_MAX: usize = 3;
+/// `RootType::Other` code of a user-data dword the host sets for each view table read through
+/// a root constant buffer (`slot`: the table's root parameter): bits 0..4 the rows of 16 bytes
+/// from the bound address to the list's first word, bits 4..17 the list's rows from there (at
+/// least 1; an entry past them reads the null slot that ends the title's).
+pub const USER_TABLE_ROOT: u32 = 0x10e;
 
 /// The root SRV `t<SLOT_STRIDES>` in [`ROOT_CBV_SPACE`] of a shader that
 /// reads buffers through descriptors it picks from the view heap at an
@@ -357,6 +382,10 @@ pub(crate) struct Shader {
     pub cmp_samplers: u64,
     /// Root CBVs read, by root parameter index, with their handles.
     pub root_cbvs: Vec<(u8, V)>,
+    /// Root constant buffers of [`CONST_ROOT_SPACE`] read, by register, with their handles.
+    pub const_roots: Vec<(u8, V)>,
+    /// Root constant buffers of [`TABLE_ROOT_SPACE`] read, by table, with their handles.
+    pub table_roots: Vec<(u8, V)>,
     /// Root SRVs (raw buffers) read, likewise.
     pub root_srvs: Vec<(u8, V)>,
     /// Root UAVs (raw buffers) read or written, likewise.
@@ -452,6 +481,8 @@ impl Shader {
             samplers: 0,
             cmp_samplers: 0,
             root_cbvs: Vec::new(),
+            const_roots: Vec::new(),
+            table_roots: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
             flags: 0,
@@ -625,6 +656,40 @@ impl Shader {
         );
         let h = self.annotate(block, h, 13, 65536);
         self.root_cbvs.push((slot, h));
+        h
+    }
+
+    /// The handle of the root constant buffer `b<reg>` of [`CONST_ROOT_SPACE`], made in the entry
+    /// block (`LARP_CS_CONST_ROOTS`).
+    pub fn const_root_handle(&mut self, reg: u8) -> V {
+        if let Some(&(_, h)) = self.const_roots.iter().find(|r| r.0 == reg) {
+            return h;
+        }
+        let r = self.m.i32(u32::from(reg));
+        let bind = [r, r, self.m.i32(CONST_ROOT_SPACE), self.m.i8(2)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(block, "createHandleFromBinding", Attr::ReadNone, self.t.handle, 217, &[bind, r, f]);
+        let h = self.annotate(block, h, 13, 65536);
+        self.const_roots.push((reg, h));
+        h
+    }
+
+    /// The handle of the root constant buffer `b<table>` of [`TABLE_ROOT_SPACE`], made in the
+    /// entry block (`LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`).
+    pub fn table_root_handle(&mut self, table: u8) -> V {
+        if let Some(&(_, h)) = self.table_roots.iter().find(|r| r.0 == table) {
+            return h;
+        }
+        let r = self.m.i32(u32::from(table));
+        let bind = [r, r, self.m.i32(TABLE_ROOT_SPACE), self.m.i8(2)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(block, "createHandleFromBinding", Attr::ReadNone, self.t.handle, 217, &[bind, r, f]);
+        let h = self.annotate(block, h, 13, 65536);
+        self.table_roots.push((table, h));
         h
     }
 
@@ -1002,6 +1067,8 @@ impl Shader {
         if self.user_data > 0
             || self.samplers > 0
             || !self.root_cbvs.is_empty()
+            || !self.const_roots.is_empty()
+            || !self.table_roots.is_empty()
             || !self.root_srvs.is_empty()
             || !self.root_uavs.is_empty()
         {
@@ -1035,12 +1102,20 @@ impl Shader {
             let ty = self.m.named_struct("RootCbv", vec![blob]);
             let p = self.m.ptr(ty);
             let u = self.m.undef(p);
-            for (slot, _) in self.root_cbvs.clone() {
+            // (the title's root CBVs, then `LARP_CS_CONST_ROOTS`' root constant buffers)
+            let spaced: Vec<(u32, u8)> = self
+                .root_cbvs
+                .iter()
+                .map(|r| (ROOT_CBV_SPACE, r.0))
+                .chain(self.const_roots.iter().map(|r| (CONST_ROOT_SPACE, r.0)))
+                .chain(self.table_roots.iter().map(|r| (TABLE_ROOT_SPACE, r.0)))
+                .collect();
+            for (space, slot) in spaced {
                 let ops = vec![
                     Some(i32c(&mut self, cbv_list.len() as u32)),
                     Some(self.m.md_value(u)),
                     Some(empty),
-                    Some(i32c(&mut self, ROOT_CBV_SPACE)),
+                    Some(i32c(&mut self, space)),
                     Some(i32c(&mut self, u32::from(slot))),
                     Some(i32c(&mut self, 1)),
                     Some(i32c(&mut self, 65536)),
@@ -1049,7 +1124,7 @@ impl Shader {
                 cbv_list.push(Some(self.m.md_node(ops)));
                 bindings.push(Binding {
                     kind: 2,
-                    space: ROOT_CBV_SPACE,
+                    space,
                     register: u32::from(slot),
                     dxil_kind: 13,
                 });

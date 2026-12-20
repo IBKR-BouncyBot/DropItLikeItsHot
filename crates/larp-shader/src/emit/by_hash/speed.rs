@@ -28,4 +28,16 @@
     // meet at group barriers around each of them and around the branches the wave takes together.
     // Exact. Each thread does the work of two lanes (half as many threads).
     (0x2561_af95_77c4_7289, Speed::Form(Rule::LanePairs), true),
+    // CS_WriteRasterClassificationResults and CS_CalcRasterClassificationListCounts (1,024 x 1 x 1,
+    // 16 console waves of 64). Their own exact form on 32-lane waves has the two host waves of each
+    // console wave meet at a group barrier for every ballot and wave-wide value, among them
+    // barriers inside a loop (all 1,024 threads wait at each, every pass); `wave_local` refuses
+    // both (per-wave counts are data). With two console lanes to a host thread a host wave of 32
+    // holds a whole console wave: its ballots and counts are its own, and the group barriers left
+    // are the program's own. Exact where it takes; where the form does not take the program goes
+    // on through its forms as before (the precompile log says `NATIVE-FORM <hash>: translated as
+    // LanePairs` where it took). Picture check first: the tiled shadow programs left lane pairs
+    // for dark blocks (`stripped_gone.rs`); here a fault would show as wrong lighting tiles.
+    (0xb8f3_f797_9d6b_bc50, Speed::Form(Rule::LanePairs), true),
+    (0xeae3_498e_6553_afa8, Speed::Form(Rule::LanePairs), true),
 ]

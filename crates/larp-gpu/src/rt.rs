@@ -3046,13 +3046,19 @@ fn fast_trace() -> u8 {
     })
 }
 
-/// `LARP_RT_POLICY=1` (off by default; LarpCeption v2's build policy, CREDITS.md): top levels
+/// `LARP_RT_POLICY` (on by default since 1.5 RC5, `=0` or `off` turns it off; LarpCeption v2's
+/// build policy, CREDITS.md): top levels
 /// built `PREFER_FAST_BUILD` (they are rebuilt every frame), bottom levels the title never
 /// updates `PREFER_FAST_TRACE` ([`fast_trace_flags`] mode 5), and rehydrated bottom levels
 /// compacted ([`slim`]'s `compact`). An explicit `LARP_RT_FAST_TRACE` mode keeps its flags.
 pub(super) fn policy() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| dilih_core::env::var("LARP_RT_POLICY").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "lc")))
+    *ON.get_or_init(|| policy_from(dilih_core::env::var("LARP_RT_POLICY").ok().as_deref()))
+}
+
+/// [`policy`]'s reading: unset or empty, `1`, `on` or `lc` (any case) on; any other word off.
+fn policy_from(value: Option<&str>) -> bool {
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), None | Some("" | "1" | "on" | "lc"))
 }
 
 /// `flags` (the title's) under [`fast_trace`] `mode`: `PREFER_FAST_TRACE` in place of
@@ -4008,7 +4014,33 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         if crate::cardzones::times() {
             order.sort_by_key(|&i| descs[i].3);
         }
+        // `LARP_RT_TLAS_GUARD=1`: a call that builds bottom and top levels records the bottom
+        // levels first and a barrier before the top levels, whose instances may name a bottom
+        // level of this call that is being updated (the builds of a call have no barrier between
+        // them: a top level read a structure as it was written, which a card that follows the
+        // addresses faults on). `parallel` calls are of one level.
+        let guard = parallel.is_none() && bottoms && !tops.is_empty() && crate::rtbuilds::tlas_guard();
+        if guard {
+            order.sort_by_key(|&i| jobs[descs[i].1].top);
+        }
+        let mut first_top = true;
         for i in order {
+            if guard && first_top && jobs[descs[i].1].top {
+                first_top = false;
+                if enhanced_barriers() {
+                    const SYNC: D3D12_BARRIER_SYNC = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
+                    rt_global_barrier(
+                        l,
+                        [SYNC, SYNC],
+                        [
+                            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+                            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+                        ],
+                    );
+                } else {
+                    l4.ResourceBarrier(&[uav_barrier()]);
+                }
+            }
             let (desc, _, slot, kind) = &mut descs[i];
             crate::cardzones::own(l, kind.zone());
             desc.ScratchAccelerationStructureData = match scratch_at[i] {
@@ -6094,7 +6126,19 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{before_builds_barrier, fast_trace_flags};
+    use super::{before_builds_barrier, fast_trace_flags, policy_from};
+
+    /// `LARP_RT_POLICY` is on by default since 1.5 RC5: unset, empty, `1`, `on`, `lc`; any other
+    /// word turns it off.
+    #[test]
+    fn the_build_policy_is_on_by_default() {
+        for v in [None, Some(""), Some("1"), Some(" on "), Some("lc"), Some("LC")] {
+            assert!(policy_from(v), "{v:?}");
+        }
+        for v in [Some("0"), Some("off"), Some("no"), Some("2")] {
+            assert!(!policy_from(v), "{v:?}");
+        }
+    }
 
     /// `LARP_RT_SANITIZE`'s guards (larpcity/larp #2004) are in the decode and positions
     /// passes, which still compile.

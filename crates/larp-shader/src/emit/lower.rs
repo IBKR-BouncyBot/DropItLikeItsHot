@@ -80,6 +80,14 @@ mod guards;
 /// child module likewise.
 #[path = "lower/words.rs"]
 mod words;
+/// `LARP_CS_CONST_ROOTS`: constant views read through root constant buffers, a child module
+/// likewise.
+#[path = "lower/roots.rs"]
+mod roots;
+/// `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: view tables' words read through root constant
+/// buffers, a child module likewise.
+#[path = "lower/tableroots.rs"]
+mod tableroots;
 #[cfg(test)]
 #[path = "binding_tests.rs"]
 mod binding_tests;
@@ -124,6 +132,10 @@ pub(crate) struct Lowered {
     pub constant_reads: Vec<(u8, u32, u32, u32)>,
     /// See [`super::HostShader::slot_views`].
     pub slot_views: Vec<(u8, u32)>,
+    /// See [`super::HostShader::const_roots`].
+    pub const_roots: Vec<super::ConstRoot>,
+    /// See [`super::HostShader::table_roots`].
+    pub table_roots: Vec<u8>,
     /// See [`super::HostShader::lds_meetings`].
     pub lds_meetings: [u32; 2],
     /// Group-shared memory fences put before LDS accesses (`by_hash::LDS_WAVE_FENCE`). For
@@ -173,7 +185,11 @@ pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
     // The binding plan (`super::binding`), made before the code is lowered.
     let zero_row = user_zero_wanted(parts.native.stage);
     let (plan, _) = super::binding::plan(parts, zero_row, None, 0, false);
-    let plain = words::planned(lower_planned(parts, &plan)?, plan);
+    // (`LARP_CS_CONST_ROOTS` stands aside for `LARP_TABLE_WORDS`, which lowers the program
+    // twice to compare the forms)
+    let words_asked = parts.native.stage == HwStage::Cs && super::binding::table_words().is_some();
+    let first = if words_asked { lower_planned(parts, &plan)? } else { roots::lower_with_roots(parts, &plan)? };
+    let plain = words::planned(first, plan);
     let Some(read) = super::binding::table_words().filter(|_| parts.native.stage == HwStage::Cs) else {
         return Ok(plain);
     };
@@ -468,6 +484,15 @@ struct Lower<'a> {
     samplers: Vec<[u32; 4]>,
     descriptors: HashMap<(Site, bool), &'a Source>,
     scalar: HashMap<Site, Address>,
+    /// `LARP_CS_CONST_ROOTS`: the constant views read through root constant buffers, by table
+    /// place ([`roots::select`]), and what the entry block made for each by register.
+    const_roots: BTreeMap<(u8, u32), super::ConstRoot>,
+    const_root_vals: HashMap<u8, (V, V, V, V)>,
+    /// `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: the view tables whose words are read
+    /// through root constant buffers ([`tableroots::select`]), and what the entry block made
+    /// for each.
+    table_roots: std::collections::BTreeSet<u8>,
+    table_root_vals: HashMap<u8, (V, V, V, V)>,
     exports: HashMap<Site, &'a Export>,
     interps: HashMap<Site, &'a Interp>,
     handles: HashMap<(usize, Site, u8, bool, (u32, u32)), V>,
@@ -2239,6 +2264,13 @@ impl<'a> Lower<'a> {
                 .map(|d| ((d.site, d.role == Role::Sampler), &d.source))
                 .collect(),
             scalar: x.res.scalar.iter().copied().collect(),
+            const_roots: roots::select(x, roots::CONST_ROOTS_CAP.get().unwrap_or(0))
+                .into_iter()
+                .map(|r| ((r.table, r.entry), r))
+                .collect(),
+            const_root_vals: HashMap::new(),
+            table_roots: tableroots::select(x, tableroots::TABLE_ROOTS_CAP.get().unwrap_or(0)),
+            table_root_vals: HashMap::new(),
             exports: x.io.exports.iter().map(|e| (e.site, e)).collect(),
             interps: {
                 let mut m: HashMap<Site, &Interp> = x.io.interps.iter().map(|(s, i)| (*s, i)).collect();
@@ -3193,6 +3225,8 @@ impl<'a> Lower<'a> {
             }
         }
         let user_data = self.user_reads.values().copied().collect();
+        let const_roots = self.const_roots_made();
+        let table_roots = self.table_roots_made();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
         let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
@@ -3225,6 +3259,8 @@ impl<'a> Lower<'a> {
             lds_fences: self.lds_fences,
             constant_reads: self.constant_reads.iter().map(|(&(slot, dword), &(end, computed))| (slot, dword, end, computed)).collect(),
             slot_views: std::mem::take(&mut self.slot_entries).into_iter().collect(),
+            const_roots,
+            table_roots,
             dxil,
             user_data,
             samplers: self.samplers,
@@ -8286,6 +8322,12 @@ impl<'a> Lower<'a> {
             }
             _ => None,
         };
+        // `LARP_CS_CONST_ROOTS`: a view read through a root constant buffer ([`roots`]).
+        if let Some(base) = constant
+            && self.const_root_load(inst, src, base, count, code)
+        {
+            return Ok(());
+        }
         // A table's constant view: its bytes where they lie
         // ([`Self::table_constants`]).
         if let Some((h, at)) = self.table_constants(src)? {
@@ -10063,6 +10105,14 @@ impl<'a> Lower<'a> {
         }
         if !sampler && let Some((k, word)) = self.word_place(load, first) {
             return Ok(self.word_or_list(k, word, addr));
+        }
+        // `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: the word from the table's root
+        // constant buffer ([`tableroots`]).
+        if !sampler
+            && root == RootType::Table
+            && let Some(word) = self.table_root_word(&a, load, first)
+        {
+            return Ok(word);
         }
         Ok(self.heap_slot(root, addr, sampler))
     }

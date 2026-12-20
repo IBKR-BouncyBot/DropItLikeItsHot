@@ -727,6 +727,161 @@ fn the_lowering_is_told_which_factor_to_test() {
     assert!(k.m.flm3_plain(q, q).0, "a square is plain whatever it is of");
 }
 
+// ---- the late sweep (`LARP_LEGACY_SWEEP`) ----
+
+/// A module with one guard the lowering named (so the program was lowered with the pass) and a
+/// guard of two tests over the factors `make` gives, made as `form` says; the sweep's answer,
+/// the second guard's select and its compares, and what the store took.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SweepForm {
+    /// `select(x == 0 || y == 0, +0, x * y)`, named.
+    Named,
+    /// The same, not named (a guard the passes made again).
+    Unnamed,
+    /// The compares written `0 == x`, the `or` the other way round, not named.
+    Swapped,
+    /// `select(x == 0 || y == 0, -0, x * y)`: not the guard's form.
+    NegativeZero,
+}
+
+struct Swept {
+    answer: (usize, usize),
+    sel: V,
+    product: V,
+    xz: V,
+    yz: V,
+    stored: V,
+    m: Module,
+}
+
+fn sweep(form: SweepForm, named_other: bool, make: impl Fn(&mut Kit, usize) -> (V, V)) -> Swept {
+    let mut k = kit();
+    let b = k.m.new_block();
+    let zero = k.m.f32(0);
+    if named_other {
+        // (another legacy multiply of the program, named by the lowering, over two quotients:
+        // it stays whatever the sweep does)
+        let (r, s) = (k.finput(b, 4), k.finput(b, 5));
+        let (p, q) = (k.m.bin(b, Bin::SDiv, r, s), k.m.bin(b, Bin::SDiv, s, r));
+        let other = k.m.bin(b, Bin::Mul, p, q);
+        let pz = k.m.cmp(b, pred::OEQ, p, zero);
+        let named = k.m.select(b, pz, zero, other);
+        k.m.mark_legacy_mul_guard(named);
+        k.m.call(b, k.fstore, vec![named, named]);
+    }
+    let (x, y) = make(&mut k, b);
+    let product = k.m.bin(b, Bin::Mul, x, y);
+    let (xz, yz) = if form == SweepForm::Swapped {
+        (k.m.cmp(b, pred::OEQ, zero, x), k.m.cmp(b, pred::OEQ, zero, y))
+    } else {
+        (k.m.cmp(b, pred::OEQ, x, zero), k.m.cmp(b, pred::OEQ, y, zero))
+    };
+    let either = if form == SweepForm::Swapped { k.m.bin(b, Bin::Or, yz, xz) } else { k.m.bin(b, Bin::Or, xz, yz) };
+    let arm = if form == SweepForm::NegativeZero { k.m.f32((-0.0f32).to_bits()) } else { zero };
+    let sel = k.m.select(b, either, arm, product);
+    if form == SweepForm::Named {
+        k.m.mark_legacy_mul_guard(sel);
+    }
+    k.m.call(b, k.fstore, vec![sel, sel]);
+    k.m.terminate(b, Term::Ret);
+    let answer = k.m.sweep_legacy_mul_guards();
+    let last = stores(&k.m, b).last().cloned().expect("the store");
+    Swept { answer, sel, product, xz, yz, stored: last[0], m: k.m }
+}
+
+/// The select's condition after the sweep.
+fn condition(m: &Module, sel: V) -> V {
+    match m.insts[id(sel) as usize].op {
+        Op::Select(c, _, _) => c,
+        ref op => panic!("{op:?}"),
+    }
+}
+
+fn reads(k: &mut Kit, b: usize) -> (V, V) {
+    (k.finput(b, 0), k.finput(b, 1))
+}
+
+fn read_and_quotient(k: &mut Kit, b: usize) -> (V, V) {
+    let (x, y, z) = (k.finput(b, 0), k.finput(b, 1), k.finput(b, 2));
+    (x, k.m.bin(b, Bin::SDiv, y, z))
+}
+
+fn quotient_and_read(k: &mut Kit, b: usize) -> (V, V) {
+    let (x, y) = read_and_quotient(k, b);
+    (y, x)
+}
+
+fn quotients(k: &mut Kit, b: usize) -> (V, V) {
+    let (x, y, z) = (k.finput(b, 0), k.finput(b, 1), k.finput(b, 2));
+    (k.m.bin(b, Bin::SDiv, x, z), k.m.bin(b, Bin::SDiv, y, z))
+}
+
+/// A guard over two reads is the product, named or not, its compares written either way;
+/// over a read and a quotient it tests the read alone; over two quotients it stays.
+#[test]
+fn the_sweep_makes_guards_plain_or_narrows_them_to_the_finite_factor() {
+    for form in [SweepForm::Named, SweepForm::Unnamed, SweepForm::Swapped] {
+        let s = sweep(form, true, reads);
+        assert_eq!(s.answer, (1, 0), "{form:?}");
+        assert_eq!(s.stored, s.product, "{form:?}: the store takes the product");
+        assert!(!s.m.blocks[0].body.contains(&id(s.sel)), "{form:?}");
+        s.m.well_formed().expect("well formed");
+
+        let s = sweep(form, true, read_and_quotient);
+        assert_eq!(s.answer, (0, 1), "{form:?}");
+        assert_eq!(s.stored, s.sel, "{form:?}: the guard stays");
+        assert_eq!(condition(&s.m, s.sel), s.xz, "{form:?}: the read's test alone");
+
+        let s = sweep(form, true, quotient_and_read);
+        assert_eq!(s.answer, (0, 1), "{form:?}");
+        assert_eq!(condition(&s.m, s.sel), s.yz, "{form:?}: the read's test alone");
+
+        let s = sweep(form, true, quotients);
+        assert_eq!(s.answer, (0, 0), "{form:?}");
+        assert_ne!(condition(&s.m, s.sel), s.xz, "{form:?}");
+        assert_ne!(condition(&s.m, s.sel), s.yz, "{form:?}");
+    }
+    // A finite constant that is not 0 beside a quotient: the product (the constant's test never
+    // holds, and the quotient's infinity times it is the legacy product too).
+    let s = sweep(SweepForm::Unnamed, true, |k, b| {
+        let (_, q) = read_and_quotient(k, b);
+        (k.m.f32(255f32.to_bits()), q)
+    });
+    assert_eq!(s.answer, (1, 0));
+}
+
+/// Nothing moves in a program the lowering did not translate with the pass (no guard named),
+/// nor a select of another form.
+#[test]
+fn the_sweep_leaves_other_programs_and_other_selects() {
+    let s = sweep(SweepForm::Unnamed, false, reads);
+    assert_eq!(s.answer, (0, 0));
+    assert_eq!(s.stored, s.sel);
+    let s = sweep(SweepForm::NegativeZero, true, reads);
+    assert_eq!(s.answer, (0, 0), "a select of -0 is not a guard");
+    assert_eq!(s.stored, s.sel);
+}
+
+/// What the narrowed and the plain guards give, against the legacy product written out, over
+/// zeros, infinities, NaNs and numbers: the same value wherever the factor found finite is a
+/// number (the analysis' reading of what a program reads), the sign of a zero aside.
+#[test]
+fn a_narrowed_guard_gives_the_legacy_product() {
+    let legacy = |x: f32, y: f32| if x == 0.0 || y == 0.0 { 0.0 } else { x * y };
+    let narrowed = |finite: f32, other: f32| if finite == 0.0 { 0.0 } else { finite * other };
+    let values = [0.0f32, -0.0, 1.0, -2.5, 1e-40, 3e38, f32::MAX, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
+    for &a in values.iter().filter(|v| v.is_finite()) {
+        for &b in &values {
+            let (want, got) = (legacy(a, b), narrowed(a, b));
+            assert!(want == got || want.is_nan() && got.is_nan(), "{a} x {b}: {want} against {got}");
+            // (both factors finite: the plain product, a zero of either sign for a zero)
+            if b.is_finite() {
+                assert!(want == a * b, "{a} x {b}");
+            }
+        }
+    }
+}
+
 // ---- selects under a guard ----
 
 /// A register merged under a mask and read again under the same mask, in one block, as the

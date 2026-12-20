@@ -154,6 +154,7 @@ pub use shader::{
     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, heap_view_slot, set_view_heap_limit, set_view_title_limit, view_heap_limit, view_title_limit,
 };
 pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
+pub use shader::{CONST_ROOT_REACH, CONST_ROOT_SPACE, CONST_ROOTS_MAX, TABLE_ROOT_SPACE, TABLE_ROOTS_MAX, USER_CONST_ROOT, USER_TABLE_ROOT};
 
 /// The loop limit without an override: 2^20.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
@@ -510,6 +511,7 @@ pub fn shader_opt() -> u32 {
             asked
         };
         let asked = if merge_table_loads() { asked | bitcode::opt::TABLE_LOADS } else { asked };
+        let asked = if legacy_sweep() { asked | bitcode::opt::LEGACY_SWEEP } else { asked };
         if dxil_exact_on() { asked | bitcode::opt::EXACT } else { asked }
     });
     // A program [`by_hash`]'s `OPT_PASSES` names: held to its entry's passes too, unless a speed
@@ -626,6 +628,67 @@ pub(crate) fn merge_table_loads() -> bool {
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static TEST_CONST_ROOTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_CS_CONST_ROOTS` (on by default since 1.5 RC5, `=0` turns it off; read once): a compute program reads the constants
+/// of the constant views its scalar loads read most at fixed places of its tables through root
+/// constant buffers (`lower/roots.rs`), up to [`CONST_ROOTS_MAX`], within the root signature's
+/// budget. Exact: the same bytes, a row past the view's bytes reads 0 as the raw view does.
+/// Part of the translation: in [`crate::SWITCHES`], so the shader cache keys on it.
+pub fn cs_const_roots() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_CONST_ROOTS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_CS_CONST_ROOTS"))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_TABLE_ROOTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_CS_TABLE_ROOTS=1` (off by default; read once): a compute program reads the words of up
+/// to [`TABLE_ROOTS_MAX`] view tables at entries its code fixes through root constant buffers
+/// at the tables' lists (`lower/tableroots.rs`), within the root signature's budget. Exact: the
+/// same words. Part of the translation: in [`crate::SWITCHES`], so the shader cache keys on it.
+pub fn cs_table_roots() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_TABLE_ROOTS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_CS_TABLE_ROOTS"))
+}
+
+/// `LARP_GFX_TABLE_ROOTS=1` (off by default; read once): [`cs_table_roots`] for the vertex,
+/// pixel and mesh programs of graphics pipelines, each stage within 32 root dwords so that the
+/// pipeline's two stages fit. Part of the translation: in [`crate::SWITCHES`].
+pub fn gfx_table_roots() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_TABLE_ROOTS.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_GFX_TABLE_ROOTS"))
+}
+
+/// `LARP_LEGACY_SWEEP=1` (off by default; read once): the clean-up pass
+/// `bitcode::opt::LEGACY_SWEEP` (`opt/lmb/flm3.rs`, `sweep_legacy_mul_guards`): at the end of
+/// the clean-up the legacy multiplies' guards are asked again whether their factors are finite,
+/// whoever made them, and a guard of two tests with one finite factor tests that one alone.
+/// Exact as `LARP_LMB_FLM3` is, and only where it runs. Part of the translation: in
+/// [`crate::SWITCHES`], so the shader cache keys on it. A program `by_hash` holds to its own
+/// passes runs it only if they name it.
+pub(crate) fn legacy_sweep() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_LEGACY_SWEEP"))
+}
+
+#[cfg(test)]
+thread_local! {
     pub(crate) static TEST_CLASS_TESTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
@@ -738,6 +801,29 @@ pub struct HostShader {
     /// lie in place of a view ([`BYTES_IN_HEAP`]): the program makes only
     /// raw handles of it, which take the dword either way, or none.
     pub slot_views: Vec<(u8, u32)>,
+    /// `LARP_CS_CONST_ROOTS`: the tables' constant views the program reads through root
+    /// constant buffers, by register ([`ConstRoot`]). The host binds `b<reg>` in
+    /// [`CONST_ROOT_SPACE`] at each bind and sets the view's [`USER_CONST_ROOT`] dword.
+    pub const_roots: Vec<ConstRoot>,
+    /// `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: the view tables (root parameters) whose
+    /// words the program reads through root constant buffers at entries its code fixes. The
+    /// host binds `b<table>` in [`TABLE_ROOT_SPACE`] at the table's list at each bind and sets
+    /// the table's [`USER_TABLE_ROOT`] dword.
+    pub table_roots: Vec<u8>,
+}
+
+/// A constant view at a fixed place of a descriptor table that a program reads through a root
+/// constant buffer (`LARP_CS_CONST_ROOTS`, [`HostShader::const_roots`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConstRoot {
+    /// The table's root parameter.
+    pub table: u8,
+    /// The view's entry in the table (32 bytes each).
+    pub entry: u32,
+    /// Its register, `b<reg>` in [`CONST_ROOT_SPACE`].
+    pub reg: u8,
+    /// The end of the bytes the program reads of it there, from its first.
+    pub max_bytes: u32,
 }
 
 /// The entry of [`HostShader::slot_views`] that stands for every entry of
@@ -892,6 +978,8 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
         lds_meetings: [0; 2],
+        const_roots: Vec::new(),
+        table_roots: Vec::new(),
     })
 }
 
@@ -1963,6 +2051,8 @@ fn emit_program(
         lds_meetings: l.lds_meetings,
         constant_reads: l.constant_reads,
         slot_views: l.slot_views,
+        const_roots: l.const_roots,
+        table_roots: l.table_roots,
     };
     Ok((shader, wave_size))
 }

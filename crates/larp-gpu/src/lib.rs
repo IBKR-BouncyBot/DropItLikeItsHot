@@ -51,6 +51,7 @@ mod made;
 mod meshfold;
 mod tiledcb;
 mod lmbpasses;
+mod constroots;
 mod heaps;
 mod sparse;
 pub mod cardmem;

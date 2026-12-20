@@ -463,6 +463,36 @@ pub fn root_signature_blob(stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)]) ->
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
         });
     }
+    // `LARP_CS_CONST_ROOTS`: the root constant buffers of the tables' constant views.
+    for &(s, vis) in stages {
+        for r in &s.const_roots {
+            params.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                        ShaderRegister: u32::from(r.reg),
+                        RegisterSpace: super::CONST_ROOT_SPACE,
+                        Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                    },
+                },
+                ShaderVisibility: vis,
+            });
+        }
+        // `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: the view tables' root constant buffers.
+        for &table in &s.table_roots {
+            params.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                        ShaderRegister: u32::from(table),
+                        RegisterSpace: super::TABLE_ROOT_SPACE,
+                        Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                    },
+                },
+                ShaderVisibility: vis,
+            });
+        }
+    }
     let mut samplers = Vec::new();
     for &(s, vis) in stages {
         for (n, d) in s.static_samplers.iter().enumerate() {
@@ -609,5 +639,7 @@ fn stub(pixel: bool, outputs: Vec<SigElement>) -> HostShader {
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        const_roots: Vec::new(),
+        table_roots: Vec::new(),
     }
 }

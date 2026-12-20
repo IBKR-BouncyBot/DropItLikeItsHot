@@ -103,8 +103,9 @@ pub(crate) enum Mode {
 /// [`Mode`] from the switch's value (off unless `1` or `auto`, case and
 /// spaces aside: opt-in).
 pub(crate) fn mode_from(value: Option<&str>) -> Mode {
+    // (on by default since 1.5 RC5: unset or empty is `1`)
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("1" | "on" | "true") => Mode::Defer,
+        None | Some("" | "1" | "on" | "true") => Mode::Defer,
         Some("auto") => Mode::Auto,
         _ => Mode::Off,
     }
@@ -143,6 +144,7 @@ pub(crate) fn active() -> bool {
 }
 
 mod adapt;
+mod prio;
 
 /// `LARP_DEFER_LISTS=auto` ([`adapt`]).
 static AUTO: OnceLock<bool> = OnceLock::new();
@@ -602,6 +604,9 @@ impl Recording {
                 self.run_guarded();
                 continue;
             }
+            // (`LARP_THIN_PRIORITY=demand`: a thread of ours has it; raised while this waits.
+            // Before the lock below, which that thread takes to note what it translated.)
+            prio::waiting_for(Arc::as_ptr(self) as usize);
             let inner = held(&self.inner);
             let finished = if whole { self.done() } else { self.translated.load(Acquire) >= target };
             if finished {
@@ -775,6 +780,8 @@ fn start() {
             // Placed as the layer's other frame threads (`LARP_RECORD_SIDE`).
             crate::host::frame_thread();
             SHARD.set(i.min(MOST_THREADS - 1));
+            // (`LARP_THIN_PRIORITY`: from the level it was placed at to normal.)
+            prio::thread_starts(i);
             loop {
                 let recording = {
                     let mut ready = held(&READY);
@@ -785,7 +792,12 @@ fn start() {
                         ready = WORK.wait(ready).unwrap_or_else(|e| e.into_inner());
                     }
                 };
-                recording.run_guarded();
+                {
+                    // (`LARP_THIN_PRIORITY=demand`: raised while a thread waits for it.)
+                    let _running = prio::running(i, Arc::as_ptr(&recording) as usize);
+                    recording.run_guarded();
+                }
+                prio::report();
             }
         };
         if let Err(e) = std::thread::Builder::new().name(format!("larp-list-{i}")).spawn(worker) {
@@ -927,7 +939,11 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
                 continue;
             }
             // All remaining recordings are actively running on `larp-list-*`
-            // threads; wait briefly on the first one.
+            // threads; wait briefly on the first one. (`LARP_THIN_PRIORITY=demand`:
+            // the threads translating them are raised while the submission waits.)
+            for rec in &pending {
+                prio::waiting_for(Arc::as_ptr(rec) as usize);
+            }
             let target = &pending[0];
             let inner = held(&target.inner);
             if !target.done() {
@@ -2022,13 +2038,15 @@ mod upload_tests {
 mod switch_tests {
     use super::*;
 
-    /// Off unless asked for: unset, `0` and anything but `1` or `auto` leave
-    /// the lists recording on the title's threads as before.
+    /// On by default since 1.5 RC5 (unset or empty is `1`); `0` and any word but `1`, `on`,
+    /// `true` or `auto` leave the lists recording on the title's threads as before.
     #[test]
-    fn the_deferral_is_opt_in() {
-        for v in [None, Some(""), Some("0"), Some("off"), Some("no"), Some("2"), Some("yes")] {
+    fn the_deferral_is_on_by_default() {
+        for v in [Some("0"), Some("off"), Some("no"), Some("2"), Some("yes")] {
             assert_eq!(mode_from(v), Mode::Off, "{v:?}");
         }
+        assert_eq!(mode_from(None), Mode::Defer);
+        assert_eq!(mode_from(Some("")), Mode::Defer);
         assert_eq!(mode_from(Some("1")), Mode::Defer);
         assert_eq!(mode_from(Some(" 1 ")), Mode::Defer);
         assert_eq!(mode_from(Some("auto")), Mode::Auto);

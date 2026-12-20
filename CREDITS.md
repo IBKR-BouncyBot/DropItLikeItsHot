@@ -533,6 +533,11 @@ count (`crates/larp-gpu/src/streamline.rs` `dlssg`); `LARP_DLSS_VRAM_RESERVE_MB`
 `LARP_REPLACE_FALLBACK` (vodka 490597c; `pipeline.rs` `unreplaced_translated`, `pipeline/host.rs` `made`; its launcher
 half not ported).
 
+From vodka by skuza-oss (github.com/skuza-oss/vodka, v0.7.3 to v0.8.1, `LARP_THIN_PRIORITY=demand`, its #2091;
+GPL-3.0-or-later), the idea only, written anew for this tree: the threads that translate written-down lists run at
+normal priority and are raised while a thread waits for the list they translate (`LARP_THIN_PRIORITY`,
+`crates/larp-gpu/src/list/thin/prio.rs`).
+
 From vodka by skuza-oss (github.com/skuza-oss/vodka, commit 225e47f, "#2563" in its message; GPL-3.0-or-later), for
 1.3.3 (issue #340): the crowd and traffic density options, `crowd_density` / `traffic_density` and
 `LARP_CROWD_DENSITY` / `LARP_TRAFFIC_DENSITY` (vodka's names): the title's five population density getters and their
@@ -604,7 +609,7 @@ register peak of `opt/gfx_flow.rs`; here `crates/larp-shader/src/emit/bitcode/op
 with `Shader::fold_mesh` in `emit/shader.rs`). Its source names an earlier origin of the fold only by a private
 tracker number. Ours gives each refusal a reason, takes the fold back if it leaves the module malformed, and makes
 the plain twin and the live arm (`LARP_MESH_FOLD_LIVE`, `crates/larp-gpu/src/meshfold.rs`) beside it. Also after it,
-off by default (on in 1.5 RC1 only, #438): `LARP_TILED_CB_LOCAL`, the idea of not opening the loops of the two tiled cascade shadow programs with
+on by default since the rework's second candidates: `LARP_TILED_CB_LOCAL`, the idea of not opening the loops of the two tiled cascade shadow programs with
 the constant buffer (its `crates/larp-shader/src/emit/by_hash.rs`, where the tiled shadow programs' loops open only
 with `LARP_TILED_SHADOWS_OPEN=1`; here one condition of `loops_open_of` in `crates/larp-shader/src/emit/by_hash.rs`,
 no code of theirs, with the live arm `LARP_TILED_CB_LOCAL_LIVE`, `crates/larp-gpu/src/tiledcb.rs`).
@@ -638,6 +643,14 @@ since the rework's second candidates (docs/SWITCHES.md, "Clean-up passes from la
   `shifted_raw` (`emit/lower.rs`) with the skip of the outer bound in its `Shader::bound` (`emit/shader.rs`); ours
   keeps the bounded base per block, marks as not wrapping only the adds whose operands it bounds itself, and takes
   a table list's offset in the heap view as unbounded.
+Branch `rework/lmb-shader-gap`, after its promoted constant buffers, off by default: `LARP_CS_CONST_ROOTS`, the
+idea of reading a compute program's most-read constant views at fixed table places through root constant buffers
+(`W11-PROMO-CBV-ULDC` and `LARP_CS_S23_SINGLE_BANK`; its `select_promo_cbvs`, `promo_cbv_handle_and_delta` and the
+`s_buffer_load` lowering of `crates/larp-shader/src/emit/lower.rs`, and `promoted_va` of
+`crates/larp-gpu/src/draw.rs`): the selection by load sites with its disqualifiers, the 4-bit row delta to an address
+on 256 bytes. Here `crates/larp-shader/src/emit/lower/roots.rs`, `crates/larp-gpu/src/constroots.rs` and
+`State::const_roots` in `crates/larp-gpu/src/draw.rs`; the readable-row bound, the zeros for a view with no known
+bytes and the root budget's retry are ours.
 The plain twin and the live arm (`LARP_LMB_PASSES_LIVE`, `crates/larp-gpu/src/lmbpasses.rs`) are ours. larp-more-better's
 own README credits upstream larp, Marvisak/VIctory, larpcity/larp, cuddlyblanket/larp-frontier, LarpCeption, sov87,
 dasidk/bandaid, RicerBoy/DropItLikeItsHot and fxceless/bbc-mods.

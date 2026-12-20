@@ -124,6 +124,16 @@ pub(crate) fn top_batch() -> bool {
     })
 }
 
+/// `LARP_RT_TLAS_GUARD` (off by default). Said once.
+pub(crate) fn tlas_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = dilih_core::switch::on("LARP_RT_TLAS_GUARD");
+        tracing::info!(on, "host ray tracing: LARP_RT_TLAS_GUARD (bottom levels built before a call's top levels, a barrier between)");
+        on
+    })
+}
+
 /// A build of `kind` recorded: `prims` triangles or instances, `bytes` of result, the title's
 /// `flags`, its destination `dest`.
 pub(crate) fn counted(kind: Kind, prims: u64, bytes: u64, flags: u32, dest: u64) {

@@ -324,6 +324,8 @@ mod gpu {
             lds_meetings: l.lds_meetings,
             constant_reads: l.constant_reads,
             slot_views: l.slot_views,
+            const_roots: l.const_roots,
+            table_roots: l.table_roots,
         };
         if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
             let mut copy = shader.dxil.clone();
@@ -2336,6 +2338,210 @@ mod gpu {
                 assert_eq!(got_on[t], got_off[t], "{name} thread {t}: ON != OFF");
                 assert_eq!(got_on[t], want, "{name} thread {t}: ON={:#010x} != want={want:#010x}", got_on[t]);
             }
+            ran += 1;
+        }
+        assert!(ran > 0, "neither hardware nor WARP ran");
+    }
+    /// `LARP_CS_CONST_ROOTS` on the card: a program reads 16 bytes at byte 16 and a dword at
+    /// byte 300 of the constant view at its table's entry 0 (a raw view of the first 256 bytes of
+    /// a buffer whose dword i holds 0x1000 + i) and stores dwords 5 and 6 and the far one through
+    /// the unordered view at entry 1. Translated without the switch it reads the constants
+    /// through the raw view; with it through the root constant buffer bound where the host binds
+    /// it (`larp-gpu` `constroots::place`: the view's first byte, 16 rows to read). Both store
+    /// 0x1005, 0x1006 and 0: the dword past the view reads 0 either way.
+    #[test]
+    fn a_constant_view_reads_the_same_through_a_root_constant_buffer() {
+        const fn smem(op: u32, dst: u8, base: u8, byte: u32) -> [u32; 2] {
+            [0x3D << 26 | op << 18 | (dst as u32) << 6 | (base as u32 >> 1), 125 << 25 | byte]
+        }
+        let mut words = vec![s_mov_b32(5, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(&smem(0x02, 16, 4, 32)); // s_load_dwordx4 s[16:19], s[4:5], 32
+        words.extend_from_slice(&smem(10, 12, 8, 16)); // s_buffer_load_dwordx4 s[12:15], s[8:11], 16
+        words.extend_from_slice(&smem(8, 20, 8, 300)); // s_buffer_load_dword s20, s[8:11], 300
+        words.extend([vop1(0x001, 1, 13), vop1(0x001, 2, 20), vop1(0x001, 3, 14)]);
+        words.extend_from_slice(&buffer_store_dword(1, 16, 0));
+        words.extend_from_slice(&buffer_store_dword(2, 16, 4));
+        words.extend_from_slice(&buffer_store_dword(3, 16, 8));
+        words.push(S_ENDPGM);
+        let used = |at: u32, kind| UsedResource { kind, root: RootType::Table, table_offset_dwords: at, lower_bound: at / 8, stride: 0, dwords: 4, user_data: 4, slot: 1 };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![
+                RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 4, base_register: 0, user_data: 0, slot: 0 },
+                RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 1 },
+            ],
+            used: vec![used(0, ResourceType::Cbv), used(8, ResourceType::Uav)],
+            io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [1, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            postfx: Vec::new(),
+        };
+        let translate = |on: bool| {
+            super::super::TEST_CONST_ROOTS.set(Some(on));
+            let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+            let st = structure::structure(&p).expect("structure");
+            let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+            let io = io::raise(&p, &native).expect("io::raise");
+            let c = crate::dxbc::Container { digest: [0; 16], version: (0, 0), size: 0, parts: Vec::new(), raw: &[] };
+            let shader = super::super::emit(&c, &native, &p, &st, &io, &res).expect("emit");
+            super::super::TEST_CONST_ROOTS.set(None);
+            if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+                let mut copy = shader.dxil.clone();
+                v.validate(&mut copy).expect("DXIL validation failed");
+            }
+            shader
+        };
+        let (off, on) = (translate(false), translate(true));
+        assert!(off.const_roots.is_empty());
+        assert_eq!(on.const_roots.len(), 1);
+        let run = |host: &Host, shader: &HostShader| -> Result<Vec<u32>, String> {
+            let (root, pso) = host.compute_pipeline(shader)?;
+            let device = &host.device;
+            // SAFETY: D3D12 calls on live objects with valid descriptions; the list's resources
+            // outlive its execution (waited for below).
+            unsafe {
+                let queue: ID3D12CommandQueue = device
+                    .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                    .map_err(|e| e.to_string())?;
+                let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).map_err(|e| e.to_string())?;
+                let list: ID3D12GraphicsCommandList =
+                    device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).map_err(|e| e.to_string())?;
+                let target = buffer(device, 256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+                let zeros = buffer(device, 1 << 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+                let back = buffer(device, 256, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+                // the constants: 64 KiB, dword i = 0x1000 + i (the view shows the first 256 bytes)
+                let consts = buffer(device, 1 << 16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                let mut p = std::ptr::null_mut();
+                consts.Map(0, None, Some(&mut p)).map_err(|e| e.to_string())?;
+                for i in 0..(1u32 << 14) {
+                    p.cast::<u32>().add(i as usize).write(0x1000 + i);
+                }
+                consts.Unmap(0, None);
+                let heap: ID3D12DescriptorHeap = device
+                    .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                        NumDescriptors: 2,
+                        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                        NodeMask: 0,
+                    })
+                    .map_err(|e| e.to_string())?;
+                let samplers: ID3D12DescriptorHeap = device
+                    .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+                        NumDescriptors: 1,
+                        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                        NodeMask: 0,
+                    })
+                    .map_err(|e| e.to_string())?;
+                let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
+                let cpu = heap.GetCPUDescriptorHandleForHeapStart();
+                let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: DXGI_FORMAT_R32_TYPELESS,
+                    ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_SRV { FirstElement: 0, NumElements: 64, StructureByteStride: 0, Flags: D3D12_BUFFER_SRV_FLAG_RAW },
+                    },
+                };
+                device.CreateShaderResourceView(&consts, Some(&srv), cpu);
+                let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                    Format: DXGI_FORMAT_R32_TYPELESS,
+                    ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                    Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_UAV { FirstElement: 0, NumElements: 64, Flags: D3D12_BUFFER_UAV_FLAG_RAW, ..Default::default() },
+                    },
+                };
+                device.CreateUnorderedAccessView(&target, None, Some(&uav), D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + step });
+                // the table's list: entry 0 the constants' raw view (slot 0), entry 1 the target's (slot 1)
+                let lists = buffer(device, 256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+                let mut p = std::ptr::null_mut();
+                lists.Map(0, None, Some(&mut p)).map_err(|e| e.to_string())?;
+                std::ptr::write_bytes(p.cast::<u8>(), 0, 256);
+                p.cast::<u32>().add(1).write(1);
+                lists.Unmap(0, None);
+                list.SetDescriptorHeaps(&[Some(heap.clone()), Some(samplers.clone())]);
+                list.SetComputeRootSignature(&root);
+                list.SetPipelineState(&pso);
+                let mut views: Vec<(u8, u8)> = shader
+                    .root_cbvs
+                    .iter()
+                    .map(|&r| (r, 0))
+                    .chain(shader.root_srvs.iter().map(|&r| (r, 1)))
+                    .chain(shader.root_uavs.iter().map(|&r| (r, 2)))
+                    .collect();
+                views.sort_unstable();
+                views.dedup();
+                let zero_va = zeros.GetGPUVirtualAddress();
+                let mut scratch = Vec::new();
+                for (k, &(slot, kind)) in views.iter().enumerate() {
+                    let param = 1 + k as u32;
+                    match kind {
+                        0 => list.SetComputeRootConstantBufferView(param, zero_va),
+                        1 if slot == super::super::SLOT_TABLES => list.SetComputeRootShaderResourceView(param, lists.GetGPUVirtualAddress()),
+                        1 => list.SetComputeRootShaderResourceView(param, zero_va),
+                        _ => {
+                            let b = buffer(device, 1 << 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+                            list.SetComputeRootUnorderedAccessView(param, b.GetGPUVirtualAddress());
+                            scratch.push(b);
+                        }
+                    }
+                }
+                // (the root constant buffers follow the views, `root_signature_blob`)
+                for (k, _) in shader.const_roots.iter().enumerate() {
+                    list.SetComputeRootConstantBufferView(1 + (views.len() + k) as u32, consts.GetGPUVirtualAddress());
+                }
+                let dwords = shader.user_data_dwords().max(1) as usize;
+                let mut ud = vec![0u32; dwords];
+                for u in &shader.user_data {
+                    ud[u.index as usize] = match (u.root, u.slot) {
+                        (RootType::Constants, 0) | (RootType::Table, 1) => 0,
+                        // the view's first byte bound, 256 bytes of it: no rows to skip, 16 to read
+                        (RootType::Other(super::super::USER_CONST_ROOT), 0) => 16 << 4,
+                        other => return Err(format!("unexpected user data {other:?}")),
+                    };
+                }
+                list.SetComputeRoot32BitConstants(0, ud.len() as u32, ud.as_ptr().cast(), 0);
+                list.Dispatch(1, 1, 1);
+                list.ResourceBarrier(&[transition(&target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                list.CopyBufferRegion(&back, 0, &target, 0, 256);
+                list.Close().map_err(|e| e.to_string())?;
+                queue.ExecuteCommandLists(&[Some(list.cast().map_err(|e| e.to_string())?)]);
+                let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(|e| e.to_string())?;
+                queue.Signal(&fence, 1).map_err(|e| e.to_string())?;
+                let start = std::time::Instant::now();
+                while fence.GetCompletedValue() < 1 {
+                    if let Err(e) = device.GetDeviceRemovedReason() {
+                        return Err(format!("device removed: {e}"));
+                    }
+                    if start.elapsed().as_secs() > 60 {
+                        return Err("the dispatch did not complete".to_owned());
+                    }
+                    std::thread::yield_now();
+                }
+                let mut p = std::ptr::null_mut();
+                back.Map(0, None, Some(&mut p)).map_err(|e| e.to_string())?;
+                let out = std::slice::from_raw_parts(p.cast::<u32>(), 3).to_vec();
+                back.Unmap(0, None);
+                Ok(out)
+            }
+        };
+        let _one = super::super::host::GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ran = 0;
+        for (name, warp) in [("hardware", false), ("WARP", true)] {
+            let Ok(host) = device(warp) else { continue };
+            let got_off = match run(&host, &off) {
+                Ok(v) => v,
+                Err(e) if warp => {
+                    eprintln!("{name}: {e}");
+                    continue;
+                }
+                Err(e) => panic!("{name} without the switch: {e}"),
+            };
+            let got_on = run(&host, &on).expect("with the switch");
+            assert_eq!(got_off, vec![0x1005, 0, 0x1006], "{name} without the switch");
+            assert_eq!(got_on, got_off, "{name}: with the switch");
             ran += 1;
         }
         assert!(ran > 0, "neither hardware nor WARP ran");

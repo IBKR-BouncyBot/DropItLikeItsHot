@@ -1211,7 +1211,7 @@ pub(crate) fn report() {
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     let heaviest: Vec<String> =
-        all.iter().take(40).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
+        all.iter().take(rows_named()).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();
     last_stage.sort_by(|a, b| b.1.total_cmp(&a.1));
     let draws: Vec<String> = last_stage.iter().take(30).map(|(name, ms)| format!("{name} {ms:.3}")).collect();
@@ -1327,6 +1327,17 @@ pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
     }
 }
 
+/// `LARP_CARD_TIMES_ROWS` (read once): how many of the heaviest rows a card-times line names;
+/// 40 when unset or unreadable, every row with 0 (to compare all rows of two builds).
+fn rows_named() -> usize {
+    static ROWS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *ROWS.get_or_init(|| match dilih_core::switch::num::<usize>("LARP_CARD_TIMES_ROWS") {
+        Some(0) => usize::MAX,
+        Some(n) => n,
+        None => 40,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1350,3 +1361,4 @@ mod tests {
         assert_eq!(b.dims, [8, 8, 1]);
     }
 }
+

@@ -174,6 +174,12 @@ pub const ALL: u32 = MODULE | FIRST;
 /// bit of `LARP_SHADER_OPT` (outside [`ALL`]): the switch adds it to the selection
 /// (`passes::Selection::from_switches`), a test by this bit.
 pub const TABLE_LOADS: u32 = 1 << 30;
+/// `LARP_LEGACY_SWEEP=1` ([`Module::sweep_legacy_mul_guards`], `lmb/flm3.rs`): at the end of
+/// the clean-up, every guard of a legacy multiply over factors now found finite is the plain
+/// product, and a guard of two zero tests with one factor found finite tests that factor
+/// alone. Only with `opt::lmb::FLM3` in the program. Not a bit of `LARP_SHADER_OPT` (outside
+/// [`ALL`]): the switch adds it to the selection, a test by this bit.
+pub const LEGACY_SWEEP: u32 = 1 << 29;
 /// The passes when `LARP_SHADER_OPT` is unset: all but [`DXIL_OPT`]'s, [`EXACT`], [`APART`]
 /// and [`VODKA`]'s.
 pub const DEFAULT: u32 = ALL & !DXIL_OPT & !EXACT & !APART & !VODKA;

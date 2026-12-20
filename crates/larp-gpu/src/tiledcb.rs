@@ -1,5 +1,5 @@
 //! `LARP_TILED_CB_LOCAL_LIVE` (live; on by default): the in-run arms of `LARP_TILED_CB_LOCAL`
-//! (`larp_shader::emit::tiled_cb_local`, read at start, off by default since 1.5 RC2, #438: the two tiled cascade shadow programs
+//! (`larp_shader::emit::tiled_cb_local`, read at start, on by default: the two tiled cascade shadow programs
 //! it names run as local 32-lane waves). With the switch on and twins asked for ([`twins`]:
 //! the live switch set in the environment, or named by the live file at start), the pipeline
 //! of each of the two is made twice, also with the program as a run with the switch off

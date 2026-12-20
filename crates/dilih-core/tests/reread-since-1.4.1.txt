@@ -47,6 +47,7 @@ LARP_CRASH_GUARD	Bool(Exact1) default=0	Bool(Core) default=0	was on only for exa
 LARP_CULL_FIRST	Bool(TrimNot0) default=1	Bool(CoreOn) default=1	was off only for 0, trimmed: now off, false, no and the empty value are off too (were on)
 LARP_CUTSCENE_PIPELINES	Bool(TrimNot0) default=1	Bool(CoreOn) default=1	was off only for 0, trimmed: now off, false, no and the empty value are off too (were on)
 LARP_CVT_SATURATE	Bool(Exact1) default=0	Bool(Core) default=0	was on only for exactly 1: now trimmed ("1 " from cmd is on), and on, true, yes are on; any other word but 0, off, false, no is on with a warning (was off)
+LARP_DEFER_LISTS	Enum default=0	Enum default=1	was off unless 1, on, true or auto: now unset or empty is 1 (the list calls are made by larp's threads by default since 1.5 RC5); 0 or another word turns it off
 LARP_DETILE_LUT	Bool(Exact1) default=0	Bool(Core) default=0	was on only for exactly 1: now trimmed ("1 " from cmd is on), and on, true, yes are on; any other word but 0, off, false, no is on with a warning (was off)
 LARP_DLSSG_UNLOCK	Enum default=0	Bool(Core) default=0	was on only for 1, on, true, yes in lower case: now an on/off switch with the standard words, trimmed, any case; a word that is not one is on with a warning
 LARP_DLSS_KEEP	Bool(TrimNot0) default=1	Bool(CoreOn) default=1	was off only for 0, trimmed: now off, false, no and the empty value are off too (were on)

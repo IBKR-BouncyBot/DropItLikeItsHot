@@ -213,6 +213,8 @@ fn compute_programs_get_words_after_the_layouts_dwords() {
             lds_meetings: [0; 2],
             constant_reads: Vec::new(),
             slot_views: Vec::new(),
+            const_roots: Vec::new(),
+            table_roots: Vec::new(),
         };
         let host = with(false, Some(read), || kept.binding_plan());
         assert!(host.accesses.is_empty());
@@ -404,4 +406,142 @@ fn lane_pairs_get_no_words_where_the_form_adds_a_branch() {
         assert_eq!(plan.words.words.is_empty(), left_out, "{read:?} {verify}");
         assert_eq!(notes.excluded == Some(binding::Excluded::LanePairs), left_out);
     }
+}
+
+/// `LARP_CS_CONST_ROOTS`: `f` with the switch as given.
+fn with_const_roots<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    super::super::TEST_CONST_ROOTS.set(Some(on));
+    let r = f();
+    super::super::TEST_CONST_ROOTS.set(None);
+    r
+}
+
+/// A compute program that reads, from the constant view at entry `k` of its table for each k
+/// in `loads`, the dwords of `s_buffer_load_dword*` `op` (8 one, 9 two, 10 four) at byte
+/// `byte` (`soffset`: 125 none, else that SGPR added), and stores the first one through the
+/// unordered view at the entry after the last.
+fn const_reader(loads: &[(u32, u32, u32, u32)], kind: ResourceType) -> NativeProgram {
+    let views = loads.iter().map(|l| l.0).max().map_or(0, |m| m + 1);
+    let mut words = vec![s_mov_b32(5, 0x80)];
+    for (n, &(entry, op, byte, soffset)) in loads.iter().enumerate() {
+        let at = 20 + 4 * n as u8;
+        words.extend_from_slice(&s_load_dwordx4_at(at, 4, 32 * entry));
+        let mut load = smem_at(op, 12, at, byte);
+        load[1] = soffset << 25 | byte;
+        words.extend_from_slice(&load);
+    }
+    words.push(vop1(0x001, 0, 12));
+    words.extend_from_slice(&s_load_dwordx4_at(16, 4, 32 * views));
+    words.extend_from_slice(&buffer_store_dword(0, 16, 0));
+    words.push(S_ENDPGM);
+    let entries: Vec<u32> = (0..=views).collect();
+    let mut native = program(&words, &entries, &[]);
+    for u in native.used.iter_mut().take(views as usize) {
+        u.kind = kind;
+    }
+    native
+}
+
+/// The DXIL of `l` passes the validator, where the validator is there.
+fn validated(l: &Lowered) {
+    if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+        let mut copy = l.dxil.clone();
+        v.validate(&mut copy).expect("DXIL validation failed");
+    }
+}
+
+#[test]
+fn a_constant_view_read_at_fixed_places_is_read_through_a_root_constant_buffer() {
+    use super::super::{ConstRoot, USER_CONST_ROOT};
+    let native = const_reader(&[(0, 10, 16, 125), (0, 8, 4, 125)], ResourceType::Cbv);
+    let off = with_const_roots(false, || lower_native(&native, Vec::new()));
+    assert!(off.const_roots.is_empty());
+    assert!(!off.user_data.iter().any(|u| u.root == RootType::Other(USER_CONST_ROOT)));
+    let on = with_const_roots(true, || lower_native(&native, Vec::new()));
+    validated(&on);
+    // the view at entry 0 of table 1, read to byte 32 (the dwordx4 at 16)
+    assert_eq!(on.const_roots, vec![ConstRoot { table: 1, entry: 0, reg: 0, max_bytes: 32 }]);
+    let words: Vec<_> = on.user_data.iter().filter(|u| u.root == RootType::Other(USER_CONST_ROOT)).collect();
+    assert_eq!(words.len(), 1);
+    assert_eq!(words[0].slot, 0);
+    // every other user-data dword is where it was, and the root views are the plain form's
+    let others: Vec<_> = on.user_data.iter().filter(|u| u.root != RootType::Other(USER_CONST_ROOT)).copied().collect();
+    assert_eq!(others, off.user_data);
+    assert_eq!((&on.root_cbvs, &on.root_srvs, &on.root_uavs), (&off.root_cbvs, &off.root_srvs, &off.root_uavs));
+    assert!(on.dxil != off.dxil);
+    // (the switch off is the plain form, byte for byte)
+    let again = with_const_roots(false, || lower_native(&native, Vec::new()));
+    assert!(again.dxil == off.dxil);
+}
+
+#[test]
+fn only_constant_views_read_at_fixed_offsets_take_a_root_constant_buffer() {
+    // a raw (shader resource) view: none
+    let srv = with_const_roots(true, || lower_native(&const_reader(&[(0, 8, 16, 125)], ResourceType::Srv), Vec::new()));
+    assert!(srv.const_roots.is_empty());
+    // a constant view read only at an offset the code computes (soffset s5): none
+    let computed = with_const_roots(true, || lower_native(&const_reader(&[(0, 8, 16, 5)], ResourceType::Cbv), Vec::new()));
+    assert!(computed.const_roots.is_empty());
+    // in a pixel program: none (compute only)
+    assert!(with_const_roots(true, || lower_user_data_ps(true)).const_roots.is_empty());
+}
+
+#[test]
+fn at_most_six_views_take_root_constant_buffers_those_read_most_first() {
+    use super::super::CONST_ROOTS_MAX;
+    // views 0..7, view 7 read three times, view 6 twice, the others once
+    let mut loads: Vec<(u32, u32, u32, u32)> = (0..8).map(|e| (e, 8, 4 * e, 125)).collect();
+    loads.extend([(7, 8, 0, 125), (7, 9, 8, 125), (6, 8, 0, 125)]);
+    let native = const_reader(&loads, ResourceType::Cbv);
+    let on = with_const_roots(true, || lower_native(&native, Vec::new()));
+    validated(&on);
+    assert_eq!(on.const_roots.len(), CONST_ROOTS_MAX);
+    assert_eq!((on.const_roots[0].entry, on.const_roots[1].entry), (7, 6));
+    assert!(on.const_roots.iter().enumerate().all(|(k, r)| r.reg == k as u8 && r.table == 1));
+    // (view 7's loads reach byte 28 + 4 and byte 8 + 8)
+    assert_eq!(on.const_roots[0].max_bytes, 32);
+    let words = on.user_data.iter().filter(|u| u.root == RootType::Other(super::super::USER_CONST_ROOT)).count();
+    assert_eq!(words, CONST_ROOTS_MAX);
+    assert!(super::words::root_layout(&on).cost() + 2 * CONST_ROOTS_MAX as u32 + dilih_abi::binding::RootLayout::RESERVE_DWORDS <= 64);
+}
+
+/// `LARP_CS_TABLE_ROOTS` / `LARP_GFX_TABLE_ROOTS`: `f` with the switches as given.
+fn with_table_roots<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    super::super::TEST_TABLE_ROOTS.set(Some(on));
+    let r = f();
+    super::super::TEST_TABLE_ROOTS.set(None);
+    r
+}
+
+#[test]
+fn a_tables_words_at_fixed_entries_are_read_through_a_root_constant_buffer() {
+    use super::super::USER_TABLE_ROOT;
+    for entries in [&[0u32, 2][..], &[3, 1, 1], &[0, 1, 2, 3, 4, 5]] {
+        let native = cs(entries, &[]);
+        let off = with_table_roots(false, || lower_native(&native, Vec::new()));
+        assert!(off.table_roots.is_empty());
+        let on = with_table_roots(true, || lower_native(&native, Vec::new()));
+        validated(&on);
+        assert_eq!(on.table_roots, vec![1], "{entries:?}");
+        let words: Vec<_> = on.user_data.iter().filter(|u| u.root == RootType::Other(USER_TABLE_ROOT)).collect();
+        assert_eq!(words.len(), 1, "{entries:?}");
+        assert_eq!(words[0].slot, 1);
+        // the stage still declares its lists (the host makes them, and finds the table's there)
+        assert!(on.root_srvs.contains(&SLOT_TABLES));
+        let others: Vec<_> = on.user_data.iter().filter(|u| u.root != RootType::Other(USER_TABLE_ROOT)).copied().collect();
+        assert_eq!(others, off.user_data, "{entries:?}");
+        assert!(on.dxil != off.dxil);
+        assert!(with_table_roots(false, || lower_native(&native, Vec::new())).dxil == off.dxil);
+    }
+}
+
+#[test]
+fn table_and_constant_roots_go_together_within_the_budget() {
+    let native = const_reader(&[(0, 10, 16, 125), (1, 8, 0, 125)], ResourceType::Cbv);
+    let both = with_table_roots(true, || with_const_roots(true, || lower_native(&native, Vec::new())));
+    validated(&both);
+    assert_eq!(both.const_roots.len(), 2);
+    assert_eq!(both.table_roots, vec![1]);
+    let cost = super::words::root_layout(&both).cost() + 2 * 3;
+    assert!(cost + dilih_abi::binding::RootLayout::RESERVE_DWORDS <= 64);
 }

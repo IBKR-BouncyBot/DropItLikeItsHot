@@ -310,6 +310,124 @@ impl Module {
         any
     }
 
+    /// `LARP_LEGACY_SWEEP` ([`crate::emit::bitcode::opt::LEGACY_SWEEP`], off by default): the
+    /// question of [`Self::simplify_legacy_mul_guards`] asked again at the end of the clean-up,
+    /// after the D2 passes and the table reads, of every guard of the legacy multiply's form
+    /// (named or not: a guard the passes made again, or one whose factors only became reads or
+    /// constants late), and one more answer: a guard of two zero tests whose product is not
+    /// plain, where one factor is now found finite, tests that factor alone (what the lowering
+    /// does when it finds it finite first, [`Self::flm3_plain`]). Only in a program the lowering
+    /// translated with [`super::FLM3`] (it named a guard). Returns
+    /// `(guards made plain, guards narrowed to one test)`.
+    ///
+    /// The form: `select(t, +0.0, x * y)` with `t` one of `x == 0`, `y == 0` (ordered compares,
+    /// either operand order) or the `or` of both. Exact as [`super::FLM3`] is: the same
+    /// analysis, the same reading of what the program reads as finite, the sign of a zero
+    /// product aside; a narrowed guard gives the legacy product wherever the other factor is
+    /// an infinity or NaN beside a zero (the finite factor is the zero, and its test holds),
+    /// and the plain one elsewhere.
+    pub(in crate::emit::bitcode) fn sweep_legacy_mul_guards(&mut self) -> (usize, usize) {
+        if self.legacy_mul_guards.is_empty() || self.blocks.is_empty() {
+            return (0, 0);
+        }
+        let tree = self.dominator_tree();
+        let (mut plain, mut narrowed) = (0, 0);
+        let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
+        let mut stack: Vec<(usize, Option<Guard>)> = vec![(0, None)];
+        while let Some((b, mut held)) = stack.pop() {
+            if let [p] = tree.preds[b][..]
+                && let Some(Term::CondBr(cond, t, f)) = self.blocks[p].term
+                && t != f
+                && matches!(cond, V::Inst(_))
+            {
+                held = Some(Guard { cond, want: b == t });
+            }
+            let body = self.blocks[b].body.clone();
+            for i in body {
+                let Some((test, x, y, product)) = self.legacy_guard_form(i) else { continue };
+                if self.flm3_plain_g(x, y, held) {
+                    repl[i as usize] = Some(product);
+                    plain += 1;
+                    continue;
+                }
+                let Some((tx, ty)) = test else { continue };
+                let fx = !self.may_produce_nonfinite_g(x, 64, held);
+                let fy = !self.may_produce_nonfinite_g(y, 64, held);
+                let one = match (fx, fy) {
+                    (true, false) => tx,
+                    (false, true) => ty,
+                    _ => continue,
+                };
+                if let Op::Select(c, _, _) = &mut self.insts[i as usize].op {
+                    *c = one;
+                    narrowed += 1;
+                }
+            }
+            stack.extend(tree.children[b].iter().map(|&c| (c, held)));
+        }
+        if plain > 0 {
+            for blk in &mut self.blocks {
+                blk.body.retain(|&i| repl[i as usize].is_none());
+                if let Some(Term::CondBr(c, t, f)) = blk.term {
+                    blk.term = Some(Term::CondBr(resolve(&repl, c), t, f));
+                }
+            }
+            let (blocks, insts) = (&self.blocks, &mut self.insts);
+            for blk in blocks {
+                for &i in blk.phis.iter().chain(&blk.body) {
+                    map_operands(&mut insts[i as usize].op, |v| resolve(&repl, v));
+                }
+            }
+        }
+        (plain, narrowed)
+    }
+
+    /// Whether instruction `i` is a guard of the legacy multiply's form (see
+    /// [`Self::sweep_legacy_mul_guards`]): its factors `x`, `y`, the product, and for a guard of
+    /// two tests the compare of each factor (`Some((x == 0, y == 0))`; `None` for one test).
+    #[allow(clippy::type_complexity)]
+    fn legacy_guard_form(&self, i: u32) -> Option<(Option<(V, V)>, V, V, V)> {
+        let Op::Select(c, zero, product) = self.insts[i as usize].op else { return None };
+        // (+0 alone: the guard's own constant; a select of -0 is some other code)
+        if self.float_k(zero).map(f32::to_bits) != Some(0) {
+            return None;
+        }
+        let V::Inst(mi) = product else { return None };
+        let Op::Bin(Bin::Mul, x, y) = self.insts[mi as usize].op else { return None };
+        if !matches!(self.types[self.type_of(product).0 as usize], TypeDef::Float) {
+            return None;
+        }
+        // The factor a compare tests for zero, if it is one of `x == 0` / `0 == x`.
+        let tested = |t: V| -> Option<V> {
+            let V::Inst(ti) = t else { return None };
+            let Op::Cmp(p, a, b) = self.insts[ti as usize].op else { return None };
+            if p != pred::OEQ {
+                return None;
+            }
+            let is_zero = |v: V| self.float_k(v).is_some_and(|k| k == 0.0);
+            if is_zero(b) && !is_zero(a) {
+                Some(a)
+            } else if is_zero(a) && !is_zero(b) {
+                Some(b)
+            } else {
+                None
+            }
+        };
+        if let Some(f) = tested(c) {
+            return (f == x || f == y).then_some((None, x, y, product));
+        }
+        let V::Inst(ci) = c else { return None };
+        let Op::Bin(Bin::Or, c1, c2) = self.insts[ci as usize].op else { return None };
+        let (f1, f2) = (tested(c1)?, tested(c2)?);
+        if f1 == x && f2 == y {
+            Some((Some((c1, c2)), x, y, product))
+        } else if f1 == y && f2 == x {
+            Some((Some((c2, c1)), x, y, product))
+        } else {
+            None
+        }
+    }
+
     /// For a float that is a number and not an infinity whatever the program reads: a
     /// power of two its magnitude does not pass. (larp-more-better's `bounded`, `opt.rs`.)
     fn bounded(&self, v: V, depth: u32) -> Option<f32> {

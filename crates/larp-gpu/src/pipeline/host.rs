@@ -424,6 +424,14 @@ pub(crate) struct Stage {
     /// The root parameter of the layer's constants (`crate::tonemap`), where
     /// its replacement binds them.
     pub(crate) layer_constants: Option<u32>,
+    /// `LARP_CS_CONST_ROOTS`: the constant views the program reads through root constant
+    /// buffers, each with its root parameter and the user-data dword the bind sets for it
+    /// (`larp_shader::emit::USER_CONST_ROOT`).
+    pub(crate) const_roots: Vec<(larp_shader::emit::ConstRoot, u32, u32)>,
+    /// `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: the view tables whose words the program
+    /// reads through root constant buffers, each with its root parameter and the user-data
+    /// dword the bind sets for it (`larp_shader::emit::USER_TABLE_ROOT`).
+    pub(crate) table_roots: Vec<(u8, u32, u32)>,
     /// What a bind reads of the stage's program ([`Plan`]).
     pub(crate) plan: Plan,
 }
@@ -1195,6 +1203,8 @@ impl HostPipeline {
                 unlocal: which == Code::Unlocal && shader.unlocal_translated().is_some(),
                 unlmb: which == Code::Unlmb && !quad && shader.unlmb_translated().is_some(),
                 layer_constants: None,
+                const_roots: Vec::new(),
+                table_roots: Vec::new(),
                 plan: Plan::of(translated),
             };
             if asks && crate::shader_replace::layer_constants(&shader.hash) {
@@ -1306,6 +1316,49 @@ impl HostPipeline {
                         ShaderVisibility: visibility,
                     });
                 }
+            }
+            // `LARP_CS_CONST_ROOTS`: a root constant buffer for each constant view the program
+            // reads through one, its user-data dword beside it (none without the dword: the
+            // translation always asks for it).
+            for r in &t.const_roots {
+                let word = t
+                    .user_data
+                    .iter()
+                    .find(|u| u.root == larp_shader::RootType::Other(larp_shader::emit::USER_CONST_ROOT) && u.slot == r.reg);
+                let Some(word) = word else { continue };
+                stage.const_roots.push((*r, params.len() as u32, word.index));
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: u32::from(r.reg),
+                            RegisterSpace: larp_shader::emit::CONST_ROOT_SPACE,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                        },
+                    },
+                    ShaderVisibility: visibility,
+                });
+            }
+            // `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: a root constant buffer for each view
+            // table whose words the program reads through one, its user-data dword beside it.
+            for &table in &t.table_roots {
+                let word = t
+                    .user_data
+                    .iter()
+                    .find(|u| u.root == larp_shader::RootType::Other(larp_shader::emit::USER_TABLE_ROOT) && u.slot == table);
+                let Some(word) = word else { continue };
+                stage.table_roots.push((table, params.len() as u32, word.index));
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: u32::from(table),
+                            RegisterSpace: larp_shader::emit::TABLE_ROOT_SPACE,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                        },
+                    },
+                    ShaderVisibility: visibility,
+                });
             }
             let static_samplers = crate::aniso16::static_samplers(&t.static_samplers);
             places.extend(super::samplers::places(&host.device, &static_samplers));

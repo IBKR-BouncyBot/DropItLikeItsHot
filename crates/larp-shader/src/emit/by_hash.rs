@@ -787,7 +787,7 @@ thread_local! {
     pub(crate) static TEST_TILED_CB_LOCAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// `LARP_TILED_CB_LOCAL=1` (off by default since 1.5 RC2, #438; read once; in `crate::SWITCHES`): the two programs
+/// `LARP_TILED_CB_LOCAL` (on by default, `=0` turns it off; read once; in `crate::SWITCHES`): the two programs
 /// of [`TILED_CB`] keep the whole stall guard, and so their cache keys take tag 10
 /// ([`rules_for`]); no other program changes.
 pub fn tiled_cb_local() -> bool {
@@ -1045,22 +1045,23 @@ const SPEED: &[(u64, Speed, bool)] = include!("by_hash/speed.rs");
 /// `LARP_NATIVE_SPEED`: which speed rules ([`SPEED`]) are taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeSpeed {
-    /// None (unset, empty, `0`, `off`, `none`; the default for 1.5: the timing test decides
-    /// later): every program is translated as before the speed rules.
+    /// None (`0`, `off`, `none`, `false`, `no`): every program is translated as before the
+    /// speed rules.
     Off,
-    /// The exact ones (`1`, `on`, `exact`).
+    /// The exact ones (`1`, `on`, `exact`; also unset, empty or another word: the default since
+    /// 1.5 RC5).
     Exact,
     /// Every one, the approximate ones too (`all`).
     All,
 }
 
 impl NativeSpeed {
-    /// The value as read; anything else is the default ([`Self::Off`]).
+    /// The value as read; unset, empty or anything else is the default ([`Self::Exact`]).
     pub fn parse(value: Option<&str>) -> Self {
         match value.unwrap_or("").trim().to_ascii_lowercase().as_str() {
-            "1" | "on" | "true" | "yes" | "exact" => Self::Exact,
+            "0" | "off" | "none" | "false" | "no" => Self::Off,
             "all" => Self::All,
-            _ => Self::Off,
+            _ => Self::Exact,
         }
     }
 }
@@ -1401,7 +1402,11 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     // for a program: those stay as they were.
     // `LARP_FIRE_WALK_COUNT` (see [`fire_walk_count`]): the same seven with their counters.
     let h = hash(&c);
-    match (own_loop_limit(h), fire_index(h).is_some() && fire_walk_count()) {
+    // `LARP_EMIT_FIX` (see [`EMIT_LOOPS`]) and `LARP_LOOP_CAP` (see [`loop_cap_of`]): a
+    // translation of its own for each number of rounds.
+    let rules = emit_rounds_of(h).map_or(rules, |rounds| loop_cap_rules(&rules, EMIT_TAG, rounds));
+    let rules = loop_cap_of(h).map_or(rules, |rounds| loop_cap_rules(&rules, CAP_TAG, rounds));
+    match (fire_loop_limit(h), fire_index(h).is_some() && fire_walk_count()) {
         (Some(rounds), false) => fire_rules(&rules, rounds),
         (rounds, true) => fire_count_rules(&fire_rules(&rules, rounds.unwrap_or(0))),
         (None, false) => rules,
@@ -1459,20 +1464,113 @@ const FIRE_ROUNDS: u32 = 64;
 /// The loop limit of the program `h` of its own, if it has one (`LARP_FIRE_FIX`,
 /// [`FIRE_LISTS`]).
 pub(super) fn own_loop_limit(h: u64) -> Option<u32> {
+    fire_loop_limit(h).or_else(|| loop_cap_of(h)).or_else(|| emit_rounds_of(h))
+}
+
+/// `LARP_FIRE_FIX`'s rounds for the program `h`, if it is one of [`FIRE_LISTS`].
+fn fire_loop_limit(h: u64) -> Option<u32> {
     static ROUNDS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     let rounds = *ROUNDS.get_or_init(|| fire_rounds_of(dilih_core::env::var("LARP_FIRE_FIX").ok().as_deref()));
     rounds.filter(|_| FIRE_LISTS.contains(&h))
 }
 
-/// The place of program `h` in [`FIRE_LISTS`] (its counters' place in the buffer of
-/// `LARP_FIRE_WALK_COUNT`), if it is one of them.
-pub fn fire_index(h: u64) -> Option<usize> {
-    FIRE_LISTS.iter().position(|&f| f == h)
+/// The GPU particle emitters that place particles on a model's surface
+/// (`GpuParticleEmit:CS_Emit_Dynamic_Model*`, `by_hash/emit_loops.rs`): one console wave of 64
+/// lanes a group, here two host waves of 32 that meet in group memory. Their outer work loop
+/// takes work from counters in group memory with atomic adds, and the wave leaves it when a
+/// wave-wide vote, which the two halves exchange, says no lane has any left. In play some walks
+/// of that loop never see the vote end: counted in a fire scene (`LARP_LOOP_COUNT`, RTX 5080),
+/// most walks took a few rounds, and 1 to 7 % ran to the compute stage's limit of 4,096 rounds,
+/// each round of which holds the whole group at a dozen barriers. These programs run while
+/// things burn (the flames along burning models and people), hundreds of dispatches a frame, and
+/// a few lanes spinning held the card for most of a frame. With `LARP_EMIT_FIX` (on unless `0`)
+/// their loops stop after [`EMIT_ROUNDS`] rounds.
+// shortcut: a bound, not the reason the vote does not end. A group memory fence in the split
+// halves' accesses that get no meeting did not change it (a test build, 2026-12-19), nor
+// `LARP_LDS_ONE_HALF=0`. What remains is the work loop's own order between the halves (each
+// half's atomic adds, and its first lane's picks, against the other's).
+const EMIT_LOOPS: &[u64] = include!("by_hash/emit_loops.rs");
+
+/// The rounds `LARP_EMIT_FIX` gives the loops of [`EMIT_LOOPS`] unless it names a number: far
+/// above the rounds their walks take when they end by themselves.
+const EMIT_ROUNDS: u32 = 256;
+
+/// `LARP_EMIT_FIX`'s rounds for the program `h`, if it is one of [`EMIT_LOOPS`].
+fn emit_rounds_of(h: u64) -> Option<u32> {
+    static ROUNDS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let rounds = *ROUNDS.get_or_init(|| rounds_of(dilih_core::env::var("LARP_EMIT_FIX").ok().as_deref(), EMIT_ROUNDS));
+    rounds.filter(|_| EMIT_LOOPS.contains(&h))
 }
 
-/// The programs of [`FIRE_LISTS`], in their order (the host names the counters by them).
+/// [`loop_cap_rules`]'s tags: `LARP_EMIT_FIX` and `LARP_LOOP_CAP`.
+const EMIT_TAG: u64 = 0x454d_4954_4c4f_4f50; // "EMITLOOP"
+const CAP_TAG: u64 = 0x4c4f_4f50_4341_5021; // "LOOPCAP!"
+
+/// `LARP_LOOP_CAP=<hash>:<rounds>,...` (diagnostics, unset by default): the compute loops of
+/// each named program stop after that many rounds (2 to 4,096) instead of the stage's 4,096, to
+/// tell from a run whether a program's card time is spent in loops that run long. Each named
+/// program's cache key takes its cap ([`rules_for`]); no other program changes.
+fn loop_cap_of(h: u64) -> Option<u32> {
+    static CAPS: std::sync::OnceLock<Vec<(u64, u32)>> = std::sync::OnceLock::new();
+    CAPS.get_or_init(|| loop_caps_of(dilih_core::env::var("LARP_LOOP_CAP").ok().as_deref()))
+        .iter()
+        .find(|e| e.0 == h)
+        .map(|e| e.1)
+}
+
+/// [`loop_cap_of`]'s entries from the switch's value: `<16 hex digits>:<rounds>`, comma
+/// separated; an entry that does not read is left out.
+fn loop_caps_of(value: Option<&str>) -> Vec<(u64, u32)> {
+    value
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|e| {
+            let (h, n) = e.trim().split_once(':')?;
+            let h = u64::from_str_radix(h.trim().trim_start_matches("0x"), 16).ok()?;
+            let n = n.trim().parse::<u32>().ok().filter(|&n| n >= 2)?;
+            Some((h, n.min(1 << 12)))
+        })
+        .collect()
+}
+
+/// [`rules_for`]'s digest of a program with loops capped by [`emit_rounds_of`] or
+/// [`loop_cap_of`]: its other rules' digest, the switch's tag, then the cap.
+fn loop_cap_rules(rules: &[u8; 32], tag: u64, rounds: u32) -> [u8; 32] {
+    let mut f = Feed(blake3::Hasher::new());
+    f.0.update(rules);
+    f.u64(tag);
+    f.u32(rounds);
+    *f.0.finalize().as_bytes()
+}
+
+/// The programs whose loops count their rounds: [`FIRE_LISTS`], then those `LARP_LOOP_COUNT`
+/// names (16 hex digits each, comma separated; diagnostics), in that order.
+fn counted_programs() -> &'static [u64] {
+    static ALL: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| counted_of(dilih_core::env::var("LARP_LOOP_COUNT").ok().as_deref()))
+}
+
+/// [`counted_programs`] from `LARP_LOOP_COUNT`'s value.
+fn counted_of(value: Option<&str>) -> Vec<u64> {
+    let mut all = FIRE_LISTS.to_vec();
+    for h in value.unwrap_or("").split(',').filter_map(|h| u64::from_str_radix(h.trim().trim_start_matches("0x"), 16).ok()) {
+        if !all.contains(&h) {
+            all.push(h);
+        }
+    }
+    all
+}
+
+/// The place of program `h` among the counted programs (its counters' place in the buffer of
+/// `LARP_FIRE_WALK_COUNT` and `LARP_LOOP_COUNT`), if it is one of them.
+pub fn fire_index(h: u64) -> Option<usize> {
+    counted_programs().iter().position(|&f| f == h)
+}
+
+/// The counted programs: [`FIRE_LISTS`], then `LARP_LOOP_COUNT`'s, in their order (the host
+/// names the counters by them).
 pub fn fire_programs() -> &'static [u64] {
-    FIRE_LISTS
+    counted_programs()
 }
 
 #[cfg(test)]
@@ -1492,16 +1590,23 @@ pub fn fire_walk_count() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| dilih_core::switch::on("LARP_FIRE_WALK_COUNT"))
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_FIRE_WALK_COUNT") || counted_programs().len() > FIRE_LISTS.len())
 }
 
 /// `LARP_FIRE_FIX`'s rounds: `0` or `off` none (the compute stage's 4,096); a number from 2 that
 /// many, at most the stage's; unset, `1` or anything else [`FIRE_ROUNDS`].
 fn fire_rounds_of(value: Option<&str>) -> Option<u32> {
+    rounds_of(value, FIRE_ROUNDS)
+}
+
+/// A loop bound switch's rounds (`LARP_FIRE_FIX`, `LARP_EMIT_FIX`): `0` or `off` none (the
+/// compute stage's 4,096); a number from 2 that many, at most the stage's; unset, `1` or
+/// anything else `default`.
+fn rounds_of(value: Option<&str>, default: u32) -> Option<u32> {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("0" | "off") => None,
-        Some(v) => Some(v.parse::<u32>().ok().filter(|&n| n >= 2).map_or(FIRE_ROUNDS, |n| n.min(1 << 12))),
-        None => Some(FIRE_ROUNDS),
+        Some(v) => Some(v.parse::<u32>().ok().filter(|&n| n >= 2).map_or(default, |n| n.min(1 << 12))),
+        None => Some(default),
     }
 }
 
@@ -1787,6 +1892,48 @@ mod tests {
         assert_ne!(a, fire_rules(&[1; 32], FIRE_ROUNDS));
     }
 
+    /// `LARP_EMIT_FIX`: the particle emitters' model programs, and no other, stop their loops
+    /// after [`EMIT_ROUNDS`] with the switch unset; each number of rounds is a key of its own,
+    /// and the switch reads as `LARP_FIRE_FIX` does.
+    #[test]
+    fn emit_loops_have_their_own_limit_and_key() {
+        assert_eq!(EMIT_LOOPS.len(), 6);
+        for &h in EMIT_LOOPS {
+            assert_eq!(own_loop_limit(h), Some(EMIT_ROUNDS), "{h:016x}");
+            assert!(!FIRE_LISTS.contains(&h), "{h:016x}");
+            assert_eq!(rule_of(h), None, "{h:016x}");
+        }
+        // the same family's programs without the work loop keep the stage's limit
+        for h in [0xc907_4ed5_3445_fd20, 0x9662_5151_12a3_f961, 0] {
+            assert_eq!(own_loop_limit(h), None, "{h:016x}");
+        }
+        let a = loop_cap_rules(&NO_RULES, EMIT_TAG, EMIT_ROUNDS);
+        assert_ne!(a, NO_RULES);
+        assert_ne!(a, loop_cap_rules(&NO_RULES, EMIT_TAG, 64));
+        assert_ne!(a, loop_cap_rules(&NO_RULES, CAP_TAG, EMIT_ROUNDS));
+        assert_eq!(rounds_of(None, EMIT_ROUNDS), Some(EMIT_ROUNDS));
+        assert_eq!(rounds_of(Some("off"), EMIT_ROUNDS), None);
+        assert_eq!(rounds_of(Some(" 0 "), EMIT_ROUNDS), None);
+        assert_eq!(rounds_of(Some("1"), EMIT_ROUNDS), Some(EMIT_ROUNDS));
+        assert_eq!(rounds_of(Some("64"), EMIT_ROUNDS), Some(64));
+        assert_eq!(rounds_of(Some("99999"), EMIT_ROUNDS), Some(1 << 12));
+    }
+
+    /// `LARP_LOOP_CAP` and `LARP_LOOP_COUNT` read their lists; a word that does not read is left
+    /// out, and the counted programs are the fire lists' first.
+    #[test]
+    fn loop_cap_and_loop_count_read_their_lists() {
+        assert_eq!(loop_caps_of(None), vec![]);
+        assert_eq!(
+            loop_caps_of(Some("57f1b81de55c2842:256, 0xae0deeafe219c15c:1,zz:4,0000000000000001:99999")),
+            vec![(0x57f1_b81d_e55c_2842, 256), (1, 1 << 12)]
+        );
+        assert_eq!(counted_of(None), FIRE_LISTS.to_vec());
+        let counted = counted_of(Some("57f1b81de55c2842, 2e92491c2ae5472b,nope"));
+        assert_eq!(&counted[..FIRE_LISTS.len()], FIRE_LISTS);
+        assert_eq!(&counted[FIRE_LISTS.len()..], &[0x57f1_b81d_e55c_2842]);
+    }
+
     /// `LARP_FIRE_WALK_COUNT`: off unless set, each fire list program has its place (its
     /// counters'), no other program has one, and the counting digest is a key of its own.
     #[test]
@@ -1934,15 +2081,15 @@ mod tests {
     /// ones too; unset, `0`, `off`, `none` and anything else none (off by default for 1.5).
     #[test]
     fn native_speed_reads_off_exact_or_all() {
-        for exact in [Some("exact"), Some(" 1 "), Some("on"), Some(" EXACT ")] {
+        for exact in [None, Some(""), Some("exact"), Some(" 1 "), Some("on"), Some(" EXACT "), Some("what")] {
             assert_eq!(NativeSpeed::parse(exact), NativeSpeed::Exact, "{exact:?}");
         }
-        for off in [None, Some(""), Some("0"), Some(" OFF"), Some("none"), Some("false"), Some("no"), Some("what")] {
+        for off in [Some("0"), Some(" OFF"), Some("none"), Some("false"), Some("no")] {
             assert_eq!(NativeSpeed::parse(off), NativeSpeed::Off, "{off:?}");
         }
         assert_eq!(NativeSpeed::parse(Some(" All ")), NativeSpeed::All);
-        // (the tests' environment leaves it unset: off by default for 1.5)
-        assert_eq!(native_speed(), NativeSpeed::Off);
+        // (the tests' environment leaves it unset: the exact rules by default since 1.5 RC5)
+        assert_eq!(native_speed(), NativeSpeed::Exact);
     }
 
     /// [`SPEED`]: an entry is taken (and keyed, tag 14) by `LARP_NATIVE_SPEED` as its exactness
@@ -2028,8 +2175,9 @@ mod tests {
             if exact {
                 with_native_speed(NativeSpeed::Exact, || assert_eq!(passes(h), plain | more, "{h:016x}"));
             }
-            // (unset: off for 1.5, the hold as before)
-            assert_eq!(passes(h), held.map_or(plain, |k| plain & k), "{h:016x}");
+            // (unset: the exact rules since 1.5 RC5; an approximate entry keeps the hold as before)
+            let unset = if exact { plain | more } else { held.map_or(plain, |k| plain & k) };
+            assert_eq!(passes(h), unset, "{h:016x}");
         }
     }
 

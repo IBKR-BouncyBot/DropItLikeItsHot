@@ -11,11 +11,27 @@
   option, `LARP_YOUNG_WAIT=1` in Further switches, makes the card finish work already in flight before fresh
   graphics memory is reused; please try it if you hit this. When a freeze does happen, more is now captured
   about it, and the log notes when a raised Windows `TdrDelay` is hiding the card's reset.
+- Fire: fixed particle effects on burning objects and vehicles getting stuck in a loop on the graphics card (#409).
+- Some AMD cards stopping with a page fault while ray-tracing structures are built. A test option,
+  `LARP_RT_TLAS_GUARD=1` in Settings > Advanced > Further switches, builds the bottom levels of the structures
+  before the top levels that read them, with a wait between; if your AMD card crashes with ray tracing on, please
+  try it and tell us in the issue.
 - When a game data file cannot be unpacked, the log line now names the file and counts how often it has
   failed, so a damaged copy can be found quickly.
 
 ### Changed
 
+- On by default now, each with `=0` to turn it off: compute shaders read the constants of their tables' constant
+  views through root constant buffers (`LARP_CS_CONST_ROOTS`); the game's command lists are recorded by larp's own
+  threads (`LARP_DEFER_LISTS`), raised only while the game waits for a list (`LARP_THIN_PRIORITY=demand`); the
+  ray-tracing structures are built with one build-flag policy and compacted (`LARP_RT_POLICY`). The first start
+  after the update prepares every shader again.
+- The two tiled sun-shadow programs that read the constant buffer use their RC1 form again (`LARP_TILED_CB_LOCAL`,
+  on). The stair-stepped blocks on characters reported in #438 came from the stain and dirt shaders, fixed in RC4;
+  `LARP_TILED_CB_LOCAL=0` gives the exact form.
+- The translator's own rules for two shaders whose replacement files were dropped in 1.5 (the material masks and the
+  particle light atlas) are on by default now (`LARP_NATIVE_SPEED=exact`). They leave what the shaders draw as it
+  was; only these two shaders are prepared again at the first start. `LARP_NATIVE_SPEED=0` turns them off.
 - **No replacement shader files.** The package no longer includes replacement shader files, and larp no longer
   looks for a `shader-replace` folder beside the program or stops without one. The fixes those files carried are
   now applied by larp itself while it prepares the game's shaders: the ray-traced sun shadows, lamp shadows,
@@ -84,7 +100,8 @@
   see-through shadow maps' widths, grass shadows off at Low, and which levels change the lighting, water, skin,
   decal, fur, stand-in and texture streaming paths. The settings guide says how to compare one row.
 - The shader translation has more switches on by default (docs/SWITCHES.md); each takes `=0` to give the earlier
-  translation back: `LARP_FMA_SPLIT_ONLY` (the console's fused multiply-adds stay fused in every program but
+  translation back: `LARP_TILED_CB_LOCAL` (the two tiled cascade shadow programs that read the constant buffer keep
+  their whole stall guard), `LARP_FMA_SPLIT_ONLY` (the console's fused multiply-adds stay fused in every program but
   the one tiled shadow pass that showed hard shadow blocks with them), `LARP_LMB_FLM3` with `LARP_LMB_FLM3_CLASS`
   (a guarded multiply whose factors are found finite is a plain multiply), `LARP_LMB_GUARD_SELECTS` (a value merged
   under a condition and read only under the same condition is read without the merge) and `LARP_SHIFTED_RAW` (the
@@ -136,22 +153,19 @@
   - `LARP_LMB_DOM_LOADS`, `LARP_LMB_LOOP_READS`, `LARP_LMB_SINK`, `LARP_LMB_BOUNDED_LOOPS` (or
     `LARP_LMB_PASSES=<list>`), `LARP_NATIVE_CLASS_TESTS` and `LARP_MERGE_TABLE_LOADS`: more clean-up passes of the
     shader translation, none of which changes what a shader computes.
-  - `LARP_NATIVE_FAST=1` and `LARP_NATIVE_SPEED=exact` (or `all`): rules for the shaders that used to come from
-    replacement files. Each changes only those shaders when it is turned on.
+  - `LARP_NATIVE_FAST=1` and `LARP_NATIVE_SPEED=all`: rules for the shaders that used to come from replacement
+    files. Each changes only those shaders when it is turned on. (`LARP_NATIVE_SPEED=exact` is now the default; see
+    Changed.)
   - `LARP_DECAL_WHOLE=1` (#438): stains, dirt and blood on clothes and skin with stair-stepped edges of small
     blocks. The two shaders that draw these marks work on squares of 8 x 8 pixels, and on NVIDIA cards each half
     of a square could decide on its own which marks it shows. With the switch both shaders are prepared so that the
     whole square decides together, as on the console. Only these two shaders are prepared again. When shaders are
     prepared, the log now also says for each shader with such a rule which form it took (`NATIVE-FORM` lines).
-  - Live switches for comparing within one run: `LARP_TILED_CB_LOCAL_LIVE=0` (with `LARP_TILED_CB_LOCAL=1`),
+  - Live switches for comparing within one run: `LARP_TILED_CB_LOCAL_LIVE=0`,
     `LARP_LMB_PASSES_LIVE=0`.
 
 ### Fixed
 
-- **Tiled sun shadows: the earlier exact form is back by default** (#438). In 1.5 RC1 the two tiled sun shadow
-  programs that read the constant buffer were prepared in a simpler form, which drew 16x16 stair-stepped blocks
-  where sunlight falls through leaves onto characters. They are prepared in their exact form again;
-  `LARP_TILED_CB_LOCAL=1` still gives the RC1 form for comparison.
 - **AMD cards: ray-traced reflections fixed** (#437). In 1.5 RC1 AMD's graphics driver failed to prepare the six
   programs that find what the ray-traced reflections hit, so their work was skipped and water and other
   reflections looked blocky. On AMD cards those six are now prepared in the form the driver takes

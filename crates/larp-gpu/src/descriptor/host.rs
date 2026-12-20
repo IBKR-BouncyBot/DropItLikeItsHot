@@ -62,6 +62,13 @@ pub(crate) struct HostHeap {
     /// shows, its first address and its end (both 0: no view), and under
     /// the lock whether its making was tried ([`HostHeap::heap_view`]).
     heap_view: ([std::sync::atomic::AtomicU64; 2], Mutex<bool>),
+    /// `LARP_CS_CONST_ROOTS`: the GPU address of the heap view's first byte (0: none yet).
+    heap_view_gpu: std::sync::atomic::AtomicU64,
+    /// `LARP_CS_CONST_ROOTS`: for each dynamic slot [`HostHeap::raw_at`] made last, the GPU
+    /// address of the view's first byte and its bytes (high half) with the bytes of the buffer
+    /// from there (low half, at most `u32::MAX`); zeros for a slot made otherwise since. Empty
+    /// with the switch off.
+    raws: Box<[[std::sync::atomic::AtomicU64; 2]]>,
     /// The record (view index and generation) each slot was last made from
     /// ([`HostHeap::make_from`]). Protected per slot by the heap's fixed stripe
     /// mapping (`LARP_DESCRIPTOR_STRIPES`) so all 8 recording threads do not
@@ -535,6 +542,10 @@ impl HostHeap {
             dynamic_base,
             sampler,
             heap_view: Default::default(),
+            heap_view_gpu: std::sync::atomic::AtomicU64::new(0),
+            raws: (0..if !sampler && root_places_asked() { dynamic as usize } else { 0 })
+                .map(|_| Default::default())
+                .collect(),
             made_locks: (0..stripes.len()).map(|_| MadeStripe(Mutex::new(()))).collect(),
             stripes,
             made: (0..count as usize)
@@ -1129,6 +1140,8 @@ impl HostHeap {
         *tried = true;
         let len = len.min(larp_shader::emit::CONSTANTS_REACH);
         self.raw_at(self.dynamic_base, &buffer, 0, len);
+        // SAFETY: a live buffer.
+        self.heap_view_gpu.store(unsafe { buffer.GetGPUVirtualAddress() }, Release);
         tracing::debug!(
             "heap view: a raw view of {from:#x}+{len:#x} of the title's graphics heap fed in the card's memory at \
              view heap slot {}; tables' constants there are read through it by offset",
@@ -1588,6 +1601,14 @@ impl HostHeap {
         crate::byteviews::srv(&host.device, buffer, &desc, 4, self.cpu(index));
         self.set_shift(index, 0);
         self.keep_shown(index, buffer);
+        if let Some(raw) = self.raw_record(index) {
+            use std::sync::atomic::Ordering::Relaxed;
+            // SAFETY: a live buffer.
+            let (gpu, width) = unsafe { (buffer.GetGPUVirtualAddress(), buffer.GetDesc().Width) };
+            let room = width.saturating_sub(offset).min(u64::from(u32::MAX));
+            raw[0].store(gpu + offset, Relaxed);
+            raw[1].store(len.min(u64::from(u32::MAX)) << 32 | room, Relaxed);
+        }
     }
 
     /// Makes slot `index` (a dynamic one) a raw buffer view that reads
@@ -1596,6 +1617,36 @@ impl HostHeap {
         null_buffer_view(self.cpu(index));
         self.set_shift(index, 0);
         self.keep(index, None);
+        if let Some(raw) = self.raw_record(index) {
+            raw[0].store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The record [`HostHeap::raws`] keeps of dynamic slot `index`; none for any other slot
+    /// (and with `LARP_CS_CONST_ROOTS` off).
+    fn raw_record(&self, index: u32) -> Option<&[std::sync::atomic::AtomicU64; 2]> {
+        self.raws.get(index.checked_sub(self.dynamic_base)? as usize)
+    }
+
+    /// `LARP_CS_CONST_ROOTS`: where the raw view [`HostHeap::raw_at`] last made at dynamic slot
+    /// `index` begins on the card (the GPU address of its first byte), its bytes, and the bytes
+    /// of its buffer from there; none for a slot it did not make.
+    pub(crate) fn raw_place(&self, index: u32) -> Option<(u64, u64, u64)> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let raw = self.raw_record(index)?;
+        let gpu = raw[0].load(Relaxed);
+        let sizes = raw[1].load(Relaxed);
+        (gpu != 0).then_some((gpu, sizes >> 32, sizes & u64::from(u32::MAX)))
+    }
+
+    /// `LARP_CS_CONST_ROOTS`: where byte `offset` of the heap view lies on the card and the
+    /// bytes of the view from there; none before the view is made or past its end.
+    pub(crate) fn heap_view_place(&self, offset: u64) -> Option<(u64, u64)> {
+        use std::sync::atomic::Ordering::Acquire;
+        let gpu = self.heap_view_gpu.load(Acquire);
+        let (end, start) = (self.heap_view.0[1].load(Acquire), self.heap_view.0[0].load(Acquire));
+        let len = end.checked_sub(start)?;
+        (gpu != 0 && end != 0 && offset < len).then(|| (gpu + offset, len - offset))
     }
 
     /// Makes slot `index` (a dynamic one) a raw unordered access view of
@@ -4976,6 +5027,13 @@ mod give_back_tests {
         let old = give_back(&next, &kept, 2, 4, 9, 1, |_| panic!("nothing to give back"));
         assert!(old.is_empty());
     }
+}
+
+
+/// Whether a translation switch asks the binds where raw views lie on the card
+/// (`LARP_CS_CONST_ROOTS`, `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: [`HostHeap::raw_place`]).
+fn root_places_asked() -> bool {
+    larp_shader::emit::cs_const_roots() || larp_shader::emit::cs_table_roots() || larp_shader::emit::gfx_table_roots()
 }
 
 #[cfg(test)]

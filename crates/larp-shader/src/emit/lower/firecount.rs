@@ -32,7 +32,7 @@ use super::*;
 /// The root UAV the counts go to (`u245 space1`; the slots above are the host's own).
 pub const SLOT_FIRE_COUNTS: u8 = 245;
 /// Loops of a program with dwords of their own.
-pub const FIRE_COUNT_LOOPS: u32 = 2;
+pub const FIRE_COUNT_LOOPS: u32 = 8;
 /// Dwords a loop has in the buffer: a program's loops are at [`FIRE_COUNT_LOOPS`] times this
 /// times its place in `by_hash::FIRE_LISTS`, in their order.
 pub const FIRE_COUNT_STRIDE: u32 = 4;

@@ -214,10 +214,16 @@ fn key_value(
     }
 }
 
-/// The on/off switches of the key that are keyed by whether they are on ([`key_value`]), not by
-/// the environment's text: on by default but `LARP_TILED_CB_LOCAL` (off again since 1.5 RC2, #438).
-const KEYED_IN_FORCE: [&str; 5] =
-    ["LARP_TILED_CB_LOCAL", "LARP_LMB_FLM3", "LARP_LMB_FLM3_CLASS", "LARP_LMB_GUARD_SELECTS", "LARP_SHIFTED_RAW"];
+/// The on/off switches of the key that are on by default and keyed by whether they are on
+/// ([`key_value`]), not by the environment's text.
+const KEYED_IN_FORCE: [&str; 6] = [
+    "LARP_TILED_CB_LOCAL",
+    "LARP_LMB_FLM3",
+    "LARP_LMB_FLM3_CLASS",
+    "LARP_LMB_GUARD_SELECTS",
+    "LARP_SHIFTED_RAW",
+    "LARP_CS_CONST_ROOTS",
+];
 
 /// The part of [`build`]'s key for the switches a translation reads: each of `names`, in
 /// their order, with what `value` gives for it (the environment; nothing when unset).
@@ -604,6 +610,14 @@ fn encode(s: &HostShader) -> Vec<u8> {
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
     }
+    word(&mut out, s.const_roots.len() as u32);
+    for r in &s.const_roots {
+        for value in [u32::from(r.table), r.entry, u32::from(r.reg), r.max_bytes] {
+            word(&mut out, value);
+        }
+    }
+    word(&mut out, s.table_roots.len() as u32);
+    out.extend(&s.table_roots);
     out
 }
 
@@ -689,6 +703,17 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
+    let n = r.word()? as usize;
+    let mut const_roots = Vec::with_capacity(n.min(larp_shader::emit::CONST_ROOTS_MAX));
+    for _ in 0..n {
+        const_roots.push(larp_shader::emit::ConstRoot {
+            table: u8::try_from(r.word()?).ok()?,
+            entry: r.word()?,
+            reg: u8::try_from(r.word()?).ok()?,
+            max_bytes: r.word()?,
+        });
+    }
+    let table_roots = r.list()?;
     r.0.is_empty().then_some(HostShader {
         stage,
         dxil,
@@ -704,6 +729,8 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         lds_meetings,
         constant_reads,
         slot_views,
+        const_roots,
+        table_roots,
     })
 }
 
@@ -878,6 +905,10 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         "LARP_MERGE_TABLE_LOADS",
         "LARP_NATIVE_CLASS_TESTS",
         "LARP_AMD_KEEP_LATCHES",
+        "LARP_LEGACY_SWEEP",
+        "LARP_CS_CONST_ROOTS",
+        "LARP_CS_TABLE_ROOTS",
+        "LARP_GFX_TABLE_ROOTS",
     ];
     // (the switches a plain twin's key leaves out are all among them)
     assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);
@@ -922,8 +953,10 @@ fn a_twins_key_is_the_key_without_its_switches() {
     };
     let lmb: &[&str] = &larp_shader::emit::LMB_SWITCHES;
     // The switches on by default, turned off: the environment every twin's key is compared in
-    // but for its own switches. (`LARP_TILED_CB_LOCAL` is off by default since 1.5 RC2, #438.)
-    const OFF: [(&str, &str); 5] = [
+    // but for its own switches.
+    const OFF: [(&str, &str); 7] = [
+        ("LARP_CS_CONST_ROOTS", "0"),
+        ("LARP_TILED_CB_LOCAL", "0"),
         ("LARP_LMB_FLM3", "0"),
         ("LARP_LMB_FLM3_CLASS", "0"),
         ("LARP_LMB_GUARD_SELECTS", "0"),
@@ -934,13 +967,7 @@ fn a_twins_key_is_the_key_without_its_switches() {
     // With nothing set: the twin's key is that of the run with the twin's switches `=0`, and
     // not the run's own, where its switches are on by default.
     assert_eq!(key(&[], &["LARP_TILED_CB_LOCAL"]), key(&[("LARP_TILED_CB_LOCAL", "0")], &[]));
-    // `LARP_TILED_CB_LOCAL`, off by default: unset and `=0` are one key, the key of `=1`'s twin;
-    // `=1` is another.
-    let local: &[(&str, &str)] = &[("LARP_TILED_CB_LOCAL", "1")];
-    assert_eq!(key(&[], &["LARP_TILED_CB_LOCAL"]), key(&[], &[]));
-    assert_eq!(key(local, &["LARP_TILED_CB_LOCAL"]), key(&[], &[]));
-    assert_ne!(key(local, &[]), key(&[], &[]));
-    assert_eq!(key(&[("LARP_TILED_CB_LOCAL", "on")], &[]), key(local, &[]));
+    assert_ne!(key(&[], &["LARP_TILED_CB_LOCAL"]), key(&[], &[]));
     let lmb_off: &[(&str, &str)] = &[("LARP_LMB_FLM3", "off"), ("LARP_LMB_FLM3_CLASS", "0"), ("LARP_LMB_GUARD_SELECTS", "0")];
     assert_eq!(key(&[], lmb), key(lmb_off, &[]));
     assert_ne!(key(&[], lmb), key(&[], &[]));

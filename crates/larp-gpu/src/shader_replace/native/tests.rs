@@ -66,6 +66,8 @@ fn translation(nvidia: bool) -> HostShader {
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        const_roots: Vec::new(),
+        table_roots: Vec::new(),
     }
 }
 

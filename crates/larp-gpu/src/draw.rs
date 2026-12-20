@@ -3142,6 +3142,11 @@ impl State {
         if kind == USER_ZERO {
             return 0;
         }
+        // A root constant buffer's rows: set after the table rows are in ([`State::const_roots`],
+        // [`State::table_roots`]).
+        if kind == larp_shader::emit::USER_CONST_ROOT || kind == larp_shader::emit::USER_TABLE_ROOT {
+            return 0;
+        }
         // A table word: resolved after the table rows are in ([`State::table_words`]); until
         // then, and on any other path, the program reads its list.
         if kind == larp_shader::emit::binding::USER_TABLE_WORD {
@@ -3660,6 +3665,18 @@ impl State {
                 }
                 if !plan.binding.words.words.is_empty() {
                     self.table_words(t, plan, compute, list_view.is_some(), &mut values);
+                }
+                // `LARP_CS_CONST_ROOTS`: the root constant buffers and their dwords.
+                if !stage.const_roots.is_empty() && !self.const_roots(list, stage, compute, list_view.is_some(), &mut values) {
+                    self.scratch.values = values;
+                    once!("draw: dropped, no memory to bind a root constant buffer at (LARP_CS_CONST_ROOTS)");
+                    return false;
+                }
+                // `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: the tables' root constant buffers.
+                if !stage.table_roots.is_empty() && !self.table_roots(list, stage, compute, list_view.is_some(), &mut values) {
+                    self.scratch.values = values;
+                    once!("draw: dropped, no room to bind a view table's root constant buffer at (LARP_*_TABLE_ROOTS)");
+                    return false;
                 }
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe { self.sent.constants(list, compute, param, &values) };
@@ -6439,6 +6456,111 @@ impl State {
         };
         words::count(Some(words::fill(&plan.binding, &places, word_at, unresolved, words::verify(), values)));
         self.scratch.places = places;
+    }
+
+    /// `LARP_CS_CONST_ROOTS`: binds the root constant buffer of each constant view `stage`'s
+    /// program reads through one (`crate::constroots`), where the list word of its table entry
+    /// says its constants lie (`listed`: the stage's lists were made), else at zeros; and puts
+    /// the view's dword in `values`. False if not even the zeros could be bound.
+    fn const_roots(
+        &mut self,
+        list: &HostList,
+        stage: &crate::pipeline::host::Stage,
+        compute: bool,
+        listed: bool,
+        values: &mut [u32],
+    ) -> bool {
+        let heap = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This).host()).flatten();
+        for &(root, param, user) in &stage.const_roots {
+            let word = if listed { self.list_word(compute, root.table, root.entry) } else { None };
+            let placed = word.zip(heap).and_then(|(w, h)| crate::constroots::of_word(h, w));
+            crate::constroots::count(placed.is_some());
+            let Some((gpu, dword)) = placed.or_else(crate::constroots::zeros) else {
+                return false;
+            };
+            if let Some(v) = values.get_mut(user as usize) {
+                *v = dword;
+            }
+            // SAFETY: an open list; the bytes are the heap view's (made for good), a raw view's
+            // the list holds, or the zeros (made for good).
+            unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
+        }
+        true
+    }
+
+    /// `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: binds the root constant buffer of each
+    /// view table `stage`'s program reads words of through one, at the table's list the stage's
+    /// lists hold (`listed`: they were made), and puts the table's dword in `values`
+    /// (`larp_shader::emit::USER_TABLE_ROOT`). A list off 16 bytes is copied first into scratch
+    /// memory on 256 bytes, the null slot after it to its last row. False if a list could not
+    /// be bound.
+    fn table_roots(
+        &mut self,
+        list: &HostList,
+        stage: &crate::pipeline::host::Stage,
+        compute: bool,
+        listed: bool,
+        values: &mut [u32],
+    ) -> bool {
+        let Some(heap) = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This)) else {
+            return false;
+        };
+        let Some(host) = heap.host() else {
+            return false;
+        };
+        let heap_key = std::ptr::from_ref(heap) as usize;
+        for &(table, param, user) in &stage.table_roots {
+            let placed = if listed { self.scratch.starts.iter().find(|p| p.slot == table) } else { None };
+            let Some(&Placed { source, len, chunk, offset, .. }) = placed else {
+                return false;
+            };
+            // Where the list lies on the card: in the chunk the stage's lists' view shows.
+            let chunk_at = self.list_views.get(&(heap_key, chunk)).and_then(|&view| host.raw_place(view));
+            let bytes = (len as u64 * 4).next_multiple_of(16);
+            let mut at = chunk_at
+                .filter(|&(gpu, ..)| (gpu + offset).is_multiple_of(16))
+                .and_then(|(gpu, _, room)| crate::constroots::place(gpu + offset, bytes, room.saturating_sub(offset)));
+            if at.is_none() {
+                // Off 16 bytes: a copy on 256 bytes, padded to its last row with the null slot.
+                let words: &[u32] = match source {
+                    Source::Table(t) => &self.built_ref(compute, t).words,
+                    Source::Own(start) => self.scratch.words.get(start..start + len).unwrap_or(&[]),
+                };
+                let Some((gpu, to)) = list.scratch(bytes.max(16)) else {
+                    return false;
+                };
+                let null = host.title_null();
+                // SAFETY: room for `bytes` (at least 16) of the list's scratch memory, which
+                // nothing else writes.
+                unsafe {
+                    let to = to.cast::<u32>();
+                    std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len());
+                    for k in words.len()..(bytes.max(16) / 4) as usize {
+                        to.add(k).write(null);
+                    }
+                }
+                at = crate::constroots::place(gpu, bytes.max(16), bytes.max(16).next_multiple_of(256));
+            }
+            let Some((gpu, dword)) = at else {
+                return false;
+            };
+            if let Some(v) = values.get_mut(user as usize) {
+                *v = dword;
+            }
+            // SAFETY: an open list; the list's scratch memory, which the list holds.
+            unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
+        }
+        true
+    }
+
+    /// The word of entry `entry` of the list of table `table` the stage's lists hold (made by
+    /// [`State::table_lists`] for this bind).
+    fn list_word(&self, compute: bool, table: u8, entry: u32) -> Option<u32> {
+        let p = self.scratch.starts.iter().find(|p| p.slot == table)?;
+        match p.source {
+            Source::Table(at) => self.built_ref(compute, at).words.get(entry as usize).copied(),
+            Source::Own(start) => self.scratch.words.get(start.checked_add(entry as usize)?).copied(),
+        }
     }
 
     /// The list at `at`, which [`State::built_mut`] has made.
