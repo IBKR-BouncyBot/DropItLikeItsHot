@@ -427,7 +427,10 @@ impl Module {
                 let inst = &self.insts[i as usize];
                 let mut bad = false;
                 for_each_operand(&inst.op, |v| {
-                    bad |= matches!(v, V::Inst(x) if ballots.contains(&x)) && !matches!(inst.op, Op::Extract(_, 0 | 1));
+                    // (with `memory`, also dwords 2 and 3, which a ballot of 64 lanes leaves 0)
+                    let read = matches!(inst.op, Op::Extract(_, 0 | 1))
+                        || memory && matches!(inst.op, Op::Extract(_, 2 | 3));
+                    bad |= matches!(v, V::Inst(x) if ballots.contains(&x)) && !read;
                 });
                 if bad {
                     return Err(BALLOT_USE);
@@ -758,7 +761,13 @@ impl Pairing<'_> {
         if let Op::Extract(V::Inst(agg), k) = inst.op
             && let Some(&halves) = self.ballots.get(&agg)
         {
-            // dword 0 is the first lanes' ballot, dword 1 the second lanes'
+            // dword 0 is the first lanes' ballot, dword 1 the second lanes'; 2 and 3 (lanes 64 and
+            // up, taken with `memory` only) are 0
+            if k >= 2 {
+                let zero = self.m.i32(0);
+                self.map.insert(i, [zero, zero]);
+                return Ok(());
+            }
             self.m.insts[i as usize].op = Op::Extract(halves[k as usize], 0);
             out.push(i);
             return Ok(());
@@ -1001,6 +1010,52 @@ mod tests {
         assert_eq!(module(&["store", "load"], false).pair_lanes(None, true), Err(REGION_MEMORY));
         assert_eq!(module(&["load", "store"], false).pair_lanes(None, true), Err(REGION_MEMORY));
         assert_eq!(module(&["barrier"], false).pair_lanes(None, true), Err(REGION_BARRIER));
+    }
+
+    /// A ballot of the lanes over 0 whose four dwords are all read: refused without the switch
+    /// (dwords 2 and 3 were never taken), on: dwords 0 and 1 are the two lane halves' ballots
+    /// and 2 and 3 are 0 (a wave of 64 has no lanes there).
+    #[test]
+    fn a_ballots_upper_dwords_read_as_zero_with_the_switch() {
+        let build = || {
+            let mut m = Module::default();
+            let (i32t, i1t, void) = (m.int(32), m.int(1), m.void());
+            let main_ty = m.func_ty(void, vec![]);
+            m.ptr(main_ty);
+            m.function("main", main_ty, None, true);
+            let four = m.named_struct("dx.types.fouri32", vec![i32t; 4]);
+            let lane_f = m.dx_func("waveGetLaneIndex", Attr::ReadOnly, i32t, &[]);
+            let ballot_f = m.dx_func("waveActiveBallot", Attr::NoUnwind, four, &[i1t]);
+            let store_f = m.dx_func("bufferStore.i32", Attr::NoUnwind, void, &[i32t, i32t]);
+            let b0 = m.new_block();
+            let (zero, lane_code, ballot_code) = (m.i32(0), m.i32(WAVE_LANE_INDEX as u32), m.i32(WAVE_BALLOT as u32));
+            let lane = m.push(b0, i32t, Op::Call(lane_f, vec![lane_code]));
+            let some = m.push(b0, i1t, Op::Cmp(pred::NE, lane, zero));
+            let ballot = m.push(b0, four, Op::Call(ballot_f, vec![ballot_code, some]));
+            let store_code = m.i32(69);
+            for k in 0..4 {
+                let dword = m.push(b0, i32t, Op::Extract(ballot, k));
+                m.push(b0, void, Op::Call(store_f, vec![store_code, dword, zero]));
+            }
+            m.terminate(b0, Term::Ret);
+            m
+        };
+        assert_eq!(build().pair_lanes(None, false), Err(BALLOT_USE));
+        let mut m = build();
+        assert_eq!(m.pair_lanes(None, true), Ok(()));
+        // each store is each lane's, twice: the dwords 2 and 3 a constant 0 in both
+        let stored: Vec<V> = m.blocks[0]
+            .body
+            .iter()
+            .filter_map(|&i| match &m.insts[i as usize].op {
+                Op::Call(_, args) if args.len() == 3 => Some(args[1]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stored.len(), 8);
+        let zero = m.i32(0);
+        assert!(stored[4..].iter().all(|&v| v == zero), "{stored:?}");
+        assert!(stored[..4].iter().all(|&v| v != zero));
     }
 
     /// On: memory of the thread's own is still refused (the two lanes would share it).

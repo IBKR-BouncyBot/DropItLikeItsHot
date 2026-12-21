@@ -421,6 +421,8 @@ impl Drop for Swap {
             s.updated = None;
             // (`LARP_RT_BLAS_VALID`: the copy has run, the new range is built)
             s.track = None;
+            // (`LARP_RT_BUILD_SAFE`'s `source`: likewise)
+            s.written = None;
             let old = s.lease.replace(new);
             // The top levels built from now on name the new range ([`super::live`]).
             super::BOTTOMS.fetch_add(1, Ordering::Relaxed);

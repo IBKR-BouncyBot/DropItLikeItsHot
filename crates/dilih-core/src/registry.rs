@@ -33,7 +33,7 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 840] = [
+pub static REGISTRY: [Switch; 841] = [
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),
@@ -658,6 +658,7 @@ pub static REGISTRY: [Switch; 840] = [
     sw("LARP_RR_RT_BLEND", Float, "", "below 0.999, clamped to 0..=0.99; 0.999 or more, or not finite: off", Startup, 0, "larp-shader", "Caps the history weight of the opaque reflections' temporal resolve; unset or 1: the game's own"),
     sw("LARP_RR_SPECULAR", Enum, "hitdist", "hitdist|1|0|off", Startup, 0, "larp-gpu", "Ray reconstruction gets the specular hit distance of the reflections; 0 or off: off; other words: off, warned"),
     sw("LARP_RT_BLAS_VALID", Bool(Core), "0", "", Startup, 0, "larp-gpu", "1: top levels name only bottom levels built by the time they run (else the last place built, else none), their memory is held a few frames past the top level, bottom-level builds wait for every shader stage, top-level updates are full builds; a line once a minute (AMD device-removed guard)"),
+    sw("LARP_RT_BUILD_SAFE", List, "0", "empty, 0 or off: none; 1, on or all: every part; else check, clamp, scratch, source, serial joined by comma or plus; other: off, warned", Startup, 0, "larp-gpu", "Checks around ray-tracing structure builds: inputs checked, indices clamped to their vertices, builds sharing bytes ordered, updates and copies only over a structure built by then, or builds one at a time; a line once a minute (AMD page-fault guard)"),
     sw("LARP_RT_COUNTS", Enum, "card", "host", Startup, 0, "larp-gpu", "host (any case): the ray-tracing counts buffer is made in system memory the CPU maps; else card memory"),
     sw("LARP_RT_ENHANCED_BARRIERS", Bool(CoreOn), "1", "", Startup, 0, "larp-gpu", "The barriers of the ray-tracing builds are scoped enhanced barriers; 0 turns it off"),
     sw("LARP_RT_FAST_TRACE", Int, "0", "0..=4 clamped", Startup, 0, "larp-gpu", "Build-flag mode of the host ray-tracing structures: 0 the title flags, 1 to 4 fast trace or fast build (dev)"),

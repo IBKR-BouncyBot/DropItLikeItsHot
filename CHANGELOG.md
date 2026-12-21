@@ -2,6 +2,17 @@
 
 ## dilih-stable 1.5 (unreleased)
 
+### New in RC7
+
+- Fire: the particle effects on burning objects and vehicles now finish their work on the graphics card normally
+  (#409). The safety limit added in RC5 stays on as a backstop.
+- Some AMD cards stopping with "device removed" while ray tracing is on (#444, #442). A new test option,
+  `LARP_RT_BUILD_SAFE=1` in Settings > Advanced > Further switches, checks what goes into the builds of the
+  ray-tracing structures and the order they run in. It can be combined with `LARP_RT_BLAS_VALID=1`. If your AMD
+  card crashes with ray tracing on, please try it and tell us in the issue; the log reports once a minute what it
+  caught.
+- The first start after the update prepares the shaders again.
+
 ### New in RC6
 
 - Some AMD cards stopping with "device removed" while ray tracing is on (#444, #442). A test option,

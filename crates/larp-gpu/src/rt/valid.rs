@@ -91,6 +91,11 @@ impl Mark {
     pub(crate) fn submit(&self) {
         self.0.store(true, Ordering::Release);
     }
+
+    /// The list it was recorded on.
+    pub(crate) fn on(&self) -> ListKey {
+        self.1
+    }
 }
 
 /// A place of a bottom level that was built: its card address and what keeps its memory.

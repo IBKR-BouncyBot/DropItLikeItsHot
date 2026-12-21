@@ -117,14 +117,17 @@ mod slim;
 /// `LARP_RT_BLAS_VALID` (top levels name only bottom levels built when they run; issue #444; off
 /// by default).
 mod valid;
+/// `LARP_RT_BUILD_SAFE` (checks and orderings around the builds; issue #444; off by default).
+mod safe;
 
 /// The per-frame line of [`cache`] (every build; only with its switch), the 5 s line of
-/// [`slim`] (only with its switch), the minute line of [`valid`] (only with its switch), and of
-/// `LARP_ASYNC_RT_BUILD` (set at all).
+/// [`slim`] (only with its switch), the minute lines of [`valid`] and [`safe`] (only with
+/// their switches), and of `LARP_ASYNC_RT_BUILD` (set at all).
 pub(crate) fn log_switches(frames: f64) {
     cache::log(frames);
     slim::log();
     valid::log();
+    safe::log();
     let [sent, waited, inline, same, full] = ASIDE.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
     let Some(on) = async_mode() else { return };
     let f = |n: u64| n as f64 / frames.max(1.0);
@@ -999,6 +1002,10 @@ struct Structure {
     /// runs ([`valid`]): a top level that reads a bottom level, a trace that binds a top level
     /// ([`structure`]). `None`: known built, or the switch off.
     track: Option<Arc<valid::Track<Kept>>>,
+    /// With `LARP_RT_BUILD_SAFE`'s `source`: the mark of the newest full write at its place
+    /// (a build, rehydrate or copy; an update keeps it), set when that write's list is submitted
+    /// ([`safe::usable`]). `None`: known built, or the part off.
+    written: Option<Arc<valid::Mark>>,
 }
 
 /// What keeps the memory of a bottom level's place ([`valid::Version`]): its buffer, its
@@ -2011,6 +2018,35 @@ fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)
     Some((block.resource.clone(), range, block.sparse.clone().map(|s| (s, dest - base))))
 }
 
+/// `LARP_RT_BUILD_SAFE`'s `check`: whether a structure of `need` bytes at `dest` (in a block of
+/// ours) is refused as not on 256 bytes or running past its block's buffer (counted, the first 8
+/// said). False with the part off.
+fn dest_refused(dest: u64, need: u64, what: &'static str) -> bool {
+    if !safe::safe().check {
+        return false;
+    }
+    let bounds = {
+        let b = blocks();
+        b.by_gpu.range(..=dest).next_back().map(|(&base, block)| (base, block.width))
+    };
+    let Some(fault) = bounds.and_then(|(base, width)| safe::dest_fault(dest, need, base, width)) else {
+        return false;
+    };
+    safe::count(if fault == safe::DestFault::Unaligned { safe::S_DEST_UNALIGNED } else { safe::S_DEST_PAST }, 1);
+    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+        tracing::warn!(
+            at = format_args!("{dest:#x}"),
+            need,
+            ?fault,
+            what,
+            "host ray tracing: LARP_RT_BUILD_SAFE: a structure's destination is not on 256 bytes or runs past its \
+             buffer; refused (the first 8 are said)"
+        );
+    }
+    true
+}
+
 /// Where a build or copy of the title's at `dest` goes: its block's buffer, when the host's
 /// size `need` fits the range the title gave it ([`range_at`]), with the span of its `need`
 /// bytes in a reserved block: taken here, so that they are mapped before the list that writes
@@ -2042,6 +2078,8 @@ fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, O
             }
             refuse(Some(C_LARGER))
         }
+        // (`LARP_RT_BUILD_SAFE`'s `check`: on 256 bytes and inside the block's buffer)
+        Some(_) if dest_refused(dest, need, what) => refuse(None),
         Some((block, _, None)) => Some((block, None)),
         Some((block, _, Some((sparse, at)))) => match sparse.span(at, need) {
             Some(span) => Some((block, Some(Arc::new(span)))),
@@ -2690,6 +2728,7 @@ fn reuse(dest: u64, hit: cache::Hit) {
             // (a kept structure: not tracked, `LARP_RT_STRUCT_CACHE` and `LARP_RT_BLAS_VALID`
             // are not meant together)
             track: None,
+            written: None,
         },
     );
     #[cfg(feature = "diagnostics")]
@@ -2755,6 +2794,14 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
+        // (`LARP_RT_BUILD_SAFE`'s `source`: a copy reads its source, which must be built by the
+        // time this list runs)
+        let source_part = safe::safe().source;
+        if source_part && !safe::usable(from.written.as_ref(), list_key(l)) {
+            safe::count(safe::S_COPY_UNBUILT, 1);
+            gone(m, dest);
+            return;
+        }
         let (from_gpu, top, holds, built_as) = (from.gpu, from.top, from.holds.clone(), from.built_as);
         // A prebuilt source's range stays its own until the copy has run: its record may move
         // to another range before then (`LARP_RT_REHYDRATE_SLIM`'s compaction) or end.
@@ -2838,6 +2885,12 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             l.defer_host(move || submitted.submit());
             track_of(m, dest, top, gpu, valid::Write::Full, &mark)
         });
+        let written = source_part.then(|| {
+            let mark = valid::Mark::new(list_key(l));
+            let submitted = mark.clone();
+            l.defer_host(move || submitted.submit());
+            mark
+        });
         put(
             m,
             dest,
@@ -2861,6 +2914,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 inputs: 0,
                 built_as,
                 track,
+                written,
             },
         );
         C[C_COPIES].fetch_add(1, Ordering::Relaxed);
@@ -3336,6 +3390,13 @@ fn geometry(
     let Described { mut desc, index_format, vertex_format, transform, indices, vertices, ib, vb, stride, swap } =
         describe(g, 0)?;
     let comp = component(vertex_format).ok_or(Refusal::VertexFormat)?;
+    // (`LARP_RT_BUILD_SAFE`'s `check`: triangles of indices with no vertex buffer would be read
+    // at address 0)
+    let check = safe::safe().check;
+    if check && vertices == 0 && index_format != 0 && indices >= 3 {
+        safe::count(safe::S_NO_VERTICES, 1);
+        return Err(Refusal::Unreadable);
+    }
     let mut copy_of = |at: u64, len: u64| -> Result<u64, Refusal> {
         let c = crate::shadow::find(at, len).ok_or(Refusal::NoCopy)?;
         if c.left(at) < len {
@@ -3414,6 +3475,11 @@ fn geometry(
         t.Transform3x4 = 0;
         t.IndexBuffer = index_gpu;
         t.VertexBuffer.StartAddress = vertex_gpu;
+        // (`check`: whole triangles of 16- and 32-bit indices; the packed ones are already)
+        if check && matches!(index_format, 57 | 42) && t.IndexCount != safe::whole_triangles(t.IndexCount) {
+            t.IndexCount = safe::whole_triangles(t.IndexCount);
+            safe::count(safe::S_INDICES_CUT, 1);
+        }
     }
     #[cfg(feature = "diagnostics")]
     let seen = Source {
@@ -3594,6 +3660,67 @@ fn record_then(list: usize, jobs: Vec<Job>, rehydrate: bool, then: impl FnOnce(&
     }
 }
 
+/// `LARP_RT_BUILD_SAFE`'s `clamp`: each bottom level's 16- and 32-bit index buffers (not the
+/// decoded packed ones) copied by [`safe::CLAMP`] into one buffer of the call (put in `written`),
+/// and the geometries pointed at the copies; whether a pass ran. A geometry with no vertices, or
+/// too many indices for one dispatch, keeps its buffer (counted), as do all where the pass or
+/// the buffer cannot be had.
+fn clamp_indices(l: &HostList, jobs: &mut [Job], written: &mut Vec<ID3D12Resource>) -> bool {
+    // (job, geometry, index count, index bytes, vertex count, index buffer)
+    let mut todo: Vec<(usize, usize, u32, u32, u32, u64)> = Vec::new();
+    for (k, job) in jobs.iter().enumerate() {
+        for (g, d) in job.geometries.iter().enumerate() {
+            if job.decodes.iter().any(|x| x.0 == g) {
+                continue;
+            }
+            // SAFETY: triangle descriptions (`geometry` makes only those).
+            let t = unsafe { d.Anonymous.Triangles };
+            let size = match t.IndexFormat {
+                DXGI_FORMAT_R16_UINT => 2,
+                DXGI_FORMAT_R32_UINT => 4,
+                _ => continue,
+            };
+            if t.IndexBuffer == 0 || t.IndexCount == 0 {
+                continue;
+            }
+            if t.VertexCount == 0 || safe::clamp_groups(t.IndexCount, size).is_none() {
+                safe::count(safe::S_CLAMP_SKIPPED, 1);
+                continue;
+            }
+            todo.push((k, g, t.IndexCount, size, t.VertexCount, t.IndexBuffer));
+        }
+    }
+    if todo.is_empty() {
+        return false;
+    }
+    let bytes: u64 = todo.iter().map(|c| safe::clamp_bytes(c.2, c.3)).sum();
+    let (Some(pass), Some(out)) = (safe::clamp_pass(), transient(l, bytes, "ray tracing clamped indices")) else {
+        safe::count(safe::S_CLAMP_SKIPPED, todo.len() as u64);
+        return false;
+    };
+    // SAFETY: a live buffer.
+    let base = unsafe { out.GetGPUVirtualAddress() };
+    pass.bind(l);
+    let mut at = 0u64;
+    for (k, g, count, size, limit, ib) in todo {
+        let groups = safe::clamp_groups(count, size).unwrap_or(1);
+        // SAFETY: an open list; the index buffer's copy is held by the list (its refresh), the
+        // output by the list too (`transient`).
+        unsafe {
+            let constants = [count, size, (ib & 15) as u32, limit];
+            l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+            l.list.SetComputeRootShaderResourceView(1, ib & !15);
+            l.list.SetComputeRootUnorderedAccessView(2, base + at);
+            l.list.Dispatch(groups, 1, 1);
+            jobs[k].geometries[g].Anonymous.Triangles.IndexBuffer = base + at;
+        }
+        at += safe::clamp_bytes(count, size);
+        safe::count(safe::S_CLAMPED, 1);
+    }
+    written.push(out);
+    true
+}
+
 /// [`record`] on the host list `l`; whether a pass of ours ran.
 fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
     let _zone = larp_tracy::zone!("ray tracing: host structure builds recorded");
@@ -3679,6 +3806,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             map().as_mut().and_then(|m| gone(m, j.dest));
             false
         });
+    }
+    // `LARP_RT_BUILD_SAFE`'s `clamp`: the title's 16- and 32-bit indices through [`safe::CLAMP`].
+    if safe::safe().clamp && clamp_indices(l, &mut jobs, &mut written) {
+        passes = true;
     }
     // Top levels: the instances with host addresses, and each instance's copy in the top
     // level's instance array.
@@ -3829,6 +3960,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut tops: Vec<(u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>)> = Vec::new();
     // (`LARP_RT_BLAS_VALID`: the marks of this call's bottom-level writes)
     let mut marks: Vec<Arc<valid::Mark>> = Vec::new();
+    // (`LARP_RT_BUILD_SAFE`: its parts; `source`'s marks of this call's full writes)
+    let safe_parts = safe::safe();
+    let mut source_marks: Vec<Arc<valid::Mark>> = Vec::new();
     {
         for (k, job) in jobs.iter_mut().enumerate() {
             let instances = tables.iter().find(|t| t.0 == k);
@@ -3850,8 +3984,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 .and_then(|m| m.get(&job.dest))
                 .map(|s| {
                     let standing = (s.shape, s.flags, s.refits, s.inputs);
-                    (s.top, s.updatable, s.size, s.resource.clone(), s.gpu, s.lease.clone(), standing, s.built_as)
+                    (s.top, s.updatable, s.size, s.resource.clone(), s.gpu, s.lease.clone(), standing, s.built_as, s.written.clone())
                 });
+            // (`LARP_RT_BUILD_SAFE`'s `source`: the newest full write of the structure there, and
+            // whether this call makes the title's update of it a full build)
+            let source_part = safe_parts.source;
+            let standing_written = mapped.as_ref().and_then(|s| s.8.clone());
+            let standing_size = mapped.as_ref().map(|s| s.2);
+            let mut converted = false;
             let mut flags = job.flags | if job.compact { ALLOW_COMPACTION } else { 0 };
             let update = flags & 0x20 != 0;
             // `LARP_RT_UPDATE_CHECK=1`: what this build is, for its update's check and the
@@ -3879,6 +4019,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     );
                 }
                 flags &= !0x20;
+                if source_part {
+                    safe::count(safe::S_UPDATE_OTHER, 1);
+                    converted = true;
+                }
             }
             // LARP_RT_REFIT: a full build over a bottom level of the same shape the title placed
             // at this destination (not a prebuilt one's range) made an update in place.
@@ -3892,6 +4036,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 && crate::rtbuilds::refit(crate::rtbuilds::refit_on(), job.shape, job.inputs, flags, standing);
             if refitted {
                 flags |= 0x20;
+            }
+            // (`source`: an update reads the structure it updates, which must be built by the
+            // time this list runs; else a full build, which reads none)
+            if source_part && flags & 0x20 != 0 && !safe::usable(standing_written.as_ref(), list_key(l)) {
+                flags &= !0x20;
+                safe::count(safe::S_UPDATE_UNBUILT, 1);
+                // (a refit of the layer's own needs no more bytes or scratch than the full build it stands for)
+                converted = !refitted;
             }
             // SAFETY: a live buffer.
             let instance_descs = instances.map_or(0, |t| unsafe { t.1.GetGPUVirtualAddress() });
@@ -3939,14 +4091,29 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 let writes = if updating { m.get(&job.dest).map_or(full, |s| s.size) } else { full };
                 if writes > *spanned {
                     C[C_LARGER].fetch_add(1, Ordering::Relaxed);
+                    if converted {
+                        safe::count(safe::S_FULL_TOO_LARGE, 1);
+                    }
                     gone(m, job.dest);
                     continue;
                 }
             }
+            // (`source`: a full build in place of an update writes a full build's bytes, which
+            // must fit the structure's own in a block made whole too: the title gave the range
+            // for it, no more)
+            if converted && job.span.is_none() && info.ResultDataMaxSizeInBytes > standing_size.unwrap_or(0) {
+                safe::count(safe::S_FULL_TOO_LARGE, 1);
+                gone(m, job.dest);
+                continue;
+            }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
             match &job.scratch {
-                // (`LARP_RT_BLAS_VALID`: a top-level update made a full build takes the layer's)
-                Some((_, range, _)) if need > *range && valid && job.top => {
+                // (`LARP_RT_BLAS_VALID`: a top-level update made a full build takes the layer's;
+                // `LARP_RT_BUILD_SAFE`'s `source`: an update it made one)
+                Some((_, range, _)) if need > *range && ((valid && job.top) || converted) => {
+                    if converted {
+                        safe::count(safe::S_LAYER_SCRATCH, 1);
+                    }
                     scratch_at.push(Err(scratch_len));
                     scratch_len += need.max(1).next_multiple_of(256);
                 }
@@ -3960,6 +4127,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 Some((at, _, buffer)) => {
                     scratch_at.push(Ok(*at));
                     push_unique(&mut written_by_builds, buffer);
+                    // (`LARP_RT_BUILD_SAFE`'s `scratch`: the buffer held by name too, beside its copy)
+                    if safe_parts.scratch {
+                        l.keep(buffer);
+                    }
                 }
                 None => {
                     scratch_at.push(Err(scratch_len));
@@ -4064,6 +4235,17 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 let write = if updating { valid::Write::Update } else { valid::Write::Full };
                 track_of(m, job.dest, job.top, gpu, write, &mark)
             });
+            // (`source`: a full write marked when this list is submitted; an update keeps the
+            // structure's mark)
+            let written = source_part.then(|| {
+                if updating {
+                    m.get(&job.dest).and_then(|s| s.written.clone())
+                } else {
+                    let mark = valid::Mark::new(list_key(l));
+                    source_marks.push(mark.clone());
+                    Some(mark)
+                }
+            }).flatten();
             put(
                 m,
                 job.dest,
@@ -4087,6 +4269,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     inputs: job.inputs,
                     built_as,
                     track,
+                    written,
                 },
             );
             descs.push((
@@ -4154,6 +4337,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     if !marks.is_empty() {
         l.defer_host(move || marks.iter().for_each(|m| m.submit()));
     }
+    if !source_marks.is_empty() {
+        l.defer_host(move || source_marks.iter().for_each(|m| m.submit()));
+    }
     if descs.is_empty() {
         return passes;
     }
@@ -4184,9 +4370,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // `LARP_RT_PARALLEL_BUILDS=1` (Loom C50A/C65A/C66/C67A): a call of one level whose sizes no
     // copy reads on the card holds its barrier after the builds, and leaves out its barrier
     // before them when it follows such a call of its level with disjoint ranges.
-    // (`LARP_RT_BLAS_VALID`: a call with bottom levels never overlaps the work before it)
+    // (`LARP_RT_BLAS_VALID`: a call with bottom levels never overlaps the work before it;
+    // `LARP_RT_BUILD_SAFE`'s `serial`: no call does)
     let parallel =
-        if valid && bottoms { None } else { parallel_builds(&jobs, &descs, post.is_some(), !tops.is_empty() && !bottoms, bottoms) };
+        if (valid && bottoms) || safe_parts.serial { None } else { parallel_builds(&jobs, &descs, post.is_some(), !tops.is_empty() && !bottoms, bottoms) };
     let ranges = parallel.map(|_| build_ranges(&descs, &scratch_at, &extents, base)).unwrap_or_default();
     let overlap = parallel.is_some_and(|top| crate::barriers::rt_prepare(l, &ranges, top) == crate::barriers::RtPrep::Overlap);
     if overlap {
@@ -4279,15 +4466,23 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // level of this call that is being updated (the builds of a call have no barrier between
         // them: a top level read a structure as it was written, which a card that follows the
         // addresses faults on). `parallel` calls are of one level.
-        // (`LARP_RT_BLAS_VALID` too)
-        let guard = parallel.is_none() && bottoms && !tops.is_empty() && (valid || crate::rtbuilds::tlas_guard());
+        // (`LARP_RT_BLAS_VALID` too, and `LARP_RT_BUILD_SAFE`'s `scratch`: a top level reads the
+        // bytes of the bottom levels it names)
+        let guard = parallel.is_none()
+            && bottoms
+            && !tops.is_empty()
+            && (valid || crate::rtbuilds::tlas_guard() || safe_parts.scratch);
         if guard {
             order.sort_by_key(|&i| jobs[descs[i].1].top);
         }
         let mut first_top = true;
+        // (`LARP_RT_BUILD_SAFE`'s `scratch`: the bytes the builds recorded since the last barrier
+        // write, scratch and structure)
+        let mut since: Vec<(u64, u64)> = Vec::new();
         for i in order {
             if guard && first_top && jobs[descs[i].1].top {
                 first_top = false;
+                since.clear();
                 if enhanced_barriers() {
                     const SYNC: D3D12_BARRIER_SYNC = D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE;
                     rt_global_barrier(
@@ -4308,6 +4503,26 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 Ok(title) => title,
                 Err(offset) => base + offset,
             };
+            // `LARP_RT_BUILD_SAFE`: `serial`, a barrier on all UAV writes before every build;
+            // `scratch`, before a build whose scratch or structure meets bytes a build since the
+            // last barrier writes (the builds of a call run side by side).
+            if safe_parts.serial || safe_parts.scratch {
+                let (scratch_bytes, size) = extents[i];
+                let (s, d) = (desc.ScratchAccelerationStructureData, desc.DestAccelerationStructureData);
+                let mine = [(s, s.saturating_add(scratch_bytes)), (d, d.saturating_add(size))];
+                if safe_parts.serial {
+                    l4.ResourceBarrier(&[uav_barrier()]);
+                    safe::count(safe::S_SERIAL, 1);
+                } else if safe::meet(&since, &mine) {
+                    l4.ResourceBarrier(&[uav_barrier()]);
+                    safe::count(safe::S_SHARED, 1);
+                    since.clear();
+                }
+                since.extend(mine);
+            }
+            if safe_parts != safe::Safe::default() {
+                safe::count(safe::S_BUILDS, 1);
+            }
             let info = slot.map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
                 DestBuffer: post_gpu + 8 * u64::from(s),
                 InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
@@ -4374,7 +4589,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
 /// and `ALLOW_UPDATE` are checked. Read once; live (`larp_core::live`): a structure built while
 /// it was off has no build noted and is updated unchecked until its next build notes one.
 fn update_check() -> bool {
-    larp_core::live::RT_UPDATE_CHECK.on_or(update_check_env)
+    // (`LARP_RT_BUILD_SAFE`'s `source` brings it)
+    larp_core::live::RT_UPDATE_CHECK.on_or(update_check_env) || safe::safe().source
 }
 
 fn update_check_env() -> bool {
@@ -5143,7 +5359,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// streamed mesh caught mid-write cannot hand the builder what may hang the card.
 fn rt_sanitize() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("LARP_RT_SANITIZE"))
+    // (`LARP_RT_BUILD_SAFE`'s `check` brings it)
+    *ON.get_or_init(|| larp_core::switch::on("LARP_RT_SANITIZE") || safe::safe().check)
 }
 
 /// [`DECODE`]'s `limit` for geometry `g` of `job`: 0 (no checks) unless [`rt_sanitize`], else
@@ -6418,7 +6635,10 @@ mod tests {
         assert!(DECODE.contains("v.x >= limit"));
         assert!(POSITIONS.contains("0x7FC00000u"));
         assert!(INSTANCES.contains("(flags & 1u) != 0u"));
-        for (name, src) in [("DECODE", DECODE), ("POSITIONS", POSITIONS), ("INSTANCES", INSTANCES)] {
+        // (`LARP_RT_BUILD_SAFE`'s `clamp`: a triangle with an index at or past the vertices is 0 0 0)
+        let clamp = super::safe::CLAMP;
+        assert!(clamp.contains("index_at(t) >= limit"));
+        for (name, src) in [("DECODE", DECODE), ("POSITIONS", POSITIONS), ("INSTANCES", INSTANCES), ("CLAMP", clamp)] {
             let mut code: Option<ID3DBlob> = None;
             let mut errors: Option<ID3DBlob> = None;
             // SAFETY: a static source; the out pointers are ours.
