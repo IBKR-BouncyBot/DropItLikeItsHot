@@ -56,6 +56,7 @@ mod perm;
 /// The vector ALU's operations (`valu_op` and its helpers), a child module likewise.
 #[path = "lower/valu.rs"]
 mod valu;
+pub(super) mod wide_tiles;
 /// The reciprocal read by a rounding, moved to the rounded one (`v_rcp_f32`), a child module likewise.
 #[path = "lower/rcp.rs"]
 mod rcp;
@@ -436,6 +437,8 @@ pub(super) fn computed_with_readers(p: &Program, readers: &Readers, v: Value, de
 
 struct Lower<'a> {
     s: Shader,
+    /// Matched tile list operations for lighting beyond column 255.
+    wide_tiles: wide_tiles::Sites,
     x: &'a Parts<'a>,
     bad: &'a HashMap<Value, Why>,
     lane_fail: HashMap<Value, Why>,
@@ -2234,6 +2237,7 @@ impl<'a> Lower<'a> {
         };
         Lower {
             s,
+            wide_tiles: wide_tiles::Sites::for_program(p, x.native.stage),
             x,
             bad,
             lane_fail: HashMap::new(),
@@ -7950,7 +7954,8 @@ impl<'a> Lower<'a> {
                 let (k16, k127) = (self.s.m.i32(16), self.s.m.i32(0x7F));
                 let w = self.s.m.bin(c, Bin::LShr, b, k16);
                 let w = self.s.m.bin(c, Bin::And, w, k127);
-                (self.bfe(a, b, w, name == "s_bfe_i32"), None)
+                let part = self.bfe(a, b, w, name == "s_bfe_i32");
+                (self.tile_part(inst, a, part), None)
             }
             "s_and_b32" | "s_or_b32" | "s_xor_b32" | "s_andn2_b32" | "s_orn2_b32"
             | "s_nand_b32" | "s_nor_b32" | "s_xnor_b32" => {

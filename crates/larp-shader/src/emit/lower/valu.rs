@@ -1881,6 +1881,9 @@ impl<'a> Lower<'a> {
             | "v_or3_b32" | "v_xad_u32" | "v_add3_u32" | "v_xor3_b32" => {
                 let (a, b, d) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 match name {
+                    "v_or3_b32" if self.wide_tiles == wide_tiles::Sites::Pack(inst.machine.offset) => {
+                        self.pack_tile(a, b, d)
+                    }
                     "v_lshl_add_u32" | "v_lshl_or_b32" => {
                         let b = m31(self, b);
                         let t = self.s.m.bin(c, Bin::Shl, a, b);
@@ -1935,7 +1938,8 @@ impl<'a> Lower<'a> {
             "v_bfe_u32" | "v_bfe_i32" => {
                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 let w = m31(self, w);
-                self.bfe(a, off, w, name == "v_bfe_i32")
+                let part = self.bfe(a, off, w, name == "v_bfe_i32");
+                self.tile_part(inst, a, part)
             }
             "v_bfi_b32" => {
                 let (m, a, b) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);

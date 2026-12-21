@@ -220,6 +220,15 @@ const BACKBUFFER_POOL: u32 = 0x0C00_0000;
 /// (2 GiB): the title turns the count into bytes in 32 bits.
 const ALIAS_PAGES: u32 = 0x8000;
 
+// #448: the first native 5K scene asked for 0x8bba0000 bytes. Scale the
+// tested 2840 MiB budget (Vodka) by render tiles, rounding up to whole MiB.
+// The pool is reserved before DLSS initializes and covers later F10 changes.
+fn alias_pages_for(plan: Option<larp_hle::dlss::ExtendedDlaa>) -> u32 {
+    let tiles = plan.map_or(0, |p| p.tiles());
+    let mib = (tiles * 2840).div_ceil(320 * 180);
+    ALIAS_PAGES.max(mib * 16)
+}
+
 /// `xmem_extheap_alloc_vfn` and `xmem_extheap_free_vfn` as they were.
 static WC_HEAP_ALLOC: AtomicUsize = AtomicUsize::new(0);
 static WC_HEAP_FREE: AtomicUsize = AtomicUsize::new(0);
@@ -321,7 +330,12 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         c.wc_heap.len()
     );
 
-    let table = match larp_loader::near_data(base + c.alias_page_table, ALIAS_PAGES as usize * 8) {
+    // NATIVE_OUTPUT is set only when the output mode patch succeeded.
+    let plan = larp_core::NATIVE_OUTPUT.get().and_then(|&output| {
+        larp_hle::dlss::ExtendedDlaa::plan(output, larp_hle::console::current(), dilih_core::switch::on("LARP_NATIVE_5K"))
+    });
+    let alias_pages = alias_pages_for(plan);
+    let table = match larp_loader::near_data(base + c.alias_page_table, alias_pages as usize * 8) {
         Ok(table) => table,
         Err(e) => {
             tracing::warn!("hook: alias pool not enlarged: {e}");
@@ -368,7 +382,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
                 code[1..].copy_from_slice(&n.to_le_bytes());
                 code
             };
-            match unsafe { larp_loader::patch(base + rva, &code(count), &code(ALIAS_PAGES)) } {
+            match unsafe { larp_loader::patch(base + rva, &code(count), &code(alias_pages)) } {
                 Ok(()) => true,
                 Err(e) => {
                     tracing::warn!("hook: alias pool page count at title+{rva:#x} not patched: {e}");
@@ -378,11 +392,22 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         })
         .count();
     if pages > 0 {
-        larp_hle::alias_pool_pages(ALIAS_PAGES as usize);
+        larp_hle::alias_pool_pages(alias_pages as usize);
+    }
+    if let Some(plan) = plan {
+        if pages > 0 && pages == c.alias_pages.len() {
+            plan.installed();
+            tracing::info!(
+                "LARP_NATIVE_5K: render-target alias pool {} MiB ({alias_pages} pages of 64 KiB)",
+                alias_pages >> 4
+            );
+        } else {
+            tracing::warn!("LARP_NATIVE_5K: incomplete alias pool patch, keeping the standard render limit");
+        }
     }
     tracing::debug!(
-        "hook: alias pool of {ALIAS_PAGES:#x} pages ({} MiB) in {pages} of {} console models' counts, its page table moved to {table:#x}",
-        ALIAS_PAGES as usize >> 4,
+        "hook: alias pool of {alias_pages:#x} pages ({} MiB) in {pages} of {} console models' counts, its page table moved to {table:#x}",
+        alias_pages >> 4,
         c.alias_pages.len()
     );
 }
@@ -462,6 +487,29 @@ fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
 #[cfg(test)]
 mod backbuffer_tests {
     use super::*;
+
+    #[test]
+    fn extended_dlaa_alias_pool_covers_the_first_scene_and_fits_the_byte_count() {
+        use larp_hle::console::Console::{SeriesS, SeriesX};
+        use larp_hle::dlss::ExtendedDlaa;
+        let output = (5120, 2880);
+        let for_size = |size| alias_pages_for(ExtendedDlaa::plan(size, SeriesX, true));
+        let pages = for_size(output);
+        let bytes = u64::from(pages) << 16;
+        assert_eq!(bytes, 2840 * 1024 * 1024);
+        assert!(bytes >= 0x8bba_0000 && bytes <= u64::from(u32::MAX));
+        assert_eq!(alias_pages_for(ExtendedDlaa::plan(output, SeriesX, false)), ALIAS_PAGES);
+        assert_eq!(alias_pages_for(ExtendedDlaa::plan(output, SeriesS, true)), ALIAS_PAGES);
+        assert_eq!(alias_pages_for(None), ALIAS_PAGES);
+        assert_eq!(for_size((3840, 2160)), ALIAS_PAGES);
+        assert_eq!(for_size((5120, 1440)), ALIAS_PAGES);
+        assert_eq!(for_size((5120, 2160)), 2130 * 16);
+        assert_eq!(for_size((7680, 2160)), 3195 * 16);
+        for size in [(7680, 4320), (8192, 2048), (16384, 2048), (8192, 2032)] {
+            let count = for_size(size);
+            assert!((ALIAS_PAGES..0x10000).contains(&count));
+        }
+    }
 
     #[test]
     fn every_size_resolution_takes_fits_the_pool() {

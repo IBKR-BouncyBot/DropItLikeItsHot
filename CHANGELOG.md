@@ -2,6 +2,10 @@
 
 ## dilih-stable 1.5 (unreleased)
 
+- The launcher shows the capped render size for each upscaler preset (#448).
+  To test larger DLAA inputs on Series X, including native 5120x2880, add
+  `LARP_NATIVE_5K=1` under Settings > Advanced > Further switches.
+
 ### New in RC7
 
 - Fire: the particle effects on burning objects and vehicles now finish their work on the graphics card normally

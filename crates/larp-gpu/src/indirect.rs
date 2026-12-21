@@ -69,7 +69,11 @@ static const uint BUDGET = 1u << 27;
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
+#ifdef NATIVE_SPLIT
+static const uint SPLIT = NATIVE_SPLIT;
+#else
 static const uint SPLIT = 4;
+#endif
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -139,9 +143,15 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint3 g = min(given, uint3(65535u, 65535u, 65535u));
         // In parts: one dimension, and not the garbage of an argument
         // nothing wrote.
+#ifdef NATIVE_SPLIT
+        if (split && g.y <= 1u && g.z <= 1u) {
+            g = given.x <= GROUPS ? given : uint3(0, 0, 0);
+        }
+#else
         if (split && g.y <= 1u && g.z <= 1u && given.x <= SPLIT * 65535u) {
             g.x = given.x;
         }
+#endif
         // x * y fits 32 bits; the whole count may not.
         if (g.z != 0 && g.x * g.y > GROUPS / g.z) {
             g = uint3(0, 0, 0);
@@ -216,6 +226,15 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         InterlockedAdd(budget[2], all_asked, was);
     }
     if (!active) {
+#ifdef NATIVE_SPLIT
+        // A counted single dispatch can have no work. Clear all parts
+        // without ever reading that inactive record or charging it.
+        if (split && eff_count == 0u && id.x < SPLIT) {
+            dst_args[id.x * 3u] = 0u;
+            dst_args[id.x * 3u + 1u] = 0u;
+            dst_args[id.x * 3u + 2u] = 0u;
+        }
+#endif
         return;
     }
     bool over = fits[gi] == 0;
@@ -299,7 +318,11 @@ static const uint BUDGET = 1u << 27;
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
+#ifdef NATIVE_SPLIT
+static const uint SPLIT = NATIVE_SPLIT;
+#else
 static const uint SPLIT = 4;
+#endif
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -376,9 +399,15 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint3 g = min(given, uint3(65535u, 65535u, 65535u));
         // In parts: one dimension, and not the garbage of an argument
         // nothing wrote.
+#ifdef NATIVE_SPLIT
+        if (split && g.y <= 1u && g.z <= 1u) {
+            g = given.x <= GROUPS ? given : uint3(0, 0, 0);
+        }
+#else
         if (split && g.y <= 1u && g.z <= 1u && given.x <= SPLIT * 65535u) {
             g.x = given.x;
         }
+#endif
         // x * y fits 32 bits; the whole count may not.
         if (g.z != 0 && g.x * g.y > GROUPS / g.z) {
             g = uint3(0, 0, 0);
@@ -505,6 +534,15 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         }
     }
     if (!active) {
+#ifdef NATIVE_SPLIT
+        // A counted single dispatch can have no work. Clear all parts
+        // without ever reading that inactive record or charging it.
+        if (split && eff_count == 0u && id.x < SPLIT) {
+            dst_args[id.x * 3u] = 0u;
+            dst_args[id.x * 3u + 1u] = 0u;
+            dst_args[id.x * 3u + 2u] = 0u;
+        }
+#endif
         return;
     }
     if (rkind <= 1) {
@@ -541,6 +579,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 "#;
 
 struct Clamp {
+    parts: u32,
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
 }
@@ -576,11 +615,20 @@ fn make() -> windows::core::Result<Clamp> {
 }
 
 fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
-    make_from(device, if crate::perf_flags::indirect_clamp_fast() { SOURCE_FAST } else { SOURCE })
+    let source = if crate::perf_flags::indirect_clamp_fast() { SOURCE_FAST } else { SOURCE };
+    make_from(device, source, native_5k())
 }
 
-/// The clamp compiled from `source`.
-fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
+/// Compile the shader and size its scratch slot from the same part count.
+fn make_from(device: &ID3D12Device, source: &str, native: bool) -> windows::core::Result<Clamp> {
+    let parts = capacity(native);
+    let extended;
+    let source = if native {
+        extended = format!("#define NATIVE_SPLIT {parts}u\n{source}");
+        extended.as_str()
+    } else {
+        source
+    };
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; out pointers ours.
@@ -626,7 +674,7 @@ fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp
             },
             ..Default::default()
         })?;
-        Ok(Clamp { root, pso })
+        Ok(Clamp { parts, root, pso })
     }
 }
 
@@ -672,8 +720,8 @@ fn validate_layout(
 }
 
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
-/// and the bytes between them. Four parts hold the final gather at every
-/// render size the layer gives: 8 groups for each 16x16 tile are 153,920 at
+/// and the bytes between them. Four parts hold the stock final gather:
+/// 8 groups for each 16x16 tile are 153,920 at
 /// 2960x1664 and 259,200 at 3840x2160, and a record over what the parts
 /// hold runs its first 65,535 groups alone (the clamp), so the tiles after
 /// them keep what they showed before.
@@ -681,24 +729,55 @@ pub(crate) const SPLIT: u32 = 4;
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
 
+/// Extended DLAA allows up to 65,535 render tiles with 16 groups each.
+/// Screen passes can follow a larger output (up to 8K's pixel count).
+/// Keep the existing GROUPS guard in both shaders, including its last
+/// 16 groups in part 17. The inactive-record clear uses one lane per part.
+const GROUP_LIMIT: u32 = 1 << 20;
+pub(crate) const NATIVE_SPLIT: u32 = GROUP_LIMIT.div_ceil(PART);
+const _: () = assert!(16 * PART <= GROUP_LIMIT && NATIVE_SPLIT <= 64);
+
+pub(crate) fn native_5k() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_NATIVE_5K"))
+}
+
+fn capacity(native: bool) -> u32 {
+    if native { NATIVE_SPLIT } else { SPLIT }
+}
+
 /// Records, in `list`, the non-destructive clamp of the record at `src` of
 /// one dispatch that a program with a group base runs
 /// (`larp_shader::emit::USER_GROUP_BASE`), one of [`OVER`], into a
-/// device-local scratch buffer ([`record_clamp_at`]): [`SPLIT`]
-/// records follow each
+/// device-local scratch buffer ([`record_clamp_at`]): [`capacity`] records follow each
 /// other in the scratch buffer, of which the first has the first [`PART`]
 /// groups in x and the next the ones after (empty if there are none). The
 /// console runs 115,200 groups in one dispatch (the title's final
 /// gather of indirect light: 8 for each 16x16 tile of 2560x1440); clamped
 /// to what the host runs, the tiles at the bottom of the screen kept what
 /// they showed before. The scratch buffer, and where in it the records are.
-pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Option<(ID3D12Resource, u64)> {
+pub(crate) fn bound_split(
+    list: &HostList,
+    src: (&ID3D12Resource, u64),
+    count: Option<(&ID3D12Resource, u64)>,
+) -> Option<(ID3D12Resource, u64)> {
+    split_with(clamp()?, list, src, count)
+}
+
+fn split_with(
+    c: &Clamp,
+    list: &HostList,
+    src: (&ID3D12Resource, u64),
+    count: Option<(&ID3D12Resource, u64)>,
+) -> Option<(ID3D12Resource, u64)> {
     let spec = (2, 12, 1);
-    validate_layout(spec, src.1, None)?;
-    let (c, budget) = (clamp()?, list.budget()?);
-    let bytes = u64::from(SPLIT) * PART_BYTES;
+    validate_layout(spec, src.1, count.map(|(_, at)| at))?;
+    if count.is_some() && c.parts == SPLIT {
+        return None; // Only the native variant clears inactive parts.
+    }
+    let bytes = u64::from(c.parts) * PART_BYTES;
     let (dst, at) = list.indirect_slot(bytes)?;
-    clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
+    clamp_into_at(list, c, (&dst, at), list.budget()?, src, count, spec, IN_PARTS).then_some((dst, at))
 }
 
 /// Set once a dispatch of a compute program the host refused was dropped ([`guard`]).
@@ -748,9 +827,8 @@ const CHECK: u32 = 8;
 
 /// Why an indirect dispatch of a program with a group base is executed as
 /// the title made it, not in parts ([`bounded`]): what keeps its record at
-/// or below [`PART`] groups in x at every render size the layer gives (at
-/// most 3840x2160: 240 x 136 tiles of 16 pixels), or that nothing read
-/// says it can pass them.
+/// or below [`PART`] groups in x at the current size, or that nothing
+/// read says it can pass them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Bound {
     /// The CPU writes the count and caps it: the batch cull's blocks
@@ -760,7 +838,7 @@ pub(crate) enum Bound {
     /// own (the classified gathers, at most 9,180 at 2160p; the
     /// reconstruction, 1,170 at 1080p; the water simulation, 1,024).
     Writer = 1,
-    /// The writer adds once per 16x16 tile of the screen (at most 32,640).
+    /// The writer adds once per 16x16 tile. Large outputs can exceed one part.
     Screen = 2,
     /// No bound is read for it, and nothing read says its record can pass
     /// the limit (it is not one of [`OVER`]); a diagnostics build checks
@@ -786,6 +864,22 @@ const OVER: &[&str] = &[
     "e4a9f58e3acfcf7b", // ProjDecalResolve_Scalarized
 ];
 
+/// Additional passes observed at high resolutions or high GI settings in
+/// skuza-oss/vodka #303. Keep their live counts, up to GROUP_LIMIT, and
+/// include the other reflection/probe variants in OVER_Q3 for extended DLAA.
+const OVER_NATIVE: &[&str] = &[
+    "0f303afc7d91c03a", // TrailMapBlitBlurCombineFade_indirect
+    "1a90e86251be0059", // IndirectApplyDiffusionInScattering
+    "306e8053bb5c7b83", // ScreenProbes, shared with far
+    "3adb6fc86da11a5b", // ScreenProbes, shared
+    "4a1a6cda9de2974b", // Primary_ShadeCopy
+    "731a39171b568298", // IndirectApplyDiffusionInScattering_HeatHaze
+    "9ac4b1d124bf5473", // ScreenProbes, mixed
+    "ce33eeaaf36bce05", // Primary_GatherCopy_WithDepthMoment
+    "cfd83392ec9ae408", // Primary_GatherCopy
+    "e8c962358d862e3f", // RTDistantShadowTraceLeakPlug32_Tiled
+];
+
 /// The programs of [`OVER`] whose groups in x follow the screen: one per
 /// 8x8 tile, or 8 per 16x16 tile (the final gathers). The others there go
 /// by content. By hash, in order. (`LARP_INDIRECT_SPLIT`, [`parts_of`].)
@@ -801,9 +895,11 @@ const OVER_SCREEN: &[(&str, Screen)] = &[
     ("e4a9f58e3acfcf7b", Screen::Tiles8),       // ProjDecalResolve_Scalarized
 ];
 
-/// How a program of [`OVER_SCREEN`] counts its groups in x.
+/// How a screen-dependent program counts its groups in x.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
+    /// One group per 16x16 tile, as for [`Bound::Screen`].
+    Tiles16,
     /// One group per 8x8 tile: 57,600 at 2560x1440, 129,600 at 3840x2160.
     Tiles8,
     /// Eight groups per 16x16 tile: 115,200 at 2560x1440.
@@ -814,19 +910,20 @@ impl Screen {
     /// The groups in x at `width` x `height`.
     fn groups(self, width: u32, height: u32) -> u64 {
         match self {
+            Screen::Tiles16 => u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16)),
             Screen::Tiles8 => u64::from(width.div_ceil(8)) * u64::from(height.div_ceil(8)),
-            Screen::Gather16x8 => u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16)) * 8,
+            Screen::Gather16x8 => Screen::Tiles16.groups(width, height) * 8,
         }
     }
 }
 
 /// The parts of [`PART`] groups a dispatch of `screen` needs at `width` x
-/// `height`: at least one, at most [`SPLIT`] (unknown size: [`SPLIT`]).
-fn parts_for(screen: Screen, width: u32, height: u32) -> u32 {
+/// `height`: at least one, up to the clamp's capacity (all if unknown).
+fn parts_for(screen: Screen, width: u32, height: u32, limit: u32) -> u32 {
     if width == 0 || height == 0 {
-        return SPLIT;
+        return limit;
     }
-    screen.groups(width, height).div_ceil(u64::from(PART)).clamp(1, u64::from(SPLIT)) as u32
+    screen.groups(width, height).div_ceil(u64::from(PART)).clamp(1, u64::from(limit)) as u32
 }
 
 /// The title's largest screen size, `width << 32 | height` (0: not known):
@@ -861,7 +958,7 @@ pub(crate) fn forget_title_size() {
 /// parts left out are the empty ones. The clamp still runs on every such
 /// dispatch, so no part ever passes [`PART`] groups in x whatever the
 /// record says (a record over the parts kept loses its last groups, as one
-/// over all [`SPLIT`] does). Unknown size, or off: all [`SPLIT`] parts.
+/// over all parts does). Unknown size, or off: all available parts.
 ///
 /// Live (`larp_core::live`): asked at each dispatch's recording, which takes its parts whole.
 fn indirect_split_on() -> bool {
@@ -889,14 +986,21 @@ fn indirect_split_from(value: Option<&std::ffi::OsStr>) -> bool {
 
 /// The parts of [`bound_split`]'s records to execute for program `hash`.
 pub(crate) fn parts_of(hash: &str) -> u32 {
-    if !indirect_split_on() {
-        return SPLIT;
-    }
-    let Ok(i) = OVER_SCREEN.binary_search_by(|(h, _)| (*h).cmp(hash)) else {
-        return SPLIT;
-    };
     let size = TITLE_SIZE.load(std::sync::atomic::Ordering::Relaxed);
-    parts_for(OVER_SCREEN[i].1, (size >> 32) as u32, size as u32)
+    parts_at(hash, size, indirect_split_on(), native_5k())
+}
+
+fn parts_at(hash: &str, size: u64, smart: bool, native: bool) -> u32 {
+    let limit = capacity(native);
+    if !smart {
+        return limit;
+    }
+    let screen = match OVER_SCREEN.binary_search_by(|(h, _)| (*h).cmp(hash)) {
+        Ok(i) => OVER_SCREEN[i].1,
+        Err(_) if native && bounded_at(hash, false, true) == Some(Bound::Screen) => Screen::Tiles16,
+        Err(_) => return limit,
+    };
+    parts_for(screen, (size >> 32) as u32, size as u32, limit)
 }
 
 /// Additional SR and RTGI programs whose indirect dispatches can pass [`PART`]
@@ -1018,17 +1122,26 @@ const BOUNDED: &[(&str, Bound)] = &[
 
 /// Whether an indirect dispatch of program `hash` is executed as the title
 /// made it, and why: every program but those of [`OVER`] (and [`OVER_Q3`]
-/// while GI Ultra full-res SR is active).
+/// while GI Ultra full-res SR is active, plus the extended DLAA passes).
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
-    bounded_at(hash, q3_split())
+    let native = native_5k();
+    let bound = bounded_at(hash, q3_split(), native)?;
+    if native && bound == Bound::Screen {
+        // A 16x16 pass fits at every permitted render size, but can follow
+        // a larger output. During a reset, let the clamp inspect its count.
+        let size = TITLE_SIZE.load(std::sync::atomic::Ordering::Relaxed);
+        if parts_for(Screen::Tiles16, (size >> 32) as u32, size as u32, NATIVE_SPLIT) > 1 {
+            return None;
+        }
+    }
+    Some(bound)
 }
 
-/// [`bounded`] with [`OVER_Q3`] split or not (`q3`).
-fn bounded_at(hash: &str, q3: bool) -> Option<Bound> {
-    if OVER.binary_search(&hash).is_ok() {
-        return None;
-    }
-    if q3 && OVER_Q3.binary_search(&hash).is_ok() {
+fn bounded_at(hash: &str, q3: bool, native: bool) -> Option<Bound> {
+    if OVER.binary_search(&hash).is_ok()
+        || (native && OVER_NATIVE.binary_search(&hash).is_ok())
+        || ((q3 || native) && OVER_Q3.binary_search(&hash).is_ok())
+    {
         return None;
     }
     Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
@@ -1260,7 +1373,7 @@ mod tests {
     #[ignore = "requires D3D12: the system's compiler and the card"]
     fn the_fast_clamp_compiles() {
         let host = crate::host::host().expect("a D3D12 host");
-        assert!(make_from(&host.device, SOURCE_FAST).is_ok(), "LARP_INDIRECT_CLAMP_FAST=1's shader did not compile");
+        assert!(make_from(&host.device, SOURCE_FAST, false).is_ok(), "LARP_INDIRECT_CLAMP_FAST=1's shader did not compile");
     }
 
     #[test]
@@ -1297,8 +1410,8 @@ mod tests {
         assert!(OVER_SCREEN.windows(2).all(|w| w[0].0 < w[1].0), "OVER_SCREEN must stay sorted");
         assert!(OVER_SCREEN.iter().all(|(h, _)| OVER.binary_search(h).is_ok()));
         // Unknown size: every part.
-        assert_eq!(parts_for(Screen::Tiles8, 0, 0), SPLIT);
-        assert_eq!(parts_for(Screen::Gather16x8, 2560, 0), SPLIT);
+        assert_eq!(parts_for(Screen::Tiles8, 0, 0, SPLIT), SPLIT);
+        assert_eq!(parts_for(Screen::Gather16x8, 2560, 0, SPLIT), SPLIT);
         for (w, h, tiles, gather) in [
             (1280, 720, 1, 1),
             (1920, 1080, 1, 1),
@@ -1307,8 +1420,8 @@ mod tests {
             (3840, 2160, 2, 4),
             (5120, 1440, 2, 4),
         ] {
-            assert_eq!(parts_for(Screen::Tiles8, w, h), tiles, "{w}x{h}");
-            assert_eq!(parts_for(Screen::Gather16x8, w, h), gather, "{w}x{h}");
+            assert_eq!(parts_for(Screen::Tiles8, w, h, SPLIT), tiles, "{w}x{h}");
+            assert_eq!(parts_for(Screen::Gather16x8, w, h, SPLIT), gather, "{w}x{h}");
         }
         // At every size on the title's grid up to 5120 x 2160: the parts kept
         // hold every group, the ones left out are empty, and no executed part
@@ -1316,7 +1429,7 @@ mod tests {
         for screen in [Screen::Tiles8, Screen::Gather16x8] {
             for w in (16..=5120).step_by(16) {
                 for h in (16..=2160).step_by(16) {
-                    let n = parts_for(screen, w, h) as usize;
+                    let n = parts_for(screen, w, h, SPLIT) as usize;
                     let groups = screen.groups(w, h);
                     let given = u32::try_from(groups).unwrap();
                     let all = parts(given);
@@ -1346,13 +1459,21 @@ mod tests {
     /// The records [`bound_split`] has the card write for a dispatch of
     /// `given` groups in x (one in y and z): recorded into a host list as
     /// a title's dispatch is, run, and copied back.
-    fn records_on_the_card(host: &crate::host::Host, given: u32) -> [[u32; 3]; SPLIT as usize] {
-        const BYTES: u64 = SPLIT as u64 * PART_BYTES;
-        let (src, data) = host.upload_buffer(crate::hostmem::Pool::Upload, PART_BYTES).expect("upload buffer");
-        // SAFETY: the upload buffer is mapped and holds one record.
-        unsafe { data.cast::<[u32; 3]>().write_unaligned([given, 1, 1]) };
+    fn records_on_the_card<const N: usize>(
+        host: &crate::host::Host,
+        shader: &Clamp,
+        given: u32,
+        count: Option<u32>,
+    ) -> [[u32; 3]; N] {
+        assert_eq!(N, shader.parts as usize);
+        let bytes = N as u64 * PART_BYTES;
+        let (src, data) = host.upload_buffer(crate::hostmem::Pool::Upload, 20).expect("upload buffer");
+        // SAFETY: the upload holds five words. Put the arguments and optional
+        // count at different offsets, neither at the start of the buffer.
+        unsafe { data.cast::<[u32; 5]>().write_unaligned([0, given, 1, 1, count.unwrap_or(0)]) };
         let clamp = host.new_list().unwrap();
-        let (dst, at) = bound_split(&clamp, (&src, 0)).expect("the clamp was recorded");
+        let counter = count.map(|_| (&src, 16));
+        let (dst, at) = split_with(shader, &clamp, (&src, 4), counter).expect("the clamp was recorded");
         clamp.close();
         host.execute(&[&clamp]);
         let mut back: Option<ID3D12Resource> = None;
@@ -1364,7 +1485,7 @@ mod tests {
                     D3D12_HEAP_FLAG_NONE,
                     &D3D12_RESOURCE_DESC {
                         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-                        Width: BYTES,
+                        Width: bytes,
                         Height: 1,
                         DepthOrArraySize: 1,
                         MipLevels: 1,
@@ -1382,17 +1503,17 @@ mod tests {
         // A list of its own: the clamp's has run, and the scratch buffer
         // is in the common state again.
         let copy = host.new_list().unwrap();
-        // SAFETY: an open list; both buffers live and hold `BYTES` there.
-        unsafe { copy.list.CopyBufferRegion(&back, 0, &dst, at, BYTES) };
+        // SAFETY: an open list; both buffers live and hold `bytes` there.
+        unsafe { copy.list.CopyBufferRegion(&back, 0, &dst, at, bytes) };
         copy.close();
         host.execute(&[&copy]);
-        let mut records = [[0u32; 3]; SPLIT as usize];
-        // SAFETY: the copy has run; the mapping holds `BYTES` bytes, as
+        let mut records = [[0u32; 3]; N];
+        // SAFETY: the copy has run; the mapping holds `bytes` bytes, as
         // `records` does.
         unsafe {
             let mut mapped = std::ptr::null_mut();
             back.Map(0, None, Some(&mut mapped)).unwrap();
-            std::ptr::copy_nonoverlapping(mapped.cast::<u8>(), records.as_mut_ptr().cast::<u8>(), BYTES as usize);
+            std::ptr::copy_nonoverlapping(mapped.cast::<u8>(), records.as_mut_ptr().cast::<u8>(), bytes as usize);
             back.Unmap(0, None);
         }
         clamp.release();
@@ -1408,21 +1529,129 @@ mod tests {
         for &h in OVER_Q3 {
             assert!(OVER.binary_search(&h).is_err(), "{h} is already in OVER");
         }
-        // Off by default (nothing in this crate's tests arms it): every program as before.
+        // With the opt-ins off, every program as before.
         assert!(!q3_split());
-        assert_eq!(bounded("63381c3250b287fa"), Some(Bound::Screen));
-        assert_eq!(bounded("ff6fdf23ce0b9048"), Some(Bound::Screen));
-        assert_eq!(bounded("03e3e26783a5799b"), Some(Bound::Unread));
+        assert_eq!(bounded_at("63381c3250b287fa", false, false), Some(Bound::Screen));
+        assert_eq!(bounded_at("ff6fdf23ce0b9048", false, false), Some(Bound::Screen));
+        assert_eq!(bounded_at("03e3e26783a5799b", false, false), Some(Bound::Unread));
         for &h in OVER_Q3 {
-            assert_ne!(bounded_at(h, false), None, "{h} is not split below GI Ultra");
-            assert_eq!(bounded_at(h, true), None, "{h} must split when Q3 is active");
+            assert_ne!(bounded_at(h, false, false), None, "{h} is not split below GI Ultra");
+            assert_eq!(bounded_at(h, true, false), None, "{h} must split when Q3 is active");
         }
         // Only those: every other program the same either way.
         for &(h, b) in BOUNDED.iter().filter(|(h, _)| OVER_Q3.binary_search(h).is_err() && OVER.binary_search(h).is_err()) {
-            assert_eq!(bounded_at(h, true), Some(b));
+            assert_eq!(bounded_at(h, true, false), Some(b));
         }
         for &h in OVER {
-            assert_eq!(bounded_at(h, true), None);
+            assert_eq!(bounded_at(h, true, false), None);
+        }
+    }
+
+    #[test]
+    fn native_5k_split_follows_screen_and_covers_content_passes() {
+        let size = title_size((5120, 2880), (5120, 2880));
+        assert_eq!(Screen::Gather16x8.groups(5120, 2880), 460_800);
+        assert_eq!(Screen::Tiles8.groups(5120, 2880), 230_400);
+        for &(hash, screen) in OVER_SCREEN {
+            let needed = match screen {
+                Screen::Tiles16 => 1,
+                Screen::Tiles8 => 4,
+                Screen::Gather16x8 => 8,
+            };
+            assert_eq!(parts_at(hash, size, true, true), needed);
+            assert_eq!(parts_at(hash, size, true, false), SPLIT);
+            assert_eq!(parts_at(hash, size, false, true), NATIVE_SPLIT);
+            assert_eq!(parts_at(hash, 0, true, true), NATIVE_SPLIT);
+        }
+        assert!(OVER_NATIVE.windows(2).all(|pair| pair[0] < pair[1]));
+        for &hash in OVER_NATIVE.iter().chain(OVER_Q3) {
+            assert!(bounded_at(hash, false, false).is_some());
+            assert_eq!(bounded_at(hash, false, true), None);
+            assert_eq!(parts_at(hash, size, true, true), NATIVE_SPLIT);
+        }
+    }
+
+    #[test]
+    fn native_5k_parts_cover_larger_outputs_and_single_tile_passes() {
+        for (render, output, tiles16, tiles8, gather) in [
+            ((7680, 2160), (7680, 2160), 1, 4, 8),
+            ((5440, 3056), (7680, 4320), 2, 8, 16),
+            ((8192, 512), (16384, 1024), 2, 5, 9),
+        ] {
+            let size = title_size(render, output);
+            assert_eq!(parts_at("2854b7f2e22168ed", size, true, true), tiles16);
+            assert_eq!(parts_at("34992f2b65a789a5", size, true, true), tiles8);
+            assert_eq!(parts_at("940c2635dc1312f4", size, true, true), gather);
+            // The Q3 spatial filters are also in BOUNDED, but have higher counts.
+            assert_eq!(parts_at("63381c3250b287fa", size, true, true), NATIVE_SPLIT);
+            assert_eq!(parts_at("unlisted", size, true, true), NATIVE_SPLIT);
+        }
+        assert_eq!(parts_for(Screen::Tiles16, 12336, 1360, NATIVE_SPLIT), 1); // 65,535
+        assert_eq!(parts_for(Screen::Tiles16, 16384, 1024, NATIVE_SPLIT), 2); // 65,536
+        assert_eq!(parts_at("2854b7f2e22168ed", 0, true, true), NATIVE_SPLIT);
+    }
+
+    #[test]
+    fn native_5k_all_aligned_outputs_fit_the_group_guard() {
+        // For each legal width, group counts are greatest at the largest
+        // 8-pixel-aligned height. Rounding both sides up to tiles matters.
+        let mut most = 0;
+        for w in (1280u32..=16384).step_by(8) {
+            let h = (7680 * 4320 / w).min(w * 10 / 16) / 8 * 8;
+            most = most.max(Screen::Tiles16.groups(w, h));
+            for screen in [Screen::Tiles16, Screen::Tiles8, Screen::Gather16x8] {
+                let groups = screen.groups(w, h);
+                let parts = parts_for(screen, w, h, NATIVE_SPLIT);
+                assert!(groups <= u64::from(GROUP_LIMIT), "{screen:?} at {w}x{h}");
+                assert!(groups <= u64::from(parts * PART), "{screen:?} at {w}x{h}");
+            }
+        }
+        assert_eq!(most, 130_161); // 16136x2056, 1,041,288 final-gather groups
+    }
+
+    #[test]
+    #[ignore = "requires D3D12: exercise extended DLAA and both count paths"]
+    fn native_5k_gpu_records_cover_each_group_once() {
+        let host = crate::host::host().expect("a D3D12 host");
+        for source in [SOURCE, SOURCE_FAST] {
+            let shader = make_from(&host.device, source, true).expect("native clamp");
+            for (given, count, expected) in [
+                (PART, None, PART),
+                (PART + 1, Some(1), PART + 1),
+                (SPLIT * PART + 1, None, SPLIT * PART + 1),
+                (460_800, None, 460_800),
+                (460_800, Some(0), 0),
+                (460_800, Some(1), 460_800),
+                (518_400, None, 518_400),
+                (524_288, Some(1), 524_288),
+                (921_600, Some(2), 921_600),
+                (1_036_800, None, 1_036_800),
+                (1_041_288, Some(1), 1_041_288),
+                (16 * PART, None, 16 * PART),
+                (16 * PART, Some(1), 16 * PART),
+                (16 * PART, Some(0), 0),
+                (GROUP_LIMIT, None, GROUP_LIMIT),
+                (GROUP_LIMIT, Some(u32::MAX), GROUP_LIMIT),
+                (GROUP_LIMIT + 1, None, 0),
+                (GROUP_LIMIT + 1, Some(1), 0),
+                (u32::MAX, None, 0),
+            ] {
+                let records = records_on_the_card::<{ NATIVE_SPLIT as usize }>(host, &shader, given, count);
+                let mut covered = 0;
+                for (i, [x, y, z]) in records.into_iter().enumerate() {
+                    if expected == 0 {
+                        assert_eq!([x, y, z], [0, 0, 0]);
+                    } else {
+                        assert_eq!([y, z], [1, 1]);
+                        if x > 0 {
+                            assert_eq!(i as u32 * PART, covered, "gap or overlap in {given}");
+                        }
+                        assert!(x <= PART);
+                    }
+                    covered += x;
+                }
+                assert_eq!(covered, expected, "input {given}, count {count:?}");
+            }
         }
     }
 
@@ -1430,10 +1659,11 @@ mod tests {
     #[ignore = "requires D3D12: the card runs the clamp"]
     fn the_card_writes_every_group_into_one_part() {
         let host = crate::host::host().expect("a D3D12 host");
+        let shader = make_from(&host.device, SOURCE, false).expect("stock clamp");
         // Around what two parts held, the final gather at 2960x1664 and
         // 3840x2160, the most the parts hold, and one group over it.
         for given in [131_070, 131_071, 153_920, 259_200, SPLIT * PART, SPLIT * PART + 1] {
-            let records = records_on_the_card(host, given);
+            let records = records_on_the_card::<{ SPLIT as usize }>(host, &shader, given, None);
             assert_eq!(records.map(|record| record[0]), parts(given), "{given} groups: {records:?}");
             assert!(records.iter().all(|record| record[1..] == [1, 1]), "{given} groups: {records:?}");
         }

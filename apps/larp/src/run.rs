@@ -236,7 +236,9 @@ pub fn run(
     // 0fe7ec18b found); the title's modes go as before.
     if let Some(res) = larp_hle::settings::output_size() {
         let most = larp_hle::dlss::most_render_scale(res.0 as i32, res.1 as i32);
-        if most < 1.0 {
+        if most < 1.0 && dilih_core::switch::on("LARP_NATIVE_5K") && larp_hle::console::current() == larp_hle::console::Console::SeriesX {
+            println!("resolution     extended DLAA requested for {}x{} with DLSS or DLSS RR. Other modes keep the standard render limit.", res.0, res.1);
+        } else if most < 1.0 {
             println!("resolution     render size at most {:.0}% of {}x{} a side, DLAA too (4K's width and pixels: what the title's lighting and dispatches hold)", most * 100.0, res.0, res.1);
         }
         if larp_hle::settings::resolution::native(res) {

@@ -33,7 +33,7 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 841] = [
+pub static REGISTRY: [Switch; 842] = [
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),
@@ -509,6 +509,7 @@ pub static REGISTRY: [Switch; 841] = [
     sw("LARP_NAN_EXACT", Bool(Core), "0", "", Translate, 33, "larp-shader", "Translated float compares leave no compare whose NaN case fast math could drop"),
     sw("LARP_NAN_SCRUB", List, "", "comma-separated program hashes (16 hex digits) or name parts, or auto; empty or 0: none", Translate, 34, "larp-shader", "In the named programs, NaN results are made 0; auto names the two built-in programs"),
     sw("LARP_NARROW_INDIRECT", Bool(CoreOn), "1", "", Startup, 0, "larp-gpu", "The waits around indirect records are narrowed to what reads and writes them; 0 turns it off"),
+    sw("LARP_NATIVE_5K", Bool(Core), "0", "", Translate, 77, "larp-shader", "Experimental Series X DLAA above the stock render limit with DLSS or DLSS Ray Reconstruction, up to 65535 lighting tiles. Reserves a size-dependent render-target pool at startup"),
     sw("LARP_NATIVE_AIM_SCALE", Float, "0.7", ">0.05, <=2 else default", Startup, 0, "larp-hle", "Native camera: the look's speed while aimed in, as a factor of the look's own"),
     sw("LARP_NATIVE_BINDINGS", Path, "", "a file", Startup, 0, "larp-hle", "Native keyboard and mouse: the bindings file (the game's actions and the keys that press them)"),
     sw("LARP_NATIVE_CAMERA", Bool(Core), "0", "", Startup, 0, "larp-hle", "The mouse camera goes through the game's own look actions instead of the direct 1:1 look"),

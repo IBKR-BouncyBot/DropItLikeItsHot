@@ -579,7 +579,7 @@ Resolution; `LARP_RESOLUTION` wins over the file) takes:
 - Narrower than 16:10 (4:3, 5:4): the 16:9 size of that width with black bars
   above and below (1600x1200 runs as 1600x896); the game is drawn for 16:9 and
   wider. 16:10 runs natively, its HUD a 16:9 fitted to the width.
-- Wider than 4K (3840) or above 4K's pixels (5120x2160, 5120x1440, 5K, 8K,
+- By default, wider than 4K (3840) or above 4K's pixels (5120x2160, 5120x1440, 5K, 8K,
   7680x2160, 3840x2400) the game renders at most 3840 wide and 4K's pixels, and
   DLSS or FSR upscales to the output, DLAA included: 5120x2160, 5120x1440 and
   5120x2880 at DLAA render at 75% a side, 8K and 7680x2160 at 50%. Wider than
@@ -587,13 +587,29 @@ Resolution; `LARP_RESOLUTION` wins over the file) takes:
   pixel limit is the 32,767 16x16 tiles of render size that the game's indirect
   dispatches hold (`indirect::SPLIT`). The log's `resolution     render size at
   most 75% of 5120x2160 a side` line says when it applies.
+- The launcher's **Upscaler quality** row shows the render size for each
+  setting and marks capped choices. The display stays at the selected output.
+- To test extended DLAA (#448), add `LARP_NATIVE_5K=1` in **Further switches**
+  before Play, select Series X, DLSS and DLAA. Ray Reconstruction is optional.
+  The switch applies to presets, Auto and Custom. Other quality modes, Series S
+  and fallback upscalers keep their usual render limits.
+- The experiment widens lighting coordinates and splits long dispatches. The
+  render grid uses whole 16x16 tiles, at most 512 columns, 256 rows and 65535
+  tiles in total. 5120x2880 and 7680x2160 fit at native size. 5760x1080 uses
+  5760x1072 on this grid. 7680x4320 stays capped at 5440x3056. At 5K, look for
+  `render=5120x2880 output=5120x2880 perf_quality=5` in the DLSS feature log.
+- The render-target pool is sized at startup to allow selecting DLAA later
+  in F10. Its budget scales with the render tile count from a 2048 MiB floor
+  to 2840 MiB at 5120x2880 and 3195 MiB at 7680x2160. Changing the switch
+  prepares shaders again. Check the right and bottom edges for missing lighting.
+  If memory use, crashes or rendering errors increase, remove the switch and restart.
 - A size the layer cannot use (`banana`, `800x600`) is reported in the log and
   auto is used: the resolution never stops the game from starting.
 - It is read at the start: an F10 change takes effect at the next start.
 
 | Switch | Default | What it does |
 |---|---|---|
-| `LARP_EXTRA_RESOLUTIONS=1` | off | Seven more sizes in the lists: F10's Display > Resolution and the launcher's Resolution row (Play and Settings > Graphics): 16:9 3200x1800; 16:10 1280x800, 2880x1800, 3200x2000; 32:10 3840x1200; three 16:9 displays 5760x1080, 7680x1440. Only the lists change: a size is still picked by hand, and any size above already works typed in. Launcher: `EXTRA_RESOLUTIONS=1` (or `LARP_EXTRA_RESOLUTIONS=1`) in Further switches, or the variable set before the launcher starts; Further switches win (`=0` there turns it off), it is read when the launcher opens (reopen it after a change), and Play gives it to the game so F10 lists the same. Off, the list is as before, 5120x2880 included; a display mode or the saved size still shows. At 7680x1440 the render-size limit above gives a DLSS Quality input of 3840x720, not the 5120x960 the launcher's quality names say. After IBKR-BouncyBot's PR #349 (`resolution.rs` `EXTRA_PRESETS`, `Launcher.cs` `Settings.ExtraSizes`). |
+| `LARP_EXTRA_RESOLUTIONS=1` | off | Seven more sizes in the lists: F10's Display > Resolution and the launcher's Resolution row (Play and Settings > Graphics): 16:9 3200x1800; 16:10 1280x800, 2880x1800, 3200x2000; 32:10 3840x1200; three 16:9 displays 5760x1080, 7680x1440. Only the lists change: a size is still picked by hand, and any size above already works typed in. Launcher: `EXTRA_RESOLUTIONS=1` (or `LARP_EXTRA_RESOLUTIONS=1`) in Further switches, or the variable set before the launcher starts; Further switches win (`=0` there turns it off), it is read when the launcher opens (reopen it after a change), and Play gives it to the game so F10 lists the same. Off, the list is as before, 5120x2880 included; a display mode or the saved size still shows. The launcher marks affected presets as capped and shows the effective render size. At 7680x1440, DLSS Quality uses a 3840x720 input. After IBKR-BouncyBot's PR #349 (`resolution.rs` `EXTRA_PRESETS`, `Launcher.cs` `Settings.ExtraSizes`). |
 
 The back-buffer pool (`apps/larp` hooks `backbuffer_pool`) is sized for the
 run's output: 192 MiB up to 4K, 270 MiB at 5120x2880, 480 MiB at 8K.
@@ -3438,6 +3454,7 @@ read alike; what changed for which is in `docs/dev/SWITCH-QUIRKS.md`.
 | `LARP_NAN_EXACT` | on/off | 0 | - | by the translation (in the shader cache's key) | larp-shader | Translated float compares leave no compare whose NaN case fast math could drop |
 | `LARP_NAN_SCRUB` | List | - | comma-separated program hashes (16 hex digits) or name parts, or auto; empty or 0: none | by the translation (in the shader cache's key) | larp-shader | In the named programs, NaN results are made 0; auto names the two built-in programs |
 | `LARP_NARROW_INDIRECT` | on/off | 1 | - | at start | larp-gpu | The waits around indirect records are narrowed to what reads and writes them; 0 turns it off |
+| `LARP_NATIVE_5K` | on/off | 0 | - | by the translation (in the shader cache's key) | larp-shader | Experimental Series X DLAA above the stock render limit with DLSS or DLSS Ray Reconstruction, up to 65535 lighting tiles. Reserves a size-dependent render-target pool at startup |
 | `LARP_NATIVE_AIM_SCALE` | Float | 0.7 | >0.05, <=2 else default | at start | larp-hle | Native camera: the look's speed while aimed in, as a factor of the look's own |
 | `LARP_NATIVE_BINDINGS` | Path | - | a file | at start | larp-hle | Native keyboard and mouse: the bindings file (the game's actions and the keys that press them) |
 | `LARP_NATIVE_CAMERA` | on/off | 0 | - | at start | larp-hle | The mouse camera goes through the game's own look actions instead of the direct 1:1 look |

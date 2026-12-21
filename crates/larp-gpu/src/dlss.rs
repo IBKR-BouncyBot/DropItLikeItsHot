@@ -468,8 +468,67 @@ pub fn render_size(width: i32, height: i32) -> (i32, i32) {
     size
 }
 
+/// #448. One startup size for both the alias pool and the render-size hook.
+/// Only publish it after the table and all the page counts are installed.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtendedDlaa {
+    output: (i32, i32),
+    render: (i32, i32),
+}
+
+static EXTENDED_DLAA: OnceLock<ExtendedDlaa> = OnceLock::new();
+
+impl ExtendedDlaa {
+    /// Keep in sync with Settings.QualityNames in launcher/Launcher.cs.
+    /// Nine column bits, eight row bits. A one-group-per-tile dispatch
+    /// must still fit one part. Even 16 groups per tile fit GROUPS.
+    pub fn plan((w, h): (u32, u32), console: crate::console::Console, enabled: bool) -> Option<Self> {
+        if !enabled || console != crate::console::Console::SeriesX
+            || !(1280..=16384).contains(&w) || h < 720 || u64::from(w) * u64::from(h) > 7680 * 4320
+        {
+            return None;
+        }
+        let output = (w as i32, h as i32);
+        let (width, height) = output;
+        if most_render_scale(width, height) >= 1.0 {
+            return None;
+        }
+        let (x, y) = (f64::from(w), f64::from(h));
+        let mut scale = 1.0_f64.min(8192.0 / x).min(4096.0 / y);
+        while (x * scale / 16.0).ceil() * (y * scale / 16.0).ceil() > f64::from(crate::indirect::PART) {
+            scale -= 0.005;
+        }
+        let render = (render_side(width, scale), render_side(height, scale));
+        Some(Self { output, render })
+    }
+
+    /// The number of 16x16 tiles that can be live after a change to DLAA in F10.
+    pub fn tiles(self) -> u32 {
+        ((self.render.0 / GRID) * (self.render.1 / GRID)) as u32
+    }
+
+    /// Called once before any title thread runs.
+    pub fn installed(self) {
+        let _ = EXTENDED_DLAA.set(self);
+    }
+
+    // Recheck the real upscaler at every reset, including fallback to FSR.
+    fn for_mode(self, size: (i32, i32), mode: u64) -> Option<(i32, i32)> {
+        (size == self.output && matches!(upscaler_of(mode), DLSS | DLSS_RR)
+            && mode as u32 == 1.0f32.to_bits()).then_some(self.render)
+    }
+}
+
 fn render_size_at(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
+    let mode = taken();
+    if let Some((rw, rh)) = EXTENDED_DLAA.get().and_then(|plan| plan.for_mode((width, height), mode)) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!(
+            "LARP_NATIVE_5K: Series X DLAA requested, render={rw}x{rh} output={width}x{height}, extended lighting tiles and dispatches"
+        ));
+        return (rw, rh);
+    }
+    let scale = f64::from(f32::from_bits(mode as u32));
     let most = most_render_scale(width, height);
     if scale > most + 1e-6 {
         larp_core::sense::fixed(
@@ -2517,6 +2576,73 @@ mod tests {
         assert_eq!(perf_quality(render_side(1440, 2.0 / 3.0) as f32 / 1440.0), 2);
         assert_eq!(perf_quality(render_side(1440, 0.5) as f32 / 1440.0), 0);
         assert_eq!(perf_quality(render_side(1440, 1.0 / 3.0) as f32 / 1440.0), 3);
+    }
+
+    #[test]
+    fn extended_size_requires_its_installed_output_series_x_and_active_dlaa() {
+        use crate::console::Console::{SeriesS, SeriesX};
+        let output = (5120, 2880);
+        let plan = ExtendedDlaa::plan((5120, 2880), SeriesX, true).unwrap();
+        assert!(ExtendedDlaa::plan((5120, 2880), SeriesX, false).is_none());
+        assert!(ExtendedDlaa::plan((5120, 2880), SeriesS, true).is_none());
+        let mode = |u, scale: f32| asked_as(u, scale.to_bits(), 1.0f32.to_bits());
+        for u in [DLSS, DLSS_RR] {
+            let dlaa = mode(u, 1.0);
+            assert_eq!(plan.for_mode(output, dlaa), Some(output));
+            for other in [(3840, 2160), (5120, 2160), (5120, 1440), (7680, 4320)] {
+                assert!(plan.for_mode(other, dlaa).is_none());
+            }
+            for scale in [0.77, 2.0 / 3.0, 0.58, 0.5, 1.0 / 3.0] {
+                assert!(plan.for_mode(output, mode(u, scale)).is_none());
+            }
+        }
+        for other in [OWN, FSR, DITTO] {
+            assert!(plan.for_mode(output, mode(other, 1.0)).is_none());
+        }
+        assert_eq!(perf_quality(1.0), 5);
+        assert_eq!(capped_render_size(5120, 2880, 1.0), (3840, 2160));
+        assert_eq!(capped_render_size(5120, 2880, 2.0 / 3.0), (3408, 1920));
+    }
+
+    #[test]
+    fn extended_dlaa_uses_the_render_grid_and_never_wraps_a_tile() {
+        use crate::console::Console::SeriesX;
+        let plan = |size| ExtendedDlaa::plan(size, SeriesX, true);
+        for size in [(0, 0), (16392, 720), (7680, 4328), (u32::MAX, u32::MAX)] {
+            assert!(plan(size).is_none());
+        }
+        for size in [
+            (1280, 720), (1664, 936), (1920, 1080), (1920, 1200), (2560, 1080), (2560, 1440),
+            (2560, 1600), (3440, 1440), (3840, 1080), (3840, 1600), (3840, 2160),
+            (1280, 800), (2880, 1800), (3200, 1800), (3200, 2000), (3840, 1200),
+        ] {
+            assert!(plan(size).is_none(), "{size:?} already fits");
+        }
+        for (size, render) in [
+            ((3840, 2400), (3840, 2400)), ((5120, 1440), (5120, 1440)),
+            ((5120, 2160), (5120, 2160)), ((5120, 2880), (5120, 2880)),
+            ((5760, 1080), (5760, 1072)), ((7680, 1440), (7680, 1440)),
+            ((7680, 2160), (7680, 2160)), ((7680, 4320), (5440, 3056)),
+            ((16384, 1024), (8192, 512)), ((8192, 2048), (8144, 2032)),
+        ] {
+            let p = plan(size).unwrap();
+            assert_eq!(p.render, render);
+            assert!(p.tiles() <= crate::indirect::PART);
+        }
+        // Check the tallest legal custom size for each width and the last
+        // whole row on either side of the single-dispatch limit.
+        for w in (1280..=16384_u32).step_by(8) {
+            let max_h = (7680 * 4320 / w).min(w * 10 / 16) / 8 * 8;
+            let edge = crate::indirect::PART / w.div_ceil(16) * 16;
+            for h in [max_h, edge.min(max_h), (edge + 8).min(max_h)] {
+                if let Some(p) = plan((w, h)) {
+                    let (rw, rh) = p.render;
+                    assert!(rw <= 8192 && rh <= 4096 && rw <= w as i32 && rh <= h as i32);
+                    assert!(rw % GRID == 0 && rh % GRID == 0 && p.tiles() <= crate::indirect::PART);
+                    assert!(p.tiles() * 16 <= 1 << 20);
+                }
+            }
+        }
     }
 
     /// Every output `resolution` takes at each upscaler mode: the render size is on
