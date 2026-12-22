@@ -33,7 +33,7 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 855] = [
+pub static REGISTRY: [Switch; 856] = [
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),
@@ -338,6 +338,7 @@ pub static REGISTRY: [Switch; 855] = [
     sw("LARP_GRAPHICS_MENU", Bool(Core), "0", "", Startup, 0, "larp", "1 shows the hidden graphics menus of the game"),
     sw("LARP_GUARD_HOT", Float, "", "above 0, values over 10000 clamped; 0, negative or not finite: off", Startup, 0, "larp-gpu", "Milliseconds a hot guarded block rests unguarded; unset: 20 under Wine, else 0 (off)"),
     sw("LARP_HAIR_SHADOWS", Enum, "stripped", "stripped|guarded|pairs; any other value: stripped (trimmed, any case)", Startup, 0, "larp-shader", "The form of the hair's two tiled self-shadow programs: stripped, guarded or pairs"),
+    sw("LARP_HAIR_TILE_SHADOWS", Bool(Core), "0", "", Startup, 0, "larp", "Submit hair bounds for tiled sun shadows independently of ray-traced local shadow quality on game build 1.0.2.1"),
     sw("LARP_HAPTICS_GAIN_DB", Float, "8", "finite", Startup, 0, "larp-hle", "Haptics gain over USB, in dB"),
     sw("LARP_HAPTICS_LOG", Bool(Core), "0", "", Startup, 0, "larp-hle", "Logs the haptics player's levels"),
     sw("LARP_HAPTICS_MS", Int, "10", "4..=40 clamped", Startup, 0, "larp-hle", "How far ahead of the pad the haptics player keeps its audio endpoint, in milliseconds"),

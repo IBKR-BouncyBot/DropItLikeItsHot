@@ -123,6 +123,11 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
+            // The game selects its tiled shadow passes at startup. A live F10 write
+            // can leave the previous passes active until the renderer is rebuilt.
+            When::Now if self.def.key == "rt_directional_shadows" && dilih_core::switch::on_once("LARP_HAIR_TILE_SHADOWS") => {
+                When::Restart("the game selects the sun shadow passes at startup")
+            }
             // The density hooks are placed at the start only for a density under 100%.
             When::Now if matches!(self.def.target, Target::World(World::CrowdDensity | World::TrafficDensity)) && !crate::population::tried() => {
                 When::Restart(crate::population::RESTART)
@@ -1793,6 +1798,19 @@ mod floor_tests {
         let runs = floor(key, written, title);
         larp_core::sense::dev_for_this_thread(None);
         runs
+    }
+
+    #[test]
+    fn hair_tile_switch_defers_sun_shadow_changes_until_restart() {
+        use super::{When, coherent::Hdr};
+        let hdr = Hdr { on: false, tone_mapping: false, tone_mapper_available: false };
+        let timing = |key| opt(key, Some("high"), Some(0.0)).when(true, hdr);
+        if dilih_core::switch::on("LARP_HAIR_TILE_SHADOWS") {
+            assert!(matches!(timing("rt_directional_shadows"), When::Restart(_)));
+        } else {
+            assert_eq!(timing("rt_directional_shadows"), When::Now);
+        }
+        assert_eq!(timing("bvh_quality"), When::Now);
     }
 
     #[test]

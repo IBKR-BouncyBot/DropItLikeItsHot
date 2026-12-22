@@ -2,6 +2,11 @@
 
 ## dilih-stable 1.5 (unreleased)
 
+### After RC8
+
+- If hair casts no shadow in sunlight with ray-traced sun shadows above Low, try `LARP_HAIR_TILE_SHADOWS=1`
+  before Play. Off by default.
+
 ### New in RC8
 
 - Upscaler quality names past 4K's width (#448): at outputs wider than 3840 (5120x2880, 5120x2160, 7680x4320 ...)

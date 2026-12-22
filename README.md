@@ -437,6 +437,9 @@ game uses DLSS in its place.
 **Black blocks in shadows, or hair without a shadow in the sun.** Put the ray-tracing and shadow settings back to
 their defaults (the launcher's Ray tracing row at Auto; right-click a row for its default). F10 marks the values
 with a known issue (see [Console defaults](#console-defaults-ray-tracing-and-shadows)).
+To test hair shadows with ray-traced sun shadows above Low, keep local shadows at Low and add
+`LARP_HAIR_TILE_SHADOWS=1` under Advanced > Further switches before Play. See
+[Testing hair shadows](docs/SWITCHES.md#testing-hair-shadows) for a comparison.
 
 **No sound, for example after a GPU crash.** A graphics driver reset can take the sound device on your monitor or TV
 (HDMI or DisplayPort audio) with it. Check Windows' sound output, then start the game again. If your default device

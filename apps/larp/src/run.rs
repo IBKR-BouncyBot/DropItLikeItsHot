@@ -323,6 +323,8 @@ pub fn run(
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
+    // SAFETY: the title image is mapped and its threads have not started yet.
+    unsafe { crate::hair::install(&hash, image.base(), image.info().size_of_image as usize) };
     // Crowd and traffic density (vodka's; only when a density under 100% is asked).
     crate::hooks::population(&hash, image.base());
     // The pause menu's Exit Game (`exit_game`, on by default since 1.3 RC4.1; build 1.0.2.1 only).

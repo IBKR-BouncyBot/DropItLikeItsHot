@@ -1627,6 +1627,20 @@ against it); a run whose game gives another value than its console's warns once.
 - The F10 menu does not offer what the card cannot run; the launcher puts such rows right before Play and says what
   it changed.
 
+### Testing hair shadows
+
+`LARP_HAIR_TILE_SHADOWS=1` (off by default) lets the tiled sun-shadow pass see the bounds of strand hair even
+when ray-traced local shadows are Low. It sets bit 28 on the hair draw only. The shared shadow settings and the
+shader choices made by `LARP_TILED_SHADOWS` and `LARP_HAIR_SHADOWS` stay as they were. The patch checks the
+hash of game build 1.0.2.1 and the original instructions before writing. A mismatch logs a warning and skips it.
+
+1. With the switch unset, set ray-traced local shadows to Low and sun shadows to Medium, High or Ultra before
+   Play. Look at a character with the sun behind their head.
+2. Quit, add `LARP_HAIR_TILE_SHADOWS=1` under Advanced > Further switches, then start again. Look for
+   `LARP_HAIR_TILE_SHADOWS: enabled hair tile submission` in the log. Compare the same camera and light.
+3. Restart after changing sun shadows in F10 during this test. The game selects the passes at startup.
+   To undo the test, remove the switch and restart.
+
 ## Memory and the submit path (1.2)
 
 - `LARP_PLACED_PADDING=0`: keep the unused padding words of the title's placed texture views (before 1.2).
@@ -3306,6 +3320,7 @@ read alike; what changed for which is in `docs/dev/SWITCH-QUIRKS.md`.
 | `LARP_GRAPHICS_MENU` | on/off | 0 | - | at start | larp | 1 shows the hidden graphics menus of the game |
 | `LARP_GUARD_HOT` | Float | - | above 0, values over 10000 clamped; 0, negative or not finite: off | at start | larp-gpu | Milliseconds a hot guarded block rests unguarded; unset: 20 under Wine, else 0 (off) |
 | `LARP_HAIR_SHADOWS` | Enum | stripped | stripped\|guarded\|pairs; any other value: stripped (trimmed, any case) | at start | larp-shader | The form of the hair's two tiled self-shadow programs: stripped, guarded or pairs |
+| `LARP_HAIR_TILE_SHADOWS` | on/off | 0 | - | at start | larp | Submit hair bounds for tiled sun shadows independently of ray-traced local shadow quality on game build 1.0.2.1 |
 | `LARP_HAPTICS_GAIN_DB` | Float | 8 | finite | at start | larp-hle | Haptics gain over USB, in dB |
 | `LARP_HAPTICS_LOG` | on/off | 0 | - | at start | larp-hle | Logs the haptics player's levels |
 | `LARP_HAPTICS_MS` | Int | 10 | 4..=40 clamped | at start | larp-hle | How far ahead of the pad the haptics player keeps its audio endpoint, in milliseconds |

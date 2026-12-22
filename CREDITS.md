@@ -6,6 +6,11 @@ larp is GPL-3.0-or-later (`LICENSE`) and is based on VIctory by Marvisak and its
 Changes made at import: the `xtask` policy check and hook, `LARP_SHADERS_DIR` in `apps/larp/build.rs`, this file. Later changes are the commits on top.
 
 Third-party code shipped by larp:
+- Hair tile submission (`apps/larp/src/hair.rs`) adapts Pipodi's
+  [Frontier #13](https://git.gtahub.st/cuddlyblanket/larp-frontier/pulls/13) via
+  [larp-more-better v0.6.3](https://github.com/larp-more-better/larp-more-better/blob/v0.6.3/apps/larp/src/hair.rs)
+  (GPL-3.0-or-later). [0xx35's shadow setup analysis](https://github.com/0xx35/fixes/tree/main/hair-rt-shadow-fix)
+  documents how the game selects shadow passes at startup.
 - D3D12 Memory Allocator (AMD, MIT): `crates/larp-gpu/d3d12ma/` (`LICENSE.txt`, `NOTICES.txt`).
 - NVIDIA Image Scaling (NVIDIA, MIT): `crates/larp-gpu/src/nis/NIS_Scaler.h`.
 - AMD FidelityFX CAS 1.20190610 (AMD, MIT): `crates/larp-gpu/src/cas/ffx_a.h`, `ffx_cas.h` (`cas/LICENSE.txt`),
