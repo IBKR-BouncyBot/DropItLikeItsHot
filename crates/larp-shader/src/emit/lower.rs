@@ -56,6 +56,7 @@ mod perm;
 /// The vector ALU's operations (`valu_op` and its helpers), a child module likewise.
 #[path = "lower/valu.rs"]
 mod valu;
+pub(super) mod probe;
 /// The reciprocal read by a rounding, moved to the rounded one (`v_rcp_f32`), a child module likewise.
 #[path = "lower/rcp.rs"]
 mod rcp;
@@ -440,6 +441,7 @@ pub(super) fn computed_with_readers(p: &Program, readers: &Readers, v: Value, de
 
 struct Lower<'a> {
     s: Shader,
+    probe_list: Option<probe::ProbeList>,
     x: &'a Parts<'a>,
     bad: &'a HashMap<Value, Why>,
     lane_fail: HashMap<Value, Why>,
@@ -2296,6 +2298,7 @@ impl<'a> Lower<'a> {
         let coherent = coherent::Coherent::of(x, &scalar, super::glc_coherent());
         Lower {
             s,
+            probe_list: probe::for_program(x.native.stage),
             x,
             bad,
             lane_fail: HashMap::new(),

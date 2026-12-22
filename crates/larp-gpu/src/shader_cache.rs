@@ -169,6 +169,10 @@ fn build_key(unset: &[&str]) -> [u8; 32] {
     // earlier run of the same executable cached with the switch unset.
     let fold = larp_shader::emit::mesh_fold();
     key_switches(&mut hash, &larp_shader::SWITCHES, |name| value_but(unset, name, |n| key_value(n, fold, |n| dilih_core::env::var_os(n))));
+    // Replacement folders can veto the probe format even when the switch is set.
+    if dilih_core::switch::on("LARP_GI_ULTRA_FIX") {
+        hash.update(&[u8::from(larp_shader::gi_ultra_fix())]);
+    }
     // And which clean-up passes ran over the translated code.
     hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
     *hash.finalize().as_bytes()
@@ -947,14 +951,16 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         "LARP_LANE_PAIRS_LDS",
         "LARP_AMD_LIVE_QUADS",
         "LARP_GLC_COHERENT",
+        "LARP_GI_ULTRA_FIX",
     ];
     // (the switches a plain twin's key leaves out are all among them)
     assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);
     assert!(larp_shader::emit::LMB_SWITCHES.iter().all(|s| ADDED_SINCE_1_4_1.contains(s)));
     assert_eq!(&larp_shader::SWITCHES[..SWITCHES_1_4_1.len()], SWITCHES_1_4_1);
     assert_eq!(&larp_shader::SWITCHES[SWITCHES_1_4_1.len()..], ADDED_SINCE_1_4_1);
-    let environments: [&[(&str, &str)]; 5] = [
+    let environments: [&[(&str, &str)]; 6] = [
         &[],
+        &[("LARP_GI_ULTRA_FIX", "1")],
         &[("LARP_SHADER_OPT", "0")],
         &[("LARP_FAST_FP", "1"), ("LARP_F16_NATIVE", " 1 "), ("LARP_LEGACY_MUL", "fast")],
         &[("LARP_NO_LIVE_QUADS", "all"), ("LARP_DXIL_SALT", ""), ("LARP_W32_DST_READS", "0"), ("LARP_BARRIER_UAV", "1")],

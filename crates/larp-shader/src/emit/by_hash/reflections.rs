@@ -23,8 +23,8 @@
 // where the program only waits for its scalar loads (the translation keeps no waits; SCC is
 // written again before it is read), and the eight coordinates of the four stores shift by s90 and
 // combine with s90 where they took the constant 1: at half resolution the program's own values.
-// Not here: the filters' tiles at the screen's resolution (each group is a quarter of a tile
-// there, so three quarters of the tiles are not filtered); see `by_hash::gi_ultra_reflect_fix`.
+// At full resolution each group covers a quarter of a tile. The optional tile loop in
+// gi_ultra_reflect.rs visits all four quarters without changing the operations below.
 &[
     // 71883e40620a567a, the opaque reflections' temporal resolve (code of 8,512 bytes).
     Entry {
@@ -43,7 +43,7 @@
             Op::AtLeast { at: 0x480, is: Is { name: "v_cmp_*|v_cmpx_*|s_cmp_*|s_cmpk_*", dst: Arg::Any, src: &[] }, k: 128 },
             // the entries read
             Op::Set { at: 0x668, is: Is { name: "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32", dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
-            Op::Set { at: 0x7e8, is: Is { name: "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32", dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
+            Op::Set { at: 0x7e8, is: Is { name: COLUMN_SHIFT, dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
             // the positions read
             Op::Offset { at: 0x868, is: Is { name: "ds_read_b32", dst: Arg::Any, src: &[] }, from: 4, to: 3332 },
             Op::Offset { at: 0x938, is: Is { name: "ds_read_b32", dst: Arg::Any, src: &[] }, from: 4, to: 3332 },
@@ -64,9 +64,9 @@
             Op::Offset { at: 0x470, is: Is { name: "ds_write_b32", dst: Arg::Any, src: &[] }, from: 4, to: 3332 },
             Op::AtLeast { at: 0x478, is: Is { name: "v_cmp_*|v_cmpx_*|s_cmp_*|s_cmpk_*", dst: Arg::Any, src: &[] }, k: 128 },
             Op::Set { at: 0x8c8, is: Is { name: "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32", dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
-            Op::Set { at: 0xa48, is: Is { name: "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32", dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
+            Op::Set { at: 0xa48, is: Is { name: COLUMN_SHIFT, dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
             Op::Set { at: 0xb6c, is: Is { name: "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32", dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
-            Op::Set { at: 0xc98, is: Is { name: "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32", dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
+            Op::Set { at: 0xc98, is: Is { name: COLUMN_SHIFT, dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
             Op::Set { at: 0xdd8, is: Is { name: "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32", dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
             Op::Set { at: 0xddc, is: Is { name: "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32", dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },
             Op::Set { at: 0x1008, is: Is { name: "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32", dst: Arg::Any, src: &[Arg::K(128 + 3)] }, from: Arg::K(128 + 3), to: Arg::K(128 + 4) },

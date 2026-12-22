@@ -1834,6 +1834,11 @@ impl<'a> Lower<'a> {
     }
 
     pub(super) fn integer(&mut self, inst: &Inst, name: &'static str) -> Result<V, Why> {
+        if let Some(list) = self.probe_list
+            && let Some(v) = self.probe_word(inst, list)?
+        {
+            return Ok(v);
+        }
         let c = self.cur;
         let s = |l: &mut Self, k| l.src(inst, k);
         let k = |l: &mut Self, x: u32| l.s.m.i32(x);

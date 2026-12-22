@@ -270,6 +270,7 @@ pub(crate) enum Guard {
 const TABLE: &[Entry] = &{
     const A: &[Entry] = include!("by_hash/ops.rs");
     const B: &[Entry] = include!("by_hash/fixes.rs");
+    const COLUMN_SHIFT: &str = "v_lshl_add_u32|v_lshl_or_b32|v_lshlrev_b32";
     const C: &[Entry] = include!("by_hash/reflections.rs");
     let mut all = [Entry::EMPTY; A.len() + B.len() + C.len()];
     let mut i = 0;
@@ -284,6 +285,13 @@ const TABLE: &[Entry] = &{
         i += 1;
     }
     all
+};
+
+// RC8's temporal resolves add before shifting at three column-index sites. Select
+// the exact opcode only with the GI extension, retaining the release rules otherwise.
+const GI_RESOLVES: &[Entry] = {
+    const COLUMN_SHIFT: &str = "v_add_lshl_u32";
+    include!("by_hash/reflections.rs")
 };
 
 impl Entry {
@@ -317,6 +325,12 @@ fn entries(code: &[u8]) -> Vec<&'static Entry> {
         return Vec::new();
     }
     let fnv = by_hash::code_key(code);
+    if matches!(len, 8512 | 9728)
+        && crate::gi_ultra_fix()
+        && let Some(e) = GI_RESOLVES.iter().find(|e| e.len == len && e.fnv == fnv && e.when.on())
+    {
+        return vec![e];
+    }
     TABLE.iter().filter(|e| e.len == len && e.fnv == fnv && e.when.on()).collect()
 }
 
@@ -1522,8 +1536,8 @@ mod tests {
     /// program.
     #[test]
     fn the_resolves_entries_fit_their_places() {
-        for (len, fnv) in [(8512, 0x425f_4f8e_ab8c_7578), (9728, 0x4a91_3b36_d8c4_f41d)] {
-            let e = entry_of(len, fnv);
+        for e in TABLE.iter().chain(GI_RESOLVES).filter(|e| e.when == When::GiUltraReflect && matches!(e.len, 8512 | 9728)) {
+            let (len, fnv) = (e.len, e.fnv);
             assert_eq!(e.when, When::GiUltraReflect);
             assert!(!e.ops.iter().all(Op::on_words), "an entry on the IR");
             let mut put: Vec<(usize, &[u32])> = Vec::new();
@@ -1532,6 +1546,7 @@ mod tests {
                 match *op {
                     Op::Set { at, from: Arg::K(135), .. } => put.push((at, &[AND7])),
                     Op::Set { at, is, .. } if is.name == "v_lshrrev_b32" => put.push((at, &[SHR3])),
+                    Op::Set { at, is, .. } if is.name == "v_add_lshl_u32" => put.push((at, &[0xd747_0004, 0x020e_0702])),
                     Op::Set { at, .. } => {
                         // a one-word shift where the next place is a word away, else the long form
                         let near = e.ops.iter().any(|o| o.at() == at + 4);
@@ -1550,6 +1565,7 @@ mod tests {
                 let ok = match *op {
                     Op::Set { from: Arg::K(135), .. } => t == "v_and_b32 v2, 15, v0",
                     Op::Set { is, .. } if is.name == "v_lshrrev_b32" => t == "v_lshrrev_b32 v3, 4, v0",
+                    Op::Set { is, .. } if is.name == "v_add_lshl_u32" => t == "v_add_lshl_u32 v4, v2, v3, 4",
                     Op::Set { .. } => t == "v_lshlrev_b32 v4, 4, v2" || t == "v_lshl_add_u32 v4, v2, 4, v3",
                     Op::Offset { .. } => t.contains("offset:3332"),
                     Op::AtLeast { .. } => t == "v_cmp_le_u32 vcc, lit(0x00000080), v8",

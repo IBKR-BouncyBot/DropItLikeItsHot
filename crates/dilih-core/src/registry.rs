@@ -33,7 +33,7 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 855] = [
+pub static REGISTRY: [Switch; 856] = [
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),
@@ -329,6 +329,7 @@ pub static REGISTRY: [Switch; 855] = [
     sw("LARP_GFX_TABLE_ROOTS", Bool(Core), "0", "", Translate, 75, "larp-shader", "Vertex, pixel and mesh programs read the words of their view tables at entries the code fixes through root constant buffers at the tables' lists, within 32 root dwords a stage"),
     sw("LARP_GI_BATCH", Text, "", "<batch> or <iterations>x<batch>, iterations 1..=3, batch 8..=24; empty, 0, off: none", Startup, 0, "larp-hle", "The GI radiance cache's update rate apart from its history; anything else is refused with a warning"),
     sw("LARP_GI_HIGH_PLUS", Enum, "off", "off|on", Startup, 0, "larp-game", "Not verified yet: global illumination High with two upgrades of Ultra; taken at the next start"),
+    sw("LARP_GI_ULTRA_FIX", Bool(Core), "0", "", Translate, 79, "larp-shader", "Experimental GI Ultra coverage and 18-bit probe lists for large render sizes, with all native rules and no shader replacements"),
     sw("LARP_GI_ULTRA_PROBES", Enum, "stock", "0|off|stock|32|32px|fast|16|16px|ultra|8|8px|native", Startup, 0, "larp-hle", "GI Ultra's screen probe spacing in pixels apart from its reflections; turns the Q3 guard on"),
     sw("LARP_GI_ULTRA_REFLECT_FIX", Bool(CoreOn), "1", "", Startup, 0, "larp-shader", "Operations for global illumination Ultra's reflections at the screen's resolution (not the filters' tile passes); 0 turns them off"),
     sw("LARP_GLC_COHERENT", Enum, "", "0|1|atomics", Translate, 78, "larp-shader", "1: writable views the console code reaches with the glc or dlc cache bit (loads, stores, dlc atomics) are declared globally coherent; atomics: also views of returning atomics; unset: off"),

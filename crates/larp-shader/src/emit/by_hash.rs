@@ -242,12 +242,14 @@ pub fn lamp_shadow_fix() -> bool {
 /// them off): `super::ops`' entries of `When::GiUltraReflect` (`by_hash/reflections.rs`: the two
 /// temporal resolves' cache of reflection texels made to hold what a group reads at the screen's
 /// resolution, with [`LDS_BYTES`], and the two spatial filters' stores at that resolution). The
-/// filters' tiles at the screen's resolution are not covered: said once, on.
+/// filters' tile passes also require `LARP_GI_ULTRA_FIX=1`.
 pub fn gi_ultra_reflect_fix() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = dilih_core::switch::on("LARP_GI_ULTRA_REFLECT_FIX");
-        if on {
+        if on && crate::gi_ultra_fix() {
+            eprintln!("NATIVE-OPS LARP_GI_ULTRA_FIX: full-resolution reflection tile passes enabled with LARP_GI_ULTRA_REFLECT_FIX");
+        } else if on {
             // (this crate has no log; the layer's stderr goes to it)
             eprintln!(
                 "NATIVE-OPS LARP_GI_ULTRA_REFLECT_FIX: the reflection resolves' texel cache and the spatial filters' \
@@ -312,19 +314,88 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
         .filter(move |_| native)
 }
 
+/// Ultra's maps are indexed by a different grid from the pixels they serve. These
+/// four rules keep original instructions in the input, moving them at translation
+/// time where a longer calculation needs room. All offsets are bytes.
+struct GiCoverage {
+    len: usize,
+    fnv: u64,
+    /// Original ranges (start, end, destination), copied before overwriting any.
+    moves: &'static [(usize, usize, usize)],
+    /// New stretches, padded with s_nop like [`Code`].
+    writes: &'static [(usize, usize, &'static [u32])],
+}
+
+const GI_ULTRA_REFLECT: &[GiCoverage] = include!("by_hash/gi_ultra_reflect.rs");
+const GI_ULTRA_PROBES: &[GiCoverage] = include!("by_hash/gi_ultra_probes.rs");
+
+fn gi_coverage(code: &[u8]) -> Option<&'static GiCoverage> {
+    if !crate::gi_ultra_fix() || super::ops::off() || !native(current_hash()) {
+        return None;
+    }
+    let len = code.len();
+    if !GI_ULTRA_PROBES.iter().chain(GI_ULTRA_REFLECT).any(|p| p.len == len) {
+        return None;
+    }
+    gi_coverage_for(len, code_key(code), gi_ultra_reflect_fix())
+}
+
+fn gi_coverage_for(len: usize, fnv: u64, reflect: bool) -> Option<&'static GiCoverage> {
+    GI_ULTRA_PROBES.iter()
+        .chain(GI_ULTRA_REFLECT.iter().filter(|_| reflect))
+        .find(|p| p.len == len && p.fnv == fnv)
+}
+
+impl GiCoverage {
+    fn apply(&self, code: &mut Vec<u8>) {
+        for &(from, to, dest) in self.moves {
+            code.resize(code.len().max(dest + (to - from)), 0);
+            code.copy_within(from..to, dest);
+        }
+        for &(from, to, words) in self.writes {
+            code.resize(code.len().max(to), 0);
+            put_words(code, from, to, words);
+        }
+    }
+
+    fn feed(&self, f: &mut Feed) {
+        f.u64(0x4749_4d41_5053); // GIMAPS
+        f.usize(self.len);
+        f.u64(self.fnv);
+        f.list(self.moves, |f, &(from, to, dest)| {
+            f.usize(from);
+            f.usize(to);
+            f.usize(dest);
+        });
+        f.list(self.writes, |f, &(from, to, words)| {
+            f.usize(from);
+            f.usize(to);
+            f.list(words, |f, &w| f.u32(w));
+        });
+    }
+}
+
 /// `code` (a program's GFX10 code as stored) with what [`code_rules`] replace in that program on
 /// this host.
-pub(crate) fn replace_code(code: &mut [u8]) {
+pub(crate) fn replace_code(code: &mut Vec<u8>) {
+    let coverage = gi_coverage(code);
     let rules: Vec<&Code> = code_rules(code).collect();
     for rule in rules {
         apply(code, rule);
+    }
+    if let Some(plan) = coverage {
+        plan.apply(code);
     }
 }
 
 /// `code` with `rule`'s stretch replaced: its words, then `s_nop` up to its end.
 fn apply(code: &mut [u8], rule: &Code) {
-    let words = rule.words.iter().copied().chain(std::iter::repeat(S_NOP));
-    for (at, word) in (rule.from..rule.to).step_by(4).zip(words) {
+    put_words(code, rule.from, rule.to, rule.words);
+}
+
+fn put_words(code: &mut [u8], from: usize, to: usize, words: &[u32]) {
+    let words = words.iter().copied().chain(std::iter::repeat(S_NOP));
+    for (at, word) in (from..to).step_by(4).zip(words) {
         code[at..at + 4].copy_from_slice(&word.to_le_bytes());
     }
 }
@@ -1697,6 +1768,10 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
     }
     // the operations on places of the program (`super::ops`), by the same code
     if let Some(p) = program {
+        if let Some(plan) = gi_coverage(&p.code) {
+            plan.feed(&mut f);
+            any = true;
+        }
         any |= super::ops::feed(&p.code, &mut f);
     }
     // the entry into a primitive-ordered section (`super::ordered_entry`), by the program's stage
@@ -2490,6 +2565,74 @@ mod tests {
                 .map(|h| format!("{h:016x}"))
                 .collect();
             assert!(twice.is_empty(), "{name} names {twice:?} more than once");
+        }
+    }
+
+    #[test]
+    fn gi_coverage_targets_only_its_maps_and_leaves_existing_operations_in_place() {
+        use crate::emit::ops::{When, has_entry, places};
+        let mut keys = std::collections::HashSet::new();
+        for p in GI_ULTRA_REFLECT.iter().chain(GI_ULTRA_PROBES) {
+            let spatial = has_entry(p.len, p.fnv, When::GiUltraReflect);
+            assert_eq!(spatial, GI_ULTRA_REFLECT.iter().any(|r| r.fnv == p.fnv));
+            assert!(gi_coverage_for(p.len, p.fnv, true).is_some());
+            assert_eq!(gi_coverage_for(p.len, p.fnv, false).is_some(), !spatial);
+            assert!(gi_coverage_for(p.len + 4, p.fnv, true).is_none());
+            assert!(gi_coverage_for(p.len, p.fnv ^ 1, true).is_none());
+            assert!(!LDS_BYTES.iter().any(|e| (e.0, e.1) == (p.len, p.fnv)));
+            let mut f = Feed(blake3::Hasher::new());
+            p.feed(&mut f);
+            assert!(keys.insert(f.0.finalize()));
+            let mut touched = std::collections::HashSet::new();
+            for &(src, end, dest) in p.moves {
+                assert!(src < end && end <= p.len && (src | end | dest).is_multiple_of(4));
+                assert!((dest..dest + end - src).step_by(4).all(|at| touched.insert(at)));
+            }
+            for &(from, to, words) in p.writes {
+                assert!(from < to && (from | to).is_multiple_of(4) && words.len() * 4 <= to - from);
+                assert!((from..to).step_by(4).all(|at| touched.insert(at)));
+            }
+            assert!(places(p.len, p.fnv).iter().all(|at| !touched.contains(at)));
+        }
+        assert_eq!(keys.len(), 4);
+    }
+
+    #[test]
+    fn gi_probe_map_jumps_return_to_the_first_untouched_instruction() {
+        // Fill the displaced ranges with distinguishable synthetic nops.
+        for (p, resume, stop) in [(&GI_ULTRA_PROBES[0], 0x34c, 0x674), (&GI_ULTRA_PROBES[1], 0xc68, 0xc68)] {
+            let mut code: Vec<u8> = (0..p.len / 4).flat_map(|i| (S_NOP | (i as u32 & 7)).to_le_bytes()).collect();
+            code[stop..stop + 4].copy_from_slice(&0xBF81_0000u32.to_le_bytes());
+            let before = code.clone();
+            p.apply(&mut code);
+            let decoded = crate::gfx10::decode(&code).expect("both far jumps resolve");
+            for &(from, to, dest) in p.moves {
+                assert_eq!(&code[dest..dest + to - from], &before[from..to]);
+                assert!(decoded.iter().any(|i| i.offset == dest));
+            }
+            assert_eq!(decoded.iter().filter(|i| i.name() == Some("s_setpc_b64")).count(), 2);
+            assert!(decoded.iter().any(|i| i.offset == resume));
+            assert!(decoded.iter().any(|i| i.offset == stop && i.name() == Some("s_endpgm")));
+            assert!(!decoded.iter().any(|i| (p.writes[0].0 + 20..resume).contains(&i.offset)));
+        }
+    }
+
+    #[test]
+    fn gi_spatial_filter_both_exits_continue_the_same_tile() {
+        for p in GI_ULTRA_REFLECT {
+            let mut code = S_NOP.to_le_bytes().repeat(p.len / 4);
+            let empty = p.writes[4].0;
+            // A synthetic conditional at 0x128 takes the body past the first exit.
+            let skip = 0xBF84_0000u32 | ((empty - 0x128) / 4) as u32;
+            code[0x128..0x12c].copy_from_slice(&skip.to_le_bytes());
+            p.apply(&mut code);
+            let decoded = crate::gfx10::decode(&code).expect("loop and both exits decode");
+            for &(at, _, _) in &p.writes[4..] {
+                let i = decoded.iter().find(|i| i.offset == at).unwrap();
+                assert_eq!(crate::gfx10::control(i, code.len(), |_| None).unwrap(), crate::gfx10::Flow::Jump(0x70));
+            }
+            assert!(decoded.iter().any(|i| i.offset == 0x94 && i.name() == Some("s_endpgm")));
+            assert!(decoded.iter().any(|i| i.offset == 0xcc && i.name() == Some("s_nop")));
         }
     }
 

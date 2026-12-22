@@ -4,6 +4,8 @@
 
 ### New in RC8
 
+- A dark band can cut across shaded surfaces at high render resolutions with global illumination on Ultra.
+  Try `LARP_GI_ULTRA_FIX=1` and restart to enable the experimental lighting and reflection fix.
 - Upscaler quality names past 4K's width (#448): at outputs wider than 3840 (5120x2880, 5120x2160, 7680x4320 ...)
   the launcher now shows the render size larp really uses, held at 3840 wide, marked "(capped)", e.g. "DLAA (capped)
   75% · 3840x2160". The picture itself is unchanged.

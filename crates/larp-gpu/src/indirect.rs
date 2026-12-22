@@ -915,6 +915,16 @@ const OVER_Q3: &[&str] = &[
     "ff6fdf23ce0b9048", // SpatialFilter (4x larger at Q3 full-res SR)
 ];
 
+/// Additional full-resolution reflection passes observed above [`PART`] in
+/// Legend's 2160p GI Ultra readback. The counts depend on the scene. Keep
+/// the full split capacity even when the screen-size optimization is on.
+const OVER_Q3_EXTRA: &[&str] = &[
+    "0873f80dd84a3c5c", // CS_RaytraceShadows_Mixed
+    "09a73f5bcb3ee2e8", // CS_RayBudgeting_Fill
+    "4031c6c05fa7ec48", // CS_TemporalResolveOpaque_FrameStatistics
+    "f41afb810c1e29c6", // CS_GenerateShaderBins_Tiled
+];
+
 /// Armed by `larp_hle::rt_tuning` while GI Ultra (Q3) full-res SR is active.
 static Q3_SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1018,9 +1028,16 @@ const BOUNDED: &[(&str, Bound)] = &[
 
 /// Whether an indirect dispatch of program `hash` is executed as the title
 /// made it, and why: every program but those of [`OVER`] (and [`OVER_Q3`]
-/// while GI Ultra full-res SR is active).
+/// and optionally [`OVER_Q3_EXTRA`] while GI Ultra full-res SR is active).
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
-    bounded_at(hash, q3_split())
+    bounded_with_gi_fix(hash, q3_split(), larp_shader::gi_ultra_fix())
+}
+
+fn bounded_with_gi_fix(hash: &str, q3: bool, enabled: bool) -> Option<Bound> {
+    if q3 && enabled && OVER_Q3_EXTRA.binary_search(&hash).is_ok() {
+        return None;
+    }
+    bounded_at(hash, q3)
 }
 
 /// [`bounded`] with [`OVER_Q3`] split or not (`q3`).
@@ -1233,6 +1250,25 @@ mod tests {
         assert_eq!(validate_layout((10, 12, 1), 0, None), Some(12));
         assert_eq!(validate_layout((10, 8, 1), 0, None), None);
         assert_eq!(min_stride(3), None);
+    }
+
+    #[test]
+    fn gi_ultra_fix_only_splits_the_four_extra_passes_at_full_resolution() {
+        assert_eq!(OVER_Q3_EXTRA.len(), 4);
+        assert!(OVER_Q3_EXTRA.windows(2).all(|pair| pair[0] < pair[1]));
+        for q3 in [false, true] {
+            for enabled in [false, true] {
+                for &h in OVER_Q3_EXTRA {
+                    assert_eq!(bounded_at(h, q3), Some(Bound::Unread));
+                    let expected = if q3 && enabled { None } else { Some(Bound::Unread) };
+                    assert_eq!(bounded_with_gi_fix(h, q3, enabled), expected, "{h}");
+                    assert!(OVER_SCREEN.binary_search_by_key(&h, |&(key, _)| key).is_err());
+                }
+                for &h in OVER.iter().chain(OVER_Q3).chain(BOUNDED.iter().map(|(h, _)| h)) {
+                    assert_eq!(bounded_with_gi_fix(h, q3, enabled), bounded_at(h, q3), "{h}");
+                }
+            }
+        }
     }
 
     /// The groups in x of the records the clamp writes in parts for a
