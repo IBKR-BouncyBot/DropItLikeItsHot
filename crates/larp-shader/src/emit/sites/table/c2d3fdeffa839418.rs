@@ -12,8 +12,8 @@
 // Each walk runs a candidate body for a non-opaque candidate (the alpha test: a texel of the
 // material's mask at the hit against a record's threshold) and ends at the first commit, opaque or
 // by the body. Each walk counts its passes from 0 and leaves at the cap 0xffff; the code after X
-// takes a count past 0xfffe as shadowed. The body's material index goes through v_readfirstlane
-// and scalar loads (the instance's node pointer and node offset in scalars: `Body::scalars`), so
+// takes a count past 0xfffe as shadowed. The body's material index goes through a first-lane
+// read and scalar loads (the instance's node pointer and node offset in scalars: `Body::scalars`), so
 // each body runs once per candidate instance (`Range::waterfall`). After the near walk the code
 // reads the committed instance's contribution and the triangle's geometry; after the far walk the
 // same and the primitive, through registers the three walks of a triple all write (each under its
@@ -21,7 +21,7 @@
 // triple form a group (`Site::group`). Nothing after sites 4, 5, 10 and 11 reads the hit kind,
 // which they do not list. The far walks' flags register is 0x204 (ACCEPT_FIRST |
 // SKIP_PROCEDURAL_PRIMITIVES) or'd with 32 or 16 and 0x80 or 0 made per lane before the walks
-// (v_cndmask_b32 .., 32, 16, then or'd with a v_cndmask_b32 .., 0x80, 0), which the walk reads as
+// (two per-lane selects, of 32 or 16 and of 0x80 or 0), which the walk reads as
 // D3D's cull (bits 4-5) and CULL_NON_OPAQUE.
 Entry {
     hash: 0xc2d3_fdef_fa83_9418,

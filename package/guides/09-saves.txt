@@ -6,6 +6,12 @@ Game & Folders). The launcher's Saves tab manages them. Nothing there is ever de
 every change first makes a backup of all your saves in %LOCALAPPDATA%\dilih-stable\backups, and what is
 taken away is moved there. None of it works while the game runs (close the game first).
 
+Keep the data folder when you update. It holds your saves and your settings, and the download has no
+data folder of its own: the first start makes it. "Update & Restart" on the Play tab never touches it.
+If you update by hand or with another tool, unpack the new version over the old one or into a new
+folder; never delete or replace the old data folder. If a tool is about to replace the whole install
+folder, copy data\ somewhere else first and put it back afterwards.
+
 
 Your slots
 ----------
@@ -62,10 +68,17 @@ Backups
 - Back up all: a copy of every save in %LOCALAPPDATA%\dilih-stable\backups\saves-<date>-<time>.
 - Every change (restore, import, duplicate, delete, switching sets) makes one first, named after what came
   next ("before import", "before switch", ...).
+- By itself: once a day when you press Play ("daily"), and before every "Update & Restart" ("before
+  update"), the launcher copies all your saves there, with your settings.ini beside the backup's folder
+  (<backup's name>.settings.ini). The last 10 of these automatic backups are kept; older ones are
+  deleted. Backups you made yourself and the ones made before a change are never deleted.
+- If your saves are ever gone (a tool replaced the data folder, a disk problem): Restore a backup...
+  brings the newest one back. The backups are outside the install folder, so replacing or deleting that
+  folder does not take them.
 - Restore a backup... lists them all (and those of the launcher before 1.4). A whole backup replaces your
   saves (which are backed up first); a single slot's backup ("deleted ...") is put back beside them.
 - Open... beside "Backups go to" shows the folder. Delete old backups yourself when you no longer need
-  them.
+  them (the automatic ones go by themselves).
 
 
 Autosave

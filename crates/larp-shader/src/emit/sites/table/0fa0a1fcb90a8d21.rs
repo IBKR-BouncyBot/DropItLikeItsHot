@@ -4,12 +4,12 @@
 // 41d9434155880e8a's three queries in the 32-bit form. By the uniform root constant s6 (s13,
 // 0x58) one of two copies of the first query of the view at table +0x60, on the lanes the NaN
 // and infinity tests of v39, v40 and v42 let through (0x6f8 to 0x7a0): site 0 when s6 is 2,
-// else site 1 (the branch at 0x75c to 0x1ff4). Their mask is s12, the readfirstlane at 0x540 of
+// else site 1 (the branch at 0x75c to 0x1ff4). Their mask is s12, the first-lane read at 0x540 of
 // the choice at 0x508 (0xc5 when s6 is 2, else 0xd5). Then, on the lanes of 0x56e4, a query of
 // the view at table +0xc0 (site 2). Sites 0 and 1 cull back faces and are closest-hit searches
-// whose bodies, for each non-opaque candidate (the lanes the cmpx at 0x13a8 and 0x2c40 leaves),
+// whose bodies, for each non-opaque candidate (the lanes the compare at 0x13a8 and 0x2c40 leaves),
 // run the title's alpha test (records at the candidate's geometry, a texture sample, and
-// readfirstlane loops that serve one texture a pass) and commit where alpha is at least 0.1
+// first-lane read loops that serve one texture a pass) and commit where alpha is at least 0.1
 // (0x1db4). Their scalar loads make them run once per candidate instance; the instance node
 // they read is an SGPR (`Meaning::Instance` among the body's scalars) and its offset three
 // others (`Meaning::Offset`). The records are read with buffer loads at the geometry index in

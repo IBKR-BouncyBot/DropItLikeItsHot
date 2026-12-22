@@ -13,7 +13,7 @@
 // and run the same candidate body for a non-opaque candidate (registers and scheduling
 // aside): the light's owner match of the instance (its +52 bits 20-23 and +48 against s37
 // and s35 in trace 1, s36 and s35 in trace 2) as one branch for the lanes in the body
-// (`s_cbranch_vccnz` of EXEC and the mismatch at 0x2a74, 0x55c4, 0xae80, 0xd9a8: the
+// (a branch on EXEC and the mismatch at 0x2a74, 0x55c4, 0xae80, 0xd9a8: the
 // lanes the body runs with at once are those at one candidate instance, `Range::waterfall`,
 // its scalar loads making it run once per instance, and the match is the instance's); where
 // the owner matches, a candidate past v27 (trace 1) or v29 (trace 2) is rejected when the

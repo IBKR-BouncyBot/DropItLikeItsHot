@@ -25,7 +25,7 @@ try {
     # The layout before 1.4, and what never goes into a package.
     foreach ($f in 'configure.cmd', 'series-x.cmd', 'series-s.cmd', 'options.ini', 'controls.ini', 'HOW-TO-PLAY.txt', 'larp-launcher.exe',
         'BUILD.txt', 'SOURCE-OFFER.txt', 'licenses\dlss\LICENSE.txt', 'bin\launch.ps1', 'bin\larp-v4.exe', 'larp-avx2.exe', 'bin\larp-v3.exe', 'bin\configure.ps1', 'cache\shaders\a',
-        'data\7952987A\saves\0009000000000001\slot', 'logs\play.log', 'game-dir.txt', 'guides\notes.md', 'bin\D3D12-sm610\D3D12Core.dll',
+        'data\7952987A\saves\0009000000000001\slot', 'data\7952987A\settings.ini', 'bin\defaults\7952987A\saves\slot', 'logs\play.log', 'game-dir.txt', 'guides\notes.md', 'bin\D3D12-sm610\D3D12Core.dll',
         # VISE is not in the package (owner 12-12: the launcher downloads it when asked): none of its files, nor its proxy.
         'bin\vise\vise_core.dll', 'bin\vise\vise.ini', 'bin\vise\plugins\vise-luau.asi', 'bin\vise\plugins\.disabled\vise-mnk.asi', 'bin\vise\scripts\examples\freecam.luau',
         'bin\vise\xinput1_4.dll', 'xinput1_4.dll', 'bin\xinput1_4.dll',
@@ -41,8 +41,8 @@ try {
         Remove-Item -Recurse -Force (Join-Path $dir $f)
         $n++
     }
-    # Empty folders the files left: a folder at the top that is not guides, data or bin is refused too.
-    foreach ($d in 'licenses', 'cache', 'logs', 'bin\shader-replace', 'bin\shader-replace-610') { Remove-Item -Recurse -Force (Join-Path $dir $d) -ErrorAction SilentlyContinue }
+    # Empty folders the files left: a folder at the top that is not guides or bin is refused too (an empty data\ as well: #427).
+    foreach ($d in 'licenses', 'cache', 'logs', 'bin\shader-replace', 'bin\shader-replace-610', 'data') { Remove-Item -Recurse -Force (Join-Path $dir $d) -ErrorAction SilentlyContinue }
     if (@(Test-PackageLayout $dir)) { throw 'the package layout fails once the refused files are gone' }
     New-Item -ItemType Directory (Join-Path $dir 'bin\shader-replace') | Out-Null
     if (-not @(Test-PackageLayout $dir)) { throw 'the package layout takes an empty bin\shader-replace folder' }
@@ -56,6 +56,9 @@ try {
     New-Item -ItemType Directory (Join-Path $dir 'cache') | Out-Null
     if (-not @(Test-PackageLayout $dir)) { throw 'the package layout takes an empty cache\ folder' }
     Remove-Item (Join-Path $dir 'cache')
+    New-Item -ItemType Directory (Join-Path $dir 'data') | Out-Null
+    if (-not @(Test-PackageLayout $dir)) { throw 'the package layout takes an empty data\ folder' }
+    Remove-Item (Join-Path $dir 'data')
     Remove-Item (Join-Path $dir 'guides\03-controls.txt')
     if (-not (@(Test-PackageLayout $dir) -match 'missing: guides\\03-controls.txt')) { throw 'the package layout takes a package without guides\03-controls.txt' }
     Touch 'guides\03-controls.txt'   # back, for the checks below

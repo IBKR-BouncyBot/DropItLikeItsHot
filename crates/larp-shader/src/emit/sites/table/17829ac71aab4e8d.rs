@@ -9,7 +9,7 @@
 // table +0x20 (site 1). Both walks are the sun-shadow template: mask 0xa0, back faces
 // culled, the instance's flags and the triangle's opaque bit routing a candidate to an
 // alpha-test body (a texel of the material's mask at the hit against the record's
-// threshold, the material's index through v_readfirstlane and scalar loads: the body runs
+// threshold, the material's index through a first-lane read and scalar loads: the body runs
 // once per candidate instance, `Range::waterfall`), and a commit, opaque or by the body,
 // ends the walk: accept the first hit. Each walk counts its passes from 0 and leaves at the
 // cap 0xffff; nothing after X reads the count. After site 0 the code reads the committed

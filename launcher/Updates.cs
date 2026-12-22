@@ -184,7 +184,7 @@ namespace Larp
 
         // Whether the package's file at `rel` (backslashes, from the package's folder) is the player's and stays as it
         // is when `exists` here (and VISE's scripts, PlayersVise). The saves, settings.ini and cache are the install's
-        // own (data\ and cache\, Settings.Default; 1.4.0 kept them in the user folder), kept as they are (the package's
+        // own (data\ and cache\, Settings.Default; 1.4.0 kept them in the user folder), kept as they are (an older package's
         // data\<title>\settings.ini is not put over the player's), and the keys (bin\bindings.ini), the MFG Unlocker
         // (bin\mfg\), VISE's vise.ini and mods\ and the updater's own update\. A file the player does not have is put in.
         public static bool Keep(string rel, bool exists)

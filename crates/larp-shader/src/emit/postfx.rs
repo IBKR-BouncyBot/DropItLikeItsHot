@@ -112,13 +112,15 @@ pub fn vignette_of(variable: Option<&str>, settings_off: bool) -> Vignette {
     }
 }
 
-/// `s_cbranch_scc1 +83` and the `s_branch +83` that replaces it.
+/// The vignette's conditional skip, and our unconditional branch of the same length that
+/// replaces it.
 const GUARD: u32 = 0xbf85_0053;
 const ALWAYS: u32 = 0xbf82_0053;
 
 /// The vignette's guard (`PS_Composite*` and `PS_LateComposite` share an
-/// inline `ApplyVignette` block behind one constant): `s_buffer_load_dwordx4 s[d:d+3], _, 544` ; `s_waitcnt` ;
-/// `s_cmp_eq_u32 s[d+3], 0` ; `s_cbranch_scc1 +83`. The branch's byte offset.
+/// inline `ApplyVignette` block behind one constant): the four constant dwords from byte 544
+/// loaded, a wait, the fourth of them compared with 0, and the skip over the block when it is
+/// 0. The branch's byte offset.
 fn vignette_branch(native: &NativeProgram) -> Option<(usize, u32)> {
     if native.stage != HwStage::Ps {
         return None;
@@ -148,9 +150,9 @@ fn vignette_branch(native: &NativeProgram) -> Option<(usize, u32)> {
 /// `PS_Composite_97148495`, after the night tint, a whole-screen texture is
 /// sampled at the pixel's place (its window from the constants at 1168,
 /// 0x490) and blended over the colour by the weight at 1164 (0x48c), whose
-/// dword it loads with the three before it at 1152 (0x480):
-/// `s_buffer_load_dwordx4 s[d:d+3], _, offset=1152` ... `s_cmp_eq_u32
-/// s[d+3], 0` ... `s_cbranch_scc1` over the blend. Returns the branch's byte
+/// dword it loads with the three before it at 1152 (0x480): that load, later
+/// a compare of the weight with 0, then the conditional branch over the
+/// blend. Returns the branch's byte
 /// offset and an unconditional `s_branch` to the same place, so the blend
 /// is always left out (as when the title's weight is 0). Between the compare
 /// and the branch only vector instructions and waits may come (nothing else
@@ -190,11 +192,11 @@ fn find_postfx_overlay_branch(native: &NativeProgram) -> Option<(usize, u32)> {
 /// and its bottom by 0.3, with a part the card works out from the picture;
 /// the "dark edges" VI-Patch takes away on the PS5). In
 /// `PS_Composite*_97148495` a colour from top to bottom (constants from
-/// 0x290, sixteen dwords; lerps on the pixel's height, `v_fmac_f32 g, x,
-/// v5`) and one from left to right (from 0x2d0; lerps on its width, `...,
-/// v4`) are made at the pixel's place, and before the first
-/// `s_cbranch_scc1` after the second load the scene's colour is multiplied
-/// by both, a channel at a time, in six one-word `v_mul_legacy_f32` (in a
+/// 0x290, sixteen dwords; a lerp on the pixel's height, attribute v5) and one
+/// from left to right (from 0x2d0; a lerp on its width, attribute v4) are made
+/// at the pixel's place, and before the first conditional branch after the
+/// second load the scene's colour is multiplied by both, a channel at a time,
+/// in six one-word multiplies (in a
 /// row in some variants, among other instructions in others): `a = gv * c`
 /// (`gv` last written by a lerp on v5, `c` not) and `a' = a * gh` (`a` last
 /// written by one of those, `gh` by a lerp on v4). Returns the six
@@ -266,9 +268,9 @@ fn find_postfx_gradient_muls(native: &NativeProgram) -> Option<[(usize, u32); 6]
 /// out of the composite alone the brightness looked up is not the one the
 /// grid was built from: blocks of the grid's size, lighter or darker, show
 /// wherever bright and dark meet (the sky at trees, poles, clouds and the
-/// sun; seen 2026-11-30). So it is taken out here too: three
-/// `v_mul_legacy_f32 a = g * c` (`c` last written by an image sample, `g` by
-/// a one-word `v_fmac_f32` lerp on one register) and three `a' = a * h` (`a`
+/// sun; seen 2026-11-30). So it is taken out here too: three multiplies
+/// `a = g * c` (`c` last written by an image sample, `g` by a one-word
+/// lerp on one register) and three `a' = a * h` (`a`
 /// one of those products, `h` a lerp on another register) in the program,
 /// made multiplies by 1.0 as in [`find_postfx_gradient_muls`]. Anything else
 /// is left alone.
@@ -371,9 +373,9 @@ fn gradient_muls(native: &NativeProgram) -> Option<[(usize, u32); 6]> {
 
 /// Depth of field (`DARNER_NO_DOF=1`): the programs that need a pixel's
 /// circle of confusion work it out inline and end with a clamp to 23 pixels,
-/// `v_med3_f32 coc, x, low, 23.0`, `low` being -23.0 (`s_mov_b32 low, -23.0`
-/// earlier) or, where one side only is wanted, 0. Each such clamp becomes
-/// `v_mov_b32 coc, 0` and two `s_nop` (the same three dwords): everything is
+/// a three-way median of the value, a low bound and 23.0, the low bound being
+/// -23.0 (a scalar set earlier) or, where one side only is wanted, 0. Each such
+/// clamp becomes our `v_mov_b32 coc, 0` and two `s_nop` (the same three dwords): everything is
 /// in focus. The branches that skip the sum already give 0. Seen in
 /// `PS_CopyColorAndCoC`, `PS_DownsampleColorAndCoC`, the tile
 /// classifications, the `DOFAware` temporal resolves and some composites.

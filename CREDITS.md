@@ -694,6 +694,13 @@ default on AMD cards under Windows (`crates/larp-shader/src/emit/shader.rs` `hea
 and ported to 1.3.2 with its tests, by simo292a (#345 on RicerBoy/DropItLikeItsHot); written again on 1.4 from that
 port and the upstream commit.
 
+After Triple-J's vcrpj3v3 (GPL-3.0-or-later; commits e70ac1a and d21b919, and b4bd864 for the third part; branch
+`rework/amd-live-quads`, off by default): `LARP_AMD_LIVE_QUADS`, the live-quad form of pixel shaders kept on AMD cards
+with a heap index read from the first lane that is no helper (`crates/larp-shader/src/emit/shader.rs`
+`live_lane_index`, `emit/lower.rs` `with_live_lane_heap`), killed lanes demoted to helpers at the kill
+(`Lower::quad_live`) and leaving where whole-quad mode ends (`crates/larp-shader/src/structure.rs` `drops`,
+`Lower::leave_killed`). Written here from a reading of those commits.
+
 From larpcity/larp's audio fixes (github.com/larpcity/larp, main to 2026-12-10, GPL-3.0-or-later; branch
 `port/larpcity-audio`, for 1.4), read from each commit and ported by hand, one commit each:
 - 1cb795d23 (#4912) by s3lverd: a voice's XMA overlap carried to its next context at full precision, and its test
@@ -794,8 +801,10 @@ its author:
   branch `fix/nvidia-user-data`). Adapted: the vendor from `set_host_vendor`, `LARP_NV_USER_ZERO=0` added.
 - #3096 by eipastel (head c45ddd142, for 1.3, branch `fix/local-shadows-236`): `LARP_SHADOW_ATLAS_LAYOUT` (the
   ray-traced local shadows' atlas as `value << 2 | class`): the four code rules of the two translated writers
-  (`crates/larp-shader/src/emit/by_hash/shadow_atlas.rs`, words and reasoning theirs) and its test
-  (`crates/larp-shader/tests/shadow_atlas.rs`, adapted). The switch, the `.atlas` variants' loading
+  (`crates/larp-shader/src/emit/by_hash/shadow_atlas.rs`, words and reasoning theirs; never applied since 1.5 RC8,
+  where the two writers are operations of ours written from a functional spec, `emit/by_hash/fixes.rs`, and to be
+  taken out of the file) and its test (`crates/larp-shader/tests/shadow_atlas.rs`, adapted; its test of those
+  words is gone). The switch, the `.atlas` variants' loading
   (`crates/larp-gpu/src/shader_replace.rs`, `apps/larp/build.rs`) and the 6-bit clamp of the denoisers are ours.
   Since the rework (docs/dev/NATIVE-RULES.md) the layout of those seven programs is rules of the translator too,
   still after this PR: the code rules at the end of `shadow_atlas.rs` (ours, made from each program's own code) and
@@ -1053,10 +1062,6 @@ per list for the submission's backs and writes and no move of the retired list w
 
 Picture fixes from other larp forks, for 1.3 (branch `port/forks-gfx`), each read from its source and ported
 by hand, one commit each naming it:
-- larpcity/larp PR #2998 by geektechniquestudios (head 1205bba, GPL-3.0-or-later): `LARP_FOG_TILE_BOUNDS`, the
-  bounds check in the fog tile classifier (`crates/larp-shader/src/emit/by_hash/fog_tile_bounds.rs`,
-  `fog_tile_guard.rs`: words and reasoning theirs) and its test (`crates/larp-shader/tests/fog_tile_bounds.rs`,
-  taken whole). The switch is ours.
 - larpcity/larp PR #3531 by BeegSchmooze (head d0bbeac), carrying #2404 and #2410 by vanya890 (GPL-3.0-or-later):
   `LARP_WATER_LDS_GUARD`, two more programs guarded as `IDLE_LDS_READS` (`by_hash.rs` `WATER_LDS_GUARDS`). The
   switch is ours.
@@ -1326,11 +1331,11 @@ program's normal came out wrong under `FMad` on NVIDIA (`crates/larp-shader/src/
 For 1.4 (branch `port/zelda-rt-14`), from zeldapkmn/larp-RT (github.com/zeldapkmn/larp-RT, a fork of larpcity/larp,
 branch `v1.3.0-patched`, GPL-3.0-or-later), by zeldapkmn, three ray-tracing picture fixes, each behind a switch of
 ours, off by default:
-- `LARP_GI_ULTRA_REFLECT_FIX` (commit 60d5d4a16): the code rules of the reflections' two temporal resolves and two
-  spatial filters at global illumination Ultra and the resolves' LDS sizes (`crates/larp-shader/src/emit/by_hash/
-  gi_ultra_reflect.rs`, `lds_bytes.rs`, words and reasoning theirs; `by_hash::lds_bytes` and its two uses in
-  `emit/lower.rs`), and their tests (`crates/larp-shader/tests/reflection_cache.rs`, `reflection_filter.rs`, made
-  to read the file of their own here). Ours: the switch, the LDS sizes keyed with it.
+- `LARP_GI_ULTRA_REFLECT_FIX` (commit 60d5d4a16): the finding that the reflections' two temporal resolves and two
+  spatial filters assume half resolution at global illumination Ultra, and the resolves' LDS sizes
+  (`crates/larp-shader/src/emit/by_hash/lds_bytes.rs`; `by_hash::lds_bytes` and its two uses in `emit/lower.rs`).
+  Ours: the switch, the LDS sizes keyed with it, and since 1.5 RC8 the fixes themselves, operations written from a
+  functional spec (`emit/by_hash/reflections.rs`), where their code rules and tests were before.
 - `LARP_LAMP_SHADOW_FIX` (commit 60d5d4a16): the local shadows' fixes of the seven shadow atlas replacements (the
   value stored without its square root, one ballot a reservation, the denoisers' mean of nine) and their tests
   (`apps/larp/tests/local_shadow_records.rs` and the replacement tests of `tests/shadow_atlas.rs`, joined as
@@ -1391,3 +1396,7 @@ For #442, from toussoul/larp branch `linux-amd-only`, commit a6acea8cb by thomas
 `texheap.rs` and `descriptor/host.rs`). Ours: off by default, the wait before the slot's lock and never on the
 threads that land submissions, the texture heaps told by the allocator's heap bytes instead of a change to the
 allocator's C++ shim.
+
+For #442 and #444, `LARP_GLC_COHERENT` (`crates/larp-shader/src/emit/lower/coherent.rs`, written here from the GFX10
+cache bits our decoder reads): Triple-J vcrpj3v3 0def844 / vcrpj3v2 63970a2, 12a23d5 (idea: globallycoherent for
+glc/dlc views).

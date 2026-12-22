@@ -76,6 +76,10 @@ the download, keeps your keys and add-ons, and restarts the launcher; "Later" hi
 version. Your saves, settings and cache (data\, cache\) are not touched. The program files it replaces
 are deleted, not kept.
 Or unzip the new version into a new folder and start it: it offers to bring over the older folder's saves.
+Updating by hand or with another tool: keep the data folder (data\), which holds your saves and settings.
+The download has none, so unpacking it over the old folder leaves yours alone; never delete or replace it.
+The launcher also copies your saves to %LOCALAPPDATA%\dilih-stable\backups once a day and before each
+update (09-saves.txt).
 
 
 Next

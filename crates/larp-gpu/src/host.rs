@@ -4157,6 +4157,9 @@ struct Deferred {
     /// The list reads or writes ray-tracing structure memory (traces, the positions' pool,
     /// structure copies, builds in place): [`HostList::touches_structures`].
     structures: bool,
+    /// `LARP_RT_TLAS_EXACT`: the list writes ray-tracing structure memory (a build, update,
+    /// rehydrate or copy): [`HostList::writes_structures`].
+    structure_writes: bool,
 }
 
 impl Deferred {
@@ -4213,6 +4216,7 @@ impl Deferred {
             fed_reads,
             ends_at_write,
             structures,
+            structure_writes,
         } = self;
         ALIVE[6].fetch_sub((uploads.len() + pooled.len()) as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(*upload_bytes, Ordering::Relaxed);
@@ -4245,6 +4249,7 @@ impl Deferred {
         fed_reads.reuse();
         *ends_at_write = false;
         *structures = false;
+        *structure_writes = false;
     }
 }
 
@@ -10100,6 +10105,15 @@ impl Host {
         let mut ends: Vec<usize> = Vec::new();
         let mut groups_of: Vec<usize> = Vec::with_capacity(runs.len());
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
+        // `LARP_RT_TLAS_EXACT` (`crate::rt::exact`): the structure writes whose marks the steps
+        // set are this submission's, on `queue`; whether its lists write or read structures.
+        let exact = crate::rt::exact::on();
+        let (exact_writes, exact_reads) = if exact {
+            crate::rt::exact::begin(queue);
+            (runs.iter().any(|r| r.wrote_structures()), runs.iter().any(|r| r.touches_structures()))
+        } else {
+            (false, false)
+        };
         for (i, list) in runs.iter().enumerate() {
             crate::submitzones::to(crate::submitzones::Place::Steps);
             // Fills of this list to be done on the CPU once the flights
@@ -10296,6 +10310,14 @@ impl Host {
             }
             Some(FlightTouch::Ready(t))
         };
+        // `LARP_RT_TLAS_EXACT`: behind the other queue's structure work these lists need (its
+        // writes for a reader; its reads and writes for a writer; the writes the top levels'
+        // checks found there), ahead of the lists only.
+        if exact {
+            let need = crate::rt::exact::wanted(queue, exact_writes, exact_reads);
+            let added = need != 0 && self.order(queue, need, crate::queues::WHY_SHARED);
+            crate::rt::exact::waited(added, exact_writes);
+        }
         if late {
             crate::submitzones::to(crate::submitzones::Place::Execute);
             let signalled = crate::submitzones::host(|| {
@@ -10321,6 +10343,9 @@ impl Host {
                 Ok(sent) => sent,
                 Err(e) => fail(format_args!("a submission sent ahead could not be followed by a signal ({e})")),
             };
+            if exact {
+                crate::rt::exact::sent(queue, fence, exact_writes, exact_reads);
+            }
             sendprep::sent(queue, fence, runs);
             crate::copyback::signalled(this_submission, queue, fence);
             let back = gathered.take().unwrap_or_else(|| declared_writes(runs));
@@ -10469,6 +10494,9 @@ impl Host {
                 }
             }
             let _ = (i, started);
+        }
+        if exact {
+            crate::rt::exact::sent(crate::queues::GRAPHICS, submitted[crate::queues::GRAPHICS], exact_writes, exact_reads);
         }
         let _ = &firsts;
         crate::cardzones::layers_unread();
@@ -11898,6 +11926,20 @@ impl HostList {
     /// Whether [`HostList::uses_structures`] was said since the list's reset.
     pub(crate) fn touches_structures(&self) -> bool {
         self.deferred().structures
+    }
+
+    /// `LARP_RT_TLAS_EXACT` (`crate::rt`): the list writes ray-tracing structure memory (and
+    /// touches it); its submission goes behind the other host queue's last submission that read
+    /// or wrote structures.
+    pub(crate) fn writes_structures(&self) {
+        let mut deferred = self.deferred();
+        deferred.structures = true;
+        deferred.structure_writes = true;
+    }
+
+    /// Whether [`HostList::writes_structures`] was said since the list's reset.
+    pub(crate) fn wrote_structures(&self) -> bool {
+        self.deferred().structure_writes
     }
 
     /// Whether [`HostList::end_at_write`] was said since the list's reset.

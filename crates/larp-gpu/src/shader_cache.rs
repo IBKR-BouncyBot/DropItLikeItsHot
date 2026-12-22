@@ -381,7 +381,41 @@ fn translate_said(c: &[u8]) -> Result<HostShader, String> {
         let h = u64::from_be_bytes(blake3::hash(c).as_bytes()[..8].try_into().expect("8 bytes"));
         tracing::info!(program = format!("{h:016x}"), "shader: wave64 program in an approximate 32-lane form (each half-wave its own wave-wide results)");
     }
+    if let Ok(host) = &r {
+        note_coherent(c, host.stage);
+    }
     r
+}
+
+/// `LARP_GLC_COHERENT`: programs translated with views declared globally coherent, those views,
+/// and the programs of the console's structure builder among them.
+static COHERENT: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+
+/// `LARP_GLC_COHERENT`: a line for a program just translated (on this thread) that declared views
+/// globally coherent, and the totals at most once a minute.
+fn note_coherent(c: &[u8], stage: HwStage) {
+    let views = larp_shader::emit::last_coherent_views();
+    if views == 0 {
+        return;
+    }
+    let h = u64::from_be_bytes(blake3::hash(c).as_bytes()[..8].try_into().expect("8 bytes"));
+    // (the structure builder's programs are the ones with a spilled user-data table)
+    let builder = larp_shader::Container::parse(c)
+        .ok()
+        .and_then(|c| c.part(larp_shader::FourCC::DXIL).and_then(|part| larp_shader::native_programs(part.data).ok()))
+        .is_some_and(|programs| programs.iter().any(larp_shader::spill::is_spilled));
+    tracing::info!(program = format!("{h:016x}"), stage = ?stage, views, builder, "glc coherent: views declared globally coherent");
+    COHERENT[0].fetch_add(1, Ordering::Relaxed);
+    COHERENT[1].fetch_add(u64::from(views), Ordering::Relaxed);
+    COHERENT[2].fetch_add(u64::from(builder), Ordering::Relaxed);
+    static SAID: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if said.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+        return;
+    }
+    *said = Some(std::time::Instant::now());
+    let [programs, views, builders] = [0, 1, 2].map(|k| COHERENT[k].load(Ordering::Relaxed));
+    tracing::info!(programs, views, builder_programs = builders, "glc coherent: translated so far with views declared globally coherent");
 }
 
 /// The quad mask variant of a pixel program's translation
@@ -911,6 +945,8 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         "LARP_CS_TABLE_ROOTS",
         "LARP_GFX_TABLE_ROOTS",
         "LARP_LANE_PAIRS_LDS",
+        "LARP_AMD_LIVE_QUADS",
+        "LARP_GLC_COHERENT",
     ];
     // (the switches a plain twin's key leaves out are all among them)
     assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);

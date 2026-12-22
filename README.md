@@ -75,8 +75,8 @@ user folder); save backups, save sets and the launcher's own settings and logs s
   dilih-stable.exe                 the launcher (larp-launcher.exe before 1.4)
   README.txt  CHANGELOG.md  CREDITS.md  LICENSE
   guides\                          01-getting-started.txt ... 09-saves.txt
-  data\                            your saves and settings.ini (LARP_DATA_DIR; launcher: Data folder; the package
-                                   brings the default settings.ini, never saves)
+  data\                            your saves and settings.ini (LARP_DATA_DIR; launcher: Data folder; never in the
+                                   package: the first start makes it from bin\defaults)
   cache\                           translated shaders and compiled pipelines, several GB (LARP_CACHE_DIR; Cache folder)
   bin\                             larp.exe, its runtime, bindings.ini (your keys), BUILD.txt, SOURCE-OFFER.txt,
                                    licenses\, add-ons when installed (mfg\, vise\), vise-scripts\ (the autosave)

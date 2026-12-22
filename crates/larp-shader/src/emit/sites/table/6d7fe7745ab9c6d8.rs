@@ -5,23 +5,22 @@
 // queries of the second (+0x80), six walks in all. Each culls back faces (the cull
 // multiplier folded into the triangle test is 1: 0x10a8, 0x2a40, 0x3d38, 0x55d8, 0x67b8,
 // 0x7ee8), takes its instance mask from s52 (0xc5 or 0xd5, chosen in the prologue and made
-// uniform by the readfirstlane at 0x46c; the walk tests it against the instance's +48
+// uniform by the first-lane read at 0x46c; the walk tests it against the instance's +48
 // shifted left 24), and is a closest-hit search whose body, for each non-opaque candidate,
-// runs the title's alpha test (its records, a texture sample, and readfirstlane loops that
+// runs the title's alpha test (its records, a texture sample, and first-lane read loops that
 // serve one texture a pass) and commits where alpha is at least 0.1. Whether a candidate
 // is opaque is the console's own test, with no ray flag over it: the instance's flags
-// bits 2 and 3 (`v_and_b32 .., s16, .. src1_sel:BYTE_3`, s16 = 12) put into bits 4 and 5
-// (`v_bfi_b32 .., 60, ..`), or'd with the triangle's +48 bit 0 and compared with 1
-// (`v_and_or_b32 .., 1, ..` and `v_cmpx_ne_u32 exec, 1, ..`: the lanes left run the body
-// at C): s_mov s16 0x106c, 0x2a04, 0x3cfc, 0x559c, 0x677c, 0x7eac; the flags' and 0x10a0,
-// 0x2a38, 0x3d30, 0x55d0, 0x67b0, 0x7ee0; bfi 0x10bc, 0x2a54, 0x3d4c, 0x55ec, 0x67cc,
-// 0x7efc; and_or 0x118c, 0x2b24, 0x3e1c, 0x56bc, 0x689c, 0x7fcc; cmpx 0x11b4, 0x2b4c,
-// 0x3e44, 0x56e4, 0x68c4, 0x7ff4. So the six are queries that run their bodies: the
+// bits 2 and 3 (taken from the flags' top byte with the mask 12) put into bits 4 and 5,
+// or'd with the triangle's +48 bit 0 and compared with 1 (the lanes whose result is not 1
+// run the body at C): the mask is set at 0x106c, 0x2a04, 0x3cfc, 0x559c, 0x677c, 0x7eac;
+// the flags masked at 0x10a0, 0x2a38, 0x3d30, 0x55d0, 0x67b0, 0x7ee0; moved at 0x10bc,
+// 0x2a54, 0x3d4c, 0x55ec, 0x67cc, 0x7efc; or'd at 0x118c, 0x2b24, 0x3e1c, 0x56bc, 0x689c,
+// 0x7fcc; compared at 0x11b4, 0x2b4c, 0x3e44, 0x56e4, 0x68c4, 0x7ff4. So the six are queries that run their bodies: the
 // host's instance and geometry flags say which candidates are not opaque. The 64-bit walk
 // keeps each lane at its own instance, and the console runs a body with every lane that
 // has a candidate at once: so does the query's loop, with no pass by instance
-// (`Range::waterfall`); the body's readfirstlane loops each serve their lanes in turn
-// (the resource tracking's waterfall proof), and its one bare readfirstlane (0x1768 in
+// (`Range::waterfall`); the body's first-lane read loops each serve their lanes in turn
+// (the resource tracking's waterfall proof), and its one bare first-lane read (0x1768 in
 // the first: the record's +16, a table offset) reads the first of those lanes, as on the
 // console. The registers only the body writes, the nearest t of its records and their
 // ID, are as on the console: that t is 0 at E, and the body's compare with it never takes

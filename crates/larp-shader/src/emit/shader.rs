@@ -390,6 +390,8 @@ pub(crate) struct Shader {
     pub root_srvs: Vec<(u8, V)>,
     /// Root UAVs (raw buffers) read or written, likewise.
     pub root_uavs: Vec<(u8, V)>,
+    /// Root UAVs declared globally coherent, by root parameter index (`LARP_GLC_COHERENT`).
+    pub coherent_uavs: Vec<u8>,
     pub flags: u64,
     /// Byte offsets the lowering made at or below 0x7fff_ffc0 itself (`LARP_SHIFTED_RAW`,
     /// `Lower::shifted_raw`; empty without it): [`Self::op`] bounds them no more.
@@ -405,6 +407,10 @@ pub(crate) struct Shader {
     lds: Option<V>,
     main: V,
     pub entry: usize,
+    /// Per block, with `LARP_AMD_LIVE_QUADS`'s `heap` part ([`super::lower::live_lane_heap`]):
+    /// the lane's helper bit, whether some lane is no helper, and the first such lane, made
+    /// once until a `discard` ([`Self::live_lane_index`]).
+    live_lanes: std::collections::HashMap<usize, (V, V, V)>,
 }
 
 impl Shader {
@@ -485,6 +491,7 @@ impl Shader {
             table_roots: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
+            coherent_uavs: Vec::new(),
             flags: 0,
             clamped: Default::default(),
             ordered_views: false,
@@ -494,6 +501,7 @@ impl Shader {
             lds: None,
             main,
             entry,
+            live_lanes: std::collections::HashMap::new(),
         }
     }
 
@@ -564,6 +572,11 @@ impl Shader {
     ) -> V {
         #[cfg(test)]
         record(|| name.to_owned());
+        if opcode == 82 {
+            // `discard` demotes lanes to helpers: the first live lane found before it may be one now
+            self.live_lanes.clear();
+            super::lower::live_lane_made(false);
+        }
         // A buffer offset or element index stays below 2 GiB of bytes.
         // Offsets the title computes from data wrap to near 2^32 (a record
         // before the first, `(x - 1) * stride`); the console reads zeros
@@ -764,9 +777,21 @@ impl Shader {
     /// The handle of the root UAV (a raw buffer) of root parameter `slot`:
     /// `u<slot>` in [`ROOT_CBV_SPACE`].
     pub fn root_uav_handle(&mut self, slot: u8) -> V {
+        self.root_uav_handle_as(slot, false)
+    }
+
+    /// [`Self::root_uav_handle`], declared globally coherent with `coherent`
+    /// (`LARP_GLC_COHERENT`). A slot is one view: its first handle decides.
+    pub fn root_uav_handle_as(&mut self, slot: u8, coherent: bool) -> V {
         if let Some(&(_, h)) = self.root_uavs.iter().find(|r| r.0 == slot) {
             return h;
         }
+        let props0 = if coherent {
+            self.coherent_uavs.push(slot);
+            11 | 0x1000 | super::lower::coherent::COHERENT
+        } else {
+            11 | 0x1000
+        };
         let r = self.m.i32(u32::from(slot));
         let bind = [r, r, self.m.i32(ROOT_CBV_SPACE), self.m.i8(1)];
         let bind = self.m.aggregate(self.t.bind, &bind);
@@ -780,7 +805,7 @@ impl Shader {
             217,
             &[bind, r, f],
         );
-        let h = self.annotate(block, h, 11 | 0x1000, 0);
+        let h = self.annotate(block, h, props0, 0);
         self.flags |= flags::RAW_BUFFERS;
         self.root_uavs.push((slot, h));
         h
@@ -841,6 +866,49 @@ impl Shader {
         self.heap_handle_as(block, index, sampler, nonuniform, props, super::heap_first_lane())
     }
 
+    /// A pixel program's heap `index`, one value for the wave, as the first lane that is no
+    /// helper holds it (`LARP_AMD_LIVE_QUADS`'s `heap` part, [`super::lower::live_lane_heap`]),
+    /// in place of the first active lane's (`waveReadLaneFirst`).
+    ///
+    /// The lane is the lowest bit of a ballot of `!isHelperLane`. What is read from it is
+    /// `index` where the lane is no helper and the null view (sampler 0) where it is: so the
+    /// value read is no longer one for the wave as the compiler sees it, and it cannot fold
+    /// the read into a `v_readfirstlane` of a register a helper lane never wrote. Every lane
+    /// takes the live lane's index (helpers too: their derivatives are the quad's); with no
+    /// live lane in the wave, the null view (nothing it computes is kept).
+    fn live_lane_index(&mut self, block: usize, index: V, sampler: bool) -> V {
+        use super::bitcode::{Bin, pred};
+        let i32t = self.t.i32;
+        let (helper, any, lane) = match self.live_lanes.get(&block) {
+            Some(&known) => known,
+            None => {
+                let helper = self.op(block, "isHelperLane.i1", Attr::ReadOnly, self.t.i1, 221, &[]);
+                let t = self.m.bool(true);
+                let live = self.m.bin(block, Bin::Xor, helper, t);
+                let four = self.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
+                let ballot = self.op(block, "waveActiveBallot", Attr::NoUnwind, four, 116, &[live]);
+                let (lo, hi) = (self.m.extract(block, ballot, 0), self.m.extract(block, ballot, 1));
+                // FirstbitLo (dx.op 32): the lowest set bit of each half
+                let low = self.op(block, "unaryBits.i32", Attr::ReadNone, i32t, 32, &[lo]);
+                let high = self.op(block, "unaryBits.i32", Attr::ReadNone, i32t, 32, &[hi]);
+                let (zero, k32) = (self.m.i32(0), self.m.i32(32));
+                let high = self.m.bin(block, Bin::Add, high, k32);
+                let in_lo = self.m.cmp(block, pred::NE, lo, zero);
+                let in_hi = self.m.cmp(block, pred::NE, hi, zero);
+                let lane = self.m.select(block, in_lo, low, high);
+                let any = self.m.bin(block, Bin::Or, in_lo, in_hi);
+                self.live_lanes.insert(block, (helper, any, lane));
+                (helper, any, lane)
+            }
+        };
+        let limit = VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        let null = self.m.i32(if sampler { 0 } else { limit });
+        let own = self.m.select(block, helper, null, index);
+        let read = self.op(block, "waveReadLaneAt.i32", Attr::NoUnwind, i32t, 117, &[own, lane]);
+        super::lower::live_lane_made(true);
+        self.m.select(block, any, read, null)
+    }
+
     /// [`Self::heap_handle`], with `first_lane` for `LARP_HEAP_FIRST_LANE`
     /// ([`super::heap_first_lane`]): in a pixel program a uniform index that
     /// is not a constant is taken from the first lane, before the clamp
@@ -863,8 +931,12 @@ impl Shader {
             && !super::lower::in_lane_pairs()
         {
             self.flags |= flags::WAVE_OPS;
-            let i32t = self.t.i32;
-            self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])
+            if super::lower::live_lane_heap() {
+                self.live_lane_index(block, index, sampler)
+            } else {
+                let i32t = self.t.i32;
+                self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])
+            }
         } else {
             index
         };
@@ -1191,8 +1263,17 @@ impl Shader {
                 let u = self.m.undef(p);
                 let no = self.m.bool(false);
                 let no = self.m.md_value(no);
+                // (made only when one is: without, the module is as it was)
+                let yes = if self.coherent_uavs.is_empty() {
+                    no
+                } else {
+                    let yes = self.m.bool(true);
+                    self.m.md_value(yes)
+                };
                 let mut list = Vec::new();
                 for (n, (slot, _)) in self.root_uavs.clone().into_iter().enumerate() {
+                    // (`LARP_GLC_COHERENT`)
+                    let coherent = if self.coherent_uavs.contains(&slot) { yes } else { no };
                     // Id, variable, name, space, lower bound, range size,
                     // shape (11: raw buffer), globally coherent, counter,
                     // rasterizer ordered, no extra properties.
@@ -1204,7 +1285,7 @@ impl Shader {
                         Some(i32c(&mut self, u32::from(slot))),
                         Some(i32c(&mut self, 1)),
                         Some(i32c(&mut self, 11)),
-                        Some(no),
+                        Some(coherent),
                         Some(no),
                         Some(no),
                         None,
@@ -1606,6 +1687,30 @@ mod tests {
     fn shader_op_fast_path_matches_slow_path_bit_exact() {
         assert_eq!(build_shader(true), build_shader(false));
     }
+
+    /// `LARP_GLC_COHERENT`: a root UAV declared globally coherent (its resource record's flag and
+    /// its handle's bit 14) validates, and only that changes the module.
+    #[test]
+    fn a_globally_coherent_root_uav_validates() {
+        let build = |coherent: bool| {
+            let mut s = Shader::new(false);
+            s.threads = Some([64, 1, 1]);
+            let b = s.entry;
+            let h = s.root_uav_handle_as(1, coherent);
+            let (zero, undef, mask, four) = (s.m.i32(0), s.m.undef(s.t.i32), s.m.i8(1), s.m.i32(4));
+            let voidt = s.t.void;
+            s.op(b, "rawBufferStore.i32", Attr::NoUnwind, voidt, 140, &[h, zero, undef, zero, undef, undef, undef, mask, four]);
+            s.m.terminate(b, Term::Ret);
+            s.finish()
+        };
+        let (plain, coherent) = (build(false), build(true));
+        assert_ne!(plain, coherent);
+        if let Ok(mut v) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
+            for mut dxil in [plain, coherent] {
+                v.validate(&mut dxil).expect("DXIL validation failed");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1712,6 +1817,46 @@ mod first_lane_tests {
         }
     }
 
+    /// `LARP_AMD_LIVE_QUADS`'s `heap` part: in a live-quad pixel program the index is read from
+    /// the first lane that is no helper, helpers giving the null view to that read, once per
+    /// block until a `discard`; with no `discard` made the caller translates again without it.
+    #[test]
+    fn a_live_quad_pixel_index_is_read_from_the_first_live_lane() {
+        use super::super::lower::with_live_lane_heap;
+        for sampler in [false, true] {
+            let mut ps = Shader::new(true);
+            let index = per_lane(&mut ps);
+            let ((ops, wave_ops), read, discards) = with_live_lane_heap(|| handle_ops(&mut ps, index, sampler, false, true));
+            assert!(wave_ops && read && !discards, "sampler {sampler}: {ops:?}");
+            assert!(!reads_first_lane(&ops), "sampler {sampler}: {ops:?}");
+            let at = |name: &str| ops.iter().position(|o| o == name).unwrap_or_else(|| panic!("{name}: {ops:?}"));
+            let (helper, ballot, read_at) = (at("isHelperLane.i1"), at("waveActiveBallot"), at("waveReadLaneAt.i32"));
+            let handle = at("createHandleFromHeap");
+            assert!(helper < ballot && ballot < read_at && read_at < handle, "{ops:?}");
+            // A second handle in the block takes the lane found; a discard makes it find it again.
+            let (again, _) = handle_ops(&mut ps, index, sampler, false, true);
+            assert!(reads_first_lane(&again), "outside the scope: the first-lane read {again:?}");
+            let ((again, _), _, _) = with_live_lane_heap(|| handle_ops(&mut ps, index, sampler, false, true));
+            assert_eq!(again.iter().filter(|o| *o == "waveActiveBallot").count(), 0, "{again:?}");
+            assert_eq!(again.iter().filter(|o| *o == "waveReadLaneAt.i32").count(), 1, "{again:?}");
+            let ((after, _), _, discards) = with_live_lane_heap(|| {
+                let (b, t, void) = (ps.entry, ps.m.bool(true), ps.t.void);
+                ps.op(b, "discard", Attr::NoUnwind, void, 82, &[t]);
+                handle_ops(&mut ps, index, sampler, false, true)
+            });
+            assert!(discards);
+            assert_eq!(after.iter().filter(|o| *o == "waveActiveBallot").count(), 1, "{after:?}");
+        }
+        // Not without the first-lane read, nor in the form whose killed lanes leave at the kill.
+        let mut ps = Shader::new(true);
+        let index = per_lane(&mut ps);
+        let ((ops, _), read, _) = with_live_lane_heap(|| handle_ops(&mut ps, index, false, false, false));
+        assert!(!read && !ops.iter().any(|o| o == "waveReadLaneAt.i32"), "{ops:?}");
+        let ((ops, _), read, _) =
+            with_live_lane_heap(|| crate::structure::without_live_quads(|| handle_ops(&mut ps, index, false, false, true)));
+        assert!(!read && reads_first_lane(&ops), "{ops:?}");
+    }
+
     #[test]
     fn other_handles_are_left_as_they_were() {
         // (what, pixel, constant index, nonuniform, switch on, in lane pairs)
@@ -1770,7 +1915,10 @@ mod first_lane_tests {
         };
         let (on, on_ops) = build(true);
         let (off, off_ops) = build(false);
+        // (`LARP_AMD_LIVE_QUADS`'s `heap` part: the read from the first live lane)
+        let ((live, live_ops), read, _) = super::super::lower::with_live_lane_heap(|| build(true));
         crate::emit::TEST_SHADER_OPT.set(was_passes);
+        assert!(read && live_ops.iter().any(|o| o == "waveReadLaneAt.i32"), "{live_ops:?}");
         assert!(reads_first_lane(&on_ops), "{on_ops:?}");
         assert!(!reads_first_lane(&off_ops), "{off_ops:?}");
         let features = |dxil: &[u8]| {
@@ -1779,10 +1927,11 @@ mod first_lane_tests {
             u64::from_le_bytes(sfi.data.try_into().expect("8 bytes"))
         };
         assert_ne!(features(&on) & 0x4000, 0, "wave operations declared");
+        assert_ne!(features(&live) & 0x4000, 0, "wave operations declared");
         assert_eq!(features(&off) & 0x4000, 0, "no wave operations without the switch");
         assert_ne!(on, off);
         if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
-            for (what, dxil) in [("on", &on), ("off", &off)] {
+            for (what, dxil) in [("on", &on), ("off", &off), ("first live lane", &live)] {
                 let mut copy = dxil.clone();
                 v.validate(&mut copy).unwrap_or_else(|e| panic!("{what}: DXIL validation failed: {e}"));
             }

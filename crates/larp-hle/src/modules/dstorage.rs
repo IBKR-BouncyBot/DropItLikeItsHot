@@ -41,6 +41,7 @@ mod reads; // LARP_DSTORAGE_FILE_READS: archive reads at once
 mod same; // LARP_DSTORAGE_SAME: a repeat into a destination that holds it completes at once
 mod stats;
 mod store;
+mod zlibfail; // a zlib stream that fails: why, LARP_ZLIB_RECOVER, LARP_ZLIB_ZERO_TAIL
 
 use stats::{Phase, Served, Stamp};
 
@@ -1339,22 +1340,25 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
     {
         return Ok(Served::Same);
     }
-    let served = compressed(request, into, bc, size, tables)?;
-    if let Some(key) = same {
+    let (served, recovered) = compressed(request, into, bc, size, tables)?;
+    // Bytes a recovery step made are never taken for a repeat's.
+    if let Some(key) = same
+        && !recovered
+    {
         same::wrote(request, into, key);
     }
     Ok(served)
 }
 
 /// [`execute`] for a compressed request that runs: from the store, or
-/// decoded.
+/// decoded; and whether a zlib recovery step made its bytes ([`zlibfail`]).
 fn compressed(
     request: &Request,
     into: Option<&Destination>,
     bc: u8,
     size: usize,
     tables: Option<&'static Tables>,
-) -> Result<Served, HRESULT> {
+) -> Result<(Served, bool), HRESULT> {
     // The store: a BCPack request from a file it holds is written from
     // there, through the same destination path as a decode.
     let wanted = store::wanted(request, file_id(request));
@@ -1369,15 +1373,19 @@ fn compressed(
                 into_destination(request, into, size, |out| found_in.fetch_into(loc, out).ok_or(INVALID_DATA))
             });
             if read.is_ok() {
-                return Ok(Served::Stored);
+                return Ok((Served::Stored, false));
             }
         } else if let Some(stored) = stats::timed(Phase::Store, || found_in.fetch(loc)) {
             let bytes = stored.bytes();
             if store::check() {
                 let mut decoded = vec![0; size];
+                // Recovered bytes are no measure of the record.
                 let n = unpacked_source(request, bc)
-                    .and_then(|source| unpack(request, bc, tables, &source, &mut decoded))
-                    .ok();
+                    .and_then(|(source, recovered)| {
+                        unpack(request, bc, tables, &source, &mut decoded).map(|(n, again)| (n, recovered || again))
+                    })
+                    .ok()
+                    .and_then(|(n, recovered)| (!recovered).then_some(n));
                 found_in.checked(request, bytes, n.map(|n| &decoded[..n]));
             }
             let n = bytes.len().min(size);
@@ -1387,14 +1395,15 @@ fn compressed(
                     Ok(n)
                 })
             })?;
-            return Ok(Served::Stored);
+            return Ok((Served::Stored, false));
         }
     }
     decoded(request, into, bc, size, tables, wanted)
 }
 
 /// Inflates and/or unpacks a compressed request into its destination,
-/// handing the result to the store when it wants it.
+/// handing the result to the store when it wants it (not when a zlib
+/// recovery step made it; whether one did is returned).
 fn decoded(
     request: &Request,
     into: Option<&Destination>,
@@ -1402,14 +1411,17 @@ fn decoded(
     size: usize,
     tables: Option<&'static Tables>,
     wanted: Option<store::Wanted<'_>>,
-) -> Result<Served, HRESULT> {
+) -> Result<(Served, bool), HRESULT> {
     let options = request.options;
-    let source = unpacked_source(request, bc)?;
+    let (source, mut recovered) = unpacked_source(request, bc)?;
     let mut kept = None;
     stats::timed(Phase::Write, || {
         into_destination(request, into, size, |out| {
-            let n = unpack(request, bc, tables, &source, out)?;
-            if let Some(wanted) = &wanted {
+            let (n, again) = unpack(request, bc, tables, &source, out)?;
+            recovered |= again;
+            if let Some(wanted) = &wanted
+                && !recovered
+            {
                 kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
             }
             Ok(n)
@@ -1424,7 +1436,7 @@ fn decoded(
         size,
         "dstorage: request done"
     );
-    Ok(Served::Decoded)
+    Ok((Served::Decoded, recovered))
 }
 
 /// The store's name for a request's file (none for a memory source).
@@ -1441,30 +1453,116 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
 }
 
 /// A compressed request's source as the last stage takes it: read, and
-/// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
+/// with zlib before BCPack (the console's order) inflated; and whether a
+/// zlib recovery step made it.
+fn unpacked_source(request: &Request, bc: u8) -> Result<(Cow<'static, [u8]>, bool), HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
+        // Our own buffer: an unrecovered failure fails the request before
+        // its destination is written.
+        let (n, recovered) = inflate_request(request, &source, &mut packed, false)?;
         packed.truncate(n);
-        return Ok(Cow::Owned(packed));
+        return Ok((Cow::Owned(packed), recovered));
     }
-    Ok(source)
+    Ok((source, false))
 }
 
 /// The last stage into `out` (the destination's size): BCPack with
-/// `tables`, else zlib. Returns the bytes it produced.
-fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+/// `tables`, else zlib. Returns the bytes it produced, and whether a zlib
+/// recovery step made them.
+fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out: &mut [u8]) -> Result<(usize, bool), HRESULT> {
     match tables {
         Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
-            .map(|()| out.len())
+            .map(|()| (out.len(), false))
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
         None => {
-            let n = inflate(source, out).map_err(|hr| fail(request, hr, "zlib"))?;
+            let (n, recovered) = inflate_request(request, source, out, true)?;
             crate::exitgame::patch_inflated(&mut out[..n]);
-            Ok(n)
+            Ok((n, recovered))
         }
+    }
+}
+
+/// A request's zlib stream inflated into `out` ([`inflate`]), as before
+/// when it decodes. When it does not: one warning line says why the decoder
+/// stopped, then the recovery steps run ([`zlibfail`], `LARP_ZLIB_RECOVER`);
+/// if none gives a result, `out` gets the bytes decoded before the stop and
+/// zeros after (`LARP_ZLIB_ZERO_TAIL`, only when `out` is the destination),
+/// the user is told the file is damaged, and the request keeps its error.
+/// The bytes written, and whether a recovery step made them.
+fn inflate_request(request: &Request, source: &[u8], out: &mut [u8], destination: bool) -> Result<(usize, bool), HRESULT> {
+    inflate_request_with(request, source, out, destination, zlibfail::switches())
+}
+
+fn inflate_request_with(
+    request: &Request,
+    source: &[u8],
+    out: &mut [u8],
+    destination: bool,
+    switches: zlibfail::Switches,
+) -> Result<(usize, bool), HRESULT> {
+    let hr = match inflate(source, out) {
+        Ok(n) => return Ok((n, false)),
+        Err(hr) => hr,
+    };
+    let _zone = larp_tracy::zone!("dstorage: a zlib stream failed");
+    let diagnosis = zlibfail::diagnose(source, out.len());
+    fail(request, hr, &zlibfail::why(&diagnosis, source, out.len()));
+    match zlibfail::recover(source, out, diagnosis, switches, inflate_into, || fresh_source(request)) {
+        zlibfail::Outcome::Recovered(n, how) => {
+            tracing::warn!(
+                file = source_name(request),
+                offset = request.offset,
+                source_size = request.source_size,
+                destination_size = request.destination_size,
+                bytes = n,
+                "dstorage: zlib request recovered: {how}"
+            );
+            Ok((n, true))
+        }
+        zlibfail::Outcome::Failed(diagnosis) => {
+            if destination && switches.zero_tail {
+                zlibfail::zero_tail(out, &diagnosis);
+            }
+            damaged(request);
+            Err(hr)
+        }
+    }
+}
+
+/// The source of a request whose decode failed, read again for the first
+/// recovery step: a file past the system's cache through a handle of its
+/// own ([`zlibfail::read_fresh`]), memory copied again. `None` if the read
+/// fails.
+fn fresh_source(request: &Request) -> Option<Vec<u8>> {
+    let len = request.source_size as usize;
+    if request.options & MEMORY_SOURCE != 0 {
+        // SAFETY: the title's source holds `len` bytes until completion.
+        return Some(unsafe { std::slice::from_raw_parts(request.source.cast::<u8>(), len) }.to_vec());
+    }
+    let file = request.file_source()?;
+    let _turn = reads::permit();
+    // SAFETY: a file object we created; the request holds a reference.
+    let state = &unsafe { &*file }.state;
+    zlibfail::read_fresh(&state.file, request.offset, len)
+        .inspect_err(|error| tracing::debug!(%error, "dstorage: reading a failed request's source again failed"))
+        .ok()
+}
+
+/// The plain line for a request whose data could not be recovered: once
+/// for each file and offset in the log, every time for the crash report
+/// (`larp_loader::note_damaged_read`).
+fn damaged(request: &Request) {
+    let file = source_name(request);
+    let line = format!("game file damaged: {file} at offset {} — verify/repair your game files", request.offset);
+    larp_loader::note_damaged_read(&line);
+    static SAID: Mutex<std::collections::BTreeSet<Box<str>>> = Mutex::new(std::collections::BTreeSet::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let key: Box<str> = format!("{file}\0{}", request.offset).into();
+    if said.len() < 4096 && said.insert(key) {
+        drop(said);
+        tracing::error!("{line}");
     }
 }
 
@@ -2283,6 +2381,127 @@ mod queue_tests {
         lanes.staging = staging;
         drop(lanes);
         release(file as *mut Instance<File>);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn zlib(raw: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; zlib_rs::compress_bound(raw.len())];
+        let (n, rc) = zlib_rs::compress_slice(&mut out, raw, zlib_rs::DeflateConfig::new(6));
+        assert_eq!(rc, zlib_rs::ReturnCode::Ok);
+        let n = n.len();
+        out.truncate(n);
+        out
+    }
+
+    /// A zlib request from memory into `out` through [`execute`].
+    fn run_zlib(source: &[u8], out: &mut [u8]) -> Result<Served, HRESULT> {
+        let request = Request {
+            destination: out.as_mut_ptr().cast(),
+            destination_size: out.len() as u32,
+            source: source.as_ptr().cast(),
+            source_size: source.len() as u32,
+            ..test_req(0, ZLIB | MEMORY_SOURCE)
+        };
+        execute(&request, Some(&Destination::Title))
+    }
+
+    /// Valid streams decode through the request path as before; a wrong
+    /// checksum is recovered (`LARP_ZLIB_RECOVER`, on); a stream cut short
+    /// fails with its error, the bytes decoded before the stop and zeros
+    /// after (`LARP_ZLIB_ZERO_TAIL`, on).
+    #[test]
+    fn zlib_requests_decode_as_before_and_fail_softly() {
+        let raw: Vec<u8> = (0..472u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8 & 0x3f).collect();
+        let stream = zlib(&raw);
+        let mut out = vec![0xAAu8; 480];
+        assert!(matches!(run_zlib(&stream, &mut out), Ok(Served::Decoded)));
+        assert_eq!(&out[..472], &raw[..]);
+        assert_eq!(&out[472..], &[0xAA; 8], "a shorter stream leaves the tail, as before");
+        let mut bad = stream.clone();
+        *bad.last_mut().unwrap() ^= 0x10;
+        let mut out = vec![0xAAu8; 472];
+        assert!(matches!(run_zlib(&bad, &mut out), Ok(Served::Decoded)));
+        assert_eq!(out, raw);
+        let cut = &stream[..stream.len() / 2];
+        let mut out = vec![0xAAu8; 472];
+        assert_eq!(run_zlib(cut, &mut out).err(), Some(INVALID_DATA));
+        let made = zlibfail::diagnose(cut, 472).produced;
+        assert!(made > 0 && made < 472);
+        assert_eq!(&out[..made], &raw[..made]);
+        assert!(out[made..].iter().all(|&b| b == 0));
+    }
+
+    /// With the switches off a failure leaves the destination as the decoder
+    /// did and recovers nothing; `LARP_ZLIB_KEEP_TRUNCATED` keeps an overlong
+    /// stream's first bytes.
+    #[test]
+    fn zlib_switches_choose_the_steps() {
+        let raw: Vec<u8> = (0..1000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let stream = zlib(&raw);
+        // The request only names the source for the fresh read and the log.
+        let request = |source: &[u8], size: usize| Request {
+            destination_size: size as u32,
+            source: source.as_ptr().cast(),
+            ..test_req(source.len() as u32, ZLIB | MEMORY_SOURCE)
+        };
+        let mut out = vec![0xAAu8; 600];
+        let off = zlibfail::Switches { recover: false, keep_truncated: true, zero_tail: false };
+        assert_eq!(inflate_request_with(&request(&stream, 600), &stream, &mut out, true, off), Err(INVALID_DATA));
+        let made = zlibfail::diagnose(&stream[..40], 600).produced;
+        let mut short = vec![0xAAu8; 600];
+        let _ = inflate_request_with(&request(&stream[..40], 600), &stream[..40], &mut short, true, off);
+        assert!(short[made..].contains(&0xAA), "zero tail off: the rest as it was");
+        let keep = zlibfail::Switches { recover: true, keep_truncated: true, zero_tail: true };
+        assert_eq!(inflate_request_with(&request(&stream, 600), &stream, &mut out, true, keep), Ok((600, true)));
+        assert_eq!(out, raw[..600]);
+        let mut bad = stream.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        let mut out = vec![0xAAu8; 1000];
+        let recover = zlibfail::Switches { recover: true, keep_truncated: false, zero_tail: true };
+        assert_eq!(inflate_request_with(&request(&bad, 1000), &bad, &mut out, true, recover), Ok((1000, true)));
+        assert_eq!(out, raw);
+        // Not the destination (the zlib stage before BCPack): no zero tail.
+        let mut out = vec![0xAAu8; 600];
+        assert_eq!(inflate_request_with(&request(&stream[..40], 600), &stream[..40], &mut out, false, recover), Err(INVALID_DATA));
+        assert!(out[made..].contains(&0xAA));
+        // A valid stream: not recovered, whatever the switches.
+        let mut out = vec![0u8; 1000];
+        assert_eq!(inflate_request_with(&request(&stream, 1000), &stream, &mut out, true, keep), Ok((1000, false)));
+        assert_eq!(out, raw);
+    }
+
+    /// A file whose stored stream has a wrong checksum, at an offset that is
+    /// no sector multiple: the fresh read past the cache gives the same
+    /// bytes, the checksum step keeps the output.
+    #[test]
+    fn a_zlib_request_from_a_file_is_read_again_and_recovered() {
+        let raw: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8 ^ (i / 300) as u8).collect();
+        let mut stream = zlib(&raw);
+        *stream.last_mut().unwrap() ^= 4;
+        let path = std::env::temp_dir().join(format!("larp-dstorage-zlib-{}.bin", std::process::id()));
+        let mut bytes = vec![0x55u8; 4099];
+        bytes.extend_from_slice(&stream);
+        bytes.extend_from_slice(&[0x55; 7]);
+        std::fs::write(&path, &bytes).unwrap();
+        let handle = std::fs::File::open(&path).unwrap();
+        let readers = readers::Readers::of(&handle);
+        let file: *mut Instance<File> = Instance::create(
+            Object::new("dstorage file", &FILE_VTABLE),
+            File { file: handle, readers, id: None, path: "damaged.bin".into() },
+        )
+        .cast();
+        let mut out = vec![0xAAu8; 5000];
+        let request = Request {
+            destination: out.as_mut_ptr().cast(),
+            destination_size: 5000,
+            source: file.cast_const().cast(),
+            offset: 4099,
+            ..test_req(stream.len() as u32, ZLIB)
+        };
+        assert_eq!(fresh_source(&request).as_deref(), Some(&stream[..]));
+        assert!(matches!(execute(&request, Some(&Destination::Title)), Ok(Served::Decoded)));
+        assert_eq!(out, raw);
+        release(file);
         let _ = std::fs::remove_file(&path);
     }
 }

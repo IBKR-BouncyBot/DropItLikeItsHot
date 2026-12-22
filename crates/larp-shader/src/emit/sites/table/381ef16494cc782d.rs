@@ -3,7 +3,7 @@
 // the whole wave together, the bottom level per lane): 0fa0a1fcb90a8d21's queries with a second
 // structure for the rays that start within a radius. By the uniform root constant s6 (s13,
 // 0x58) one of two copies (the branch at 0x74c to 0x1ecc), each with the mask s69, the
-// readfirstlane of 0xc5 when s6 is 2, else 0xd5. In each copy the lanes whose length v21 is
+// first-lane read of 0xc5 when s6 is 2, else 0xd5. In each copy the lanes whose length v21 is
 // past |s70| (the constant buffer's +0x7c8, 0x744) run a query of the view at table +0x40
 // (sites 0 and 1); the others a query of the view at table +0x60 with t max 10000 (sites 2 and
 // 4), then, where it missed, a query of the view at table +0x40 from the point where the ray

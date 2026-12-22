@@ -23,6 +23,7 @@ fn left_out(rel: &str) -> bool {
                 | "emit/lds_fence_tests.rs"
                 | "emit/firecount_tests.rs"
                 | "emit/lane_pairs_lds_tests.rs"
+                | "emit/amd_live_quads_tests.rs"
         )
 }
 
@@ -77,6 +78,7 @@ fn files_left_out_exist() {
         "emit/lds_fence_tests.rs",
         "emit/firecount_tests.rs",
         "emit/lane_pairs_lds_tests.rs",
+        "emit/amd_live_quads_tests.rs",
     ] {
         assert!(src.join(rel).exists(), "{rel} is left out in tests/sources.rs but no longer exists");
     }

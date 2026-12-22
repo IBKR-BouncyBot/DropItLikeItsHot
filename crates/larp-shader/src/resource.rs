@@ -1412,7 +1412,7 @@ impl<'a> Tracer<'a> {
     /// program without its early-outs ([`crate::ir::without_early_outs`]) every lane reaches
     /// every access, and what tells the lanes that ran a branch from those whose wave
     /// skipped it is EXEC alone (the title's `CS_AlphTransmissionPrefilterMip` builds a
-    /// sampler behind `s_and_saveexec_b64 s20, s40; s_cbranch_execz` at 0x4a0, which only a
+    /// sampler behind a narrowing of EXEC and a skip at 0x4a0, which only a
     /// wave with no lane left takes, and samples with it at 0x4d0 after the join).
     fn only_edge_in_exec(&self, block: usize, known: &mut Known) -> Option<usize> {
         let exec = self.exec.get()?;
@@ -1554,8 +1554,8 @@ impl<'a> Tracer<'a> {
     }
 
     /// The `v_readfirstlane_b32` result the scalar load at `load` adds to
-    /// its address as a table offset (the console's waterfall,
-    /// `s_load_dwordx8 .., s[4:5], s20`): `track` proves the waterfall from
+    /// its address as a table offset (the console's waterfall, an
+    /// eight-dword descriptor load): `track` proves the waterfall from
     /// it, and lowering reads it per lane there.
     fn first_lane_offset(&self, load: Site) -> Option<Value> {
         let inst = self.inst(load);

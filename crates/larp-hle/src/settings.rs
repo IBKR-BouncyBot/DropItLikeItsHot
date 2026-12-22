@@ -1532,7 +1532,12 @@ pub unsafe fn applying(block: *mut u8) {
         if first {
             console_check(o.def.key, was);
         }
-        let floored = paced(o.def.key, uncapped, floor(o.def.key, bypass_taa(o.def.key, o.written(), was, taa_off), was));
+        // Smooth under the player's cap (`LARP_SMOOTH_CAP`): a frame_rate they set reaches the title.
+        let held = o.def.key == "frame_rate" && smooth_holds_cap(larp_gpu::framecap::pacing(), smooth_cap(), o.written(), o.env.is_some());
+        let floored = paced(o.def.key, uncapped && !held, floor(o.def.key, bypass_taa(o.def.key, o.written(), was, taa_off), was));
+        if first {
+            inert_note(o.def.key, o.written());
+        }
         // The cap above 60 reaches the layer's clock; at default (0) the title's interval runs.
         if o.def.key == "frame_rate" {
             larp_gpu::frame::ask_frame_rate(floored.map_or(0, |v| v as u32));
@@ -1558,19 +1563,35 @@ pub unsafe fn applying(block: *mut u8) {
                         o.number(was)
                     ));
                 }
-                if first && o.def.key == "frame_rate" && uncapped {
+                if first && held {
                     println!(
-                        "frame rate     {} pacing: no frame-rate cap (the title's put at {}); frame_rate applies with frame_pacing = cap",
-                        if larp_gpu::framecap::pacing() == larp_gpu::framecap::Pacing::Smooth { "smooth" } else { "off" },
-                        larp_gpu::framecap::UNCAPPED_FPS
+                        "frame rate     smooth pacing under the frame_rate set: the title's cap is {} (LARP_SMOOTH_CAP; =0 for none)",
+                        o.number(v)
                     );
-                } else if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v && !uncapped {
+                } else if first && o.def.key == "frame_rate" && uncapped {
+                    let smooth = larp_gpu::framecap::pacing() == larp_gpu::framecap::Pacing::Smooth;
+                    println!(
+                        "frame rate     {} pacing: no frame-rate cap (the title's put at {}); frame_rate applies with frame_pacing = cap{}",
+                        if smooth { "smooth" } else { "off" },
+                        larp_gpu::framecap::UNCAPPED_FPS,
+                        match (smooth && smooth_cap(), o.written()) {
+                            (true, Some(w)) if w == SEED_FRAME_RATE => {
+                                ", and with smooth when not 60: frame_rate = 60 is left uncapped in smooth (it is the shipped default, which cannot be told from a choice; use cap for a 60 cap, or LARP_FRAME_RATE=60)"
+                            }
+                            (true, _) => ", and with smooth when set (not default, not 60)",
+                            _ => "",
+                        }
+                    );
+                } else if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v && (!uncapped || held) {
                     println!(
                         "frame rate     the title's settings held a cap of {was} frames a second: made {v} (LARP_FRAME_RATE)"
                     );
                 }
             }
         }
+    }
+    if first {
+        larp_gpu::frame::say_inert_switches();
     }
     // `LARP_RATE_FLOOR`: the frame clock's least interval from the cap applied.
     if let Some(o) = s.opts.iter().find(|o| o.def.key == "frame_rate")
@@ -1601,9 +1622,72 @@ pub unsafe fn applying(block: *mut u8) {
 /// limited and cap should be"), so the title's `frame_rate` is the highest it takes
 /// (`larp_gpu::framecap::UNCAPPED_FPS`: its interval and its game clock's least step never hold
 /// the game; the layer's clock runs at it, `larp_gpu::frame`). With `cap` the file's (F10's, the
-/// launcher's, `LARP_FRAME_RATE`) cap runs as before.
+/// launcher's, `LARP_FRAME_RATE`) cap runs as before. Smooth under the player's cap
+/// ([`smooth_holds_cap`]) is passed in as not `uncapped`.
 fn paced(key: &str, uncapped: bool, floored: Option<f64>) -> Option<f64> {
     if key == "frame_rate" && uncapped { Some(f64::from(larp_gpu::framecap::UNCAPPED_FPS)) } else { floored }
+}
+
+/// `LARP_SMOOTH_CAP` (on by default, owner 12-21 on #433; `=0`: smooth uncapped as from 1.4 to
+/// rc8), read once.
+fn smooth_cap() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_SMOOTH_CAP"))
+}
+
+/// The `frame_rate` the shipped settings.ini and the launcher have written by default (60): in
+/// smooth it is not taken for the player's choice ([`smooth_holds_cap`]).
+const SEED_FRAME_RATE: f64 = 60.0;
+
+/// Whether smooth pacing holds the title to the player's frame-rate cap: with `pacing` smooth,
+/// `LARP_SMOOTH_CAP` (`on`) and a `frame_rate` the player chose (`written`: `LARP_FRAME_RATE`,
+/// `from_env`, any value; else settings.ini's or F10's value other than 60; `None` when the file
+/// says `default` or leaves it out). 60 from the file stays uncapped: the seed settings.ini and the
+/// launcher wrote 60 into every install, so it cannot be told from a choice (owner 12-21; cap
+/// pacing holds 60). The title's limiter then holds the game at that rate and smooth's hold evens
+/// out what is beneath it (#433: smooth with `frame_rate = 30` held no cap in 1.4.x). Otherwise
+/// smooth stays uncapped (the title's 300), and off pacing is never capped.
+fn smooth_holds_cap(pacing: larp_gpu::framecap::Pacing, on: bool, written: Option<f64>, from_env: bool) -> bool {
+    pacing == larp_gpu::framecap::Pacing::Smooth && on && written.is_some_and(|v| v > 0.0 && (from_env || v != SEED_FRAME_RATE))
+}
+
+/// At the first apply: one line for a setting the player set that this title never reads in
+/// any of our frame pacings (`sync_interval`: the title takes its frame rate from it only while
+/// its frame-rate cap is 0, and every pacing gives it one: the cap, or 300).
+fn inert_note(key: &str, written: Option<f64>) {
+    if key == "sync_interval"
+        && let Some(v) = written
+    {
+        tracing::info!(
+            "settings: sync_interval = {v} has no effect on this title's pacing: it is read only while the frame-rate cap is 0, and every frame pacing gives it a cap"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn smooth_holds_the_cap_the_player_set() {
+    use larp_gpu::framecap::Pacing;
+    let held = |pacing, on, written, env| smooth_holds_cap(pacing, on, written, env);
+    // Smooth with a frame_rate chosen in the file (not 60): held to it (the title gets it, not 300).
+    for fps in [30.0, 40.0, 72.0, 144.0] {
+        assert!(held(Pacing::Smooth, true, Some(fps), false), "{fps}");
+        assert_eq!(paced("frame_rate", !held(Pacing::Smooth, true, Some(fps), false), Some(fps)), Some(fps));
+    }
+    // 60 from the file is the shipped default: smooth stays uncapped. LARP_FRAME_RATE=60 holds it.
+    assert!(!held(Pacing::Smooth, true, Some(60.0), false));
+    assert_eq!(paced("frame_rate", !held(Pacing::Smooth, true, Some(60.0), false), Some(60.0)), Some(300.0));
+    assert!(held(Pacing::Smooth, true, Some(60.0), true));
+    assert!(held(Pacing::Smooth, true, Some(30.0), true));
+    // Left at default: smooth stays uncapped.
+    assert!(!held(Pacing::Smooth, true, None, false));
+    assert_eq!(paced("frame_rate", !held(Pacing::Smooth, true, None, false), None), Some(300.0));
+    // LARP_SMOOTH_CAP=0: uncapped as in 1.4 to rc8, whatever frame_rate says.
+    assert!(!held(Pacing::Smooth, false, Some(30.0), false));
+    assert!(!held(Pacing::Smooth, false, Some(30.0), true));
+    // Off pacing never holds a cap; cap pacing is capped by `paced` itself, not by this.
+    assert!(!held(Pacing::Off, true, Some(30.0), true));
+    assert!(!held(Pacing::Cap, true, Some(30.0), false));
 }
 
 #[cfg(test)]
@@ -1932,8 +2016,9 @@ static RUN_OUTPUT: std::sync::Mutex<(u32, u32)> = std::sync::Mutex::new((0, 0));
 /// `uiResolution` +0x63C, +0x640). With it on, the title makes a second set
 /// of back buffers at that size, draws its interface into it and hands both
 /// planes over (`larp_gpu` planes stretches each over the window). With an
-/// output other than 4K it is on at 4K, as the back-buffer pool sized for
-/// that output expects (`apps/larp` hooks' `backbuffer_pool`); at 4K it is
+/// output other than 4K it is on at 4K (or, with `LARP_UI_PLANE=output`, at
+/// `larp_core::ui_plane`'s size of the output's shape), as the back-buffer pool
+/// sized for that output expects (`apps/larp` hooks' `backbuffer_pool`); at 4K it is
 /// off (a flag the title saved from a run at another size would otherwise
 /// stay on). The size is the run's, from its
 /// first apply: the title makes its back buffers once.
@@ -1967,9 +2052,11 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
             (0, _) | (_, 0) => {}
             (3840, 2160) => write(block, 0x638, Kind::Bool, 0.0),
             _ => {
+                // 4K, or the output's shape with `LARP_UI_PLANE=output` (as the cave writes it).
+                let (plane_w, plane_h) = larp_core::ui_plane::size();
                 write(block, 0x638, Kind::Bool, 1.0);
-                write(block, 0x63C, Kind::U32, 3840.0);
-                write(block, 0x640, Kind::U32, 2160.0);
+                write(block, 0x63C, Kind::U32, f64::from(plane_w));
+                write(block, 0x640, Kind::U32, f64::from(plane_h));
             }
         }
     }

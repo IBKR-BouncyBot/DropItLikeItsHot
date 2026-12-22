@@ -20,10 +20,10 @@
 // the index buffer's header word (v79, loaded through the lane's own index buffer in a
 // loop over the lanes' values at 0x2b78; s16 at 0x2bc8, which the index fetches' offsets
 // add, 0x2bcc and 0x2c8c); the vertex buffer's pick (the record's +16 times 32, v77; s0
-// at 0x2de8, the offset of the descriptor load at 0x2df4, `s_load_dwordx4 s[0:3], s[8:9],
-// s0`, whose dwords only the corner fetches read, as their resource, 0x2e14 to 0x2f08); and
+// at 0x2de8, the offset of the descriptor load at 0x2df4, a four-dword scalar
+// load, whose dwords only the corner fetches read, as their resource, 0x2e14 to 0x2f08); and
 // the stride bits of that buffer's +12 (v76; s14 at 0x2e3c, read by the corner offsets'
-// `v_mad_u32_u24` at 0x2e40, 0x2e8c, 0x2edc). Where the lanes in the body together have
+// multiply-adds at 0x2e40, 0x2e8c, 0x2edc). Where the lanes in the body together have
 // their candidates in geometries with other buffers, the console fetched every such lane's
 // corners through the first lane's; each lane takes its own (`own_lane_check`, and its
 // own vertex buffer per lane, `resource::Waterfall::loads`), as the code after X does for

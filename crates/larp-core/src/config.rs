@@ -88,7 +88,7 @@ fn install_of(exe: &Path) -> Option<PathBuf> {
 }
 
 /// `<install>/<name>`, or `user` while the install has none and `user` has
-/// one: for `data` its saves count (the package's `settings.ini` is in every
+/// one: for `data` its saves count (a `settings.ini` is in every
 /// install), for `cache` any file.
 fn pick(install: &Path, user: &Path, name: &str) -> PathBuf {
     let here = install.join(name);

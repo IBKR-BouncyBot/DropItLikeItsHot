@@ -47,7 +47,7 @@ namespace Larp
         string logPath = "";
         IntPtr window = IntPtr.Zero;
         DateTime windowSeen;
-        int placed;        // 0: not yet, 1: moved, 2: Alt+Enter given (or not wanted)
+        int placed;        // 0: not yet, 1: moved to the chosen display (or not wanted)
         bool quitting;     // closed while the game runs: end with it
         string padSummary = "";   // the controllers `larp pads` found, short ("" until it answered)
         string cardSaid = "";   // what Coherent.Says said last (said again only when it changes)
@@ -94,7 +94,7 @@ namespace Larp
             bool reset = Defaults.ResetOnce(store, opts).Count > 0;
             string set = Recommended.ApplyIfNew(store);
             cardName = Machine.Card(out cardGb);
-            Coherent.Notes(opts, cardName, cardGb, MfgUnlocker.On(store));
+            Coherent.Notes(opts, cardName, cardGb, MfgUnlocker.On(store), Coherent.FgUnlocker(store));
             SaveStore();
             if (reset || set != null) Push();
             string warning = Machine.Warning();
@@ -481,8 +481,9 @@ namespace Larp
         {
             // What this card runs in place of a choice it cannot run: said once per text, nothing changed.
             string says = Coherent.Says(store, cardName);
-            // The MFG Unlocker row or button may have changed what this card's frame generation notes say.
-            Coherent.Notes(opts, cardName, cardGb, MfgUnlocker.On(store));
+            // The MFG Unlocker row or button, or LARP_FG_UNLOCKER in Further switches, may have changed what this card's
+            // frame generation notes say.
+            Coherent.Notes(opts, cardName, cardGb, MfgUnlocker.On(store), Coherent.FgUnlocker(store));
             if (says.Length > 0 && says != cardSaid) Say(says);
             cardSaid = says;
             string larp = Settings.LarpExe();
@@ -603,7 +604,8 @@ namespace Larp
         }
 
         // The data folder made from this install's data\ where it lacks something (Seed.Data): at the start and at each
-        // Play. Nothing when it is the install's own (the default); a Data folder chosen elsewhere, or 1.4.0's in the user
+        // Play. The install's own (the default) gets the default settings.ini and an empty saves folder when it has none
+        // (the package has no data\); a Data folder chosen elsewhere, or 1.4.0's in the user
         // folder, gets the install's saves (when it has none) and settings.ini. What it did goes into the launcher's log; copied saves are also said once, at the first start.
         string seededSaves;
         void SeedUserFolder()
@@ -615,6 +617,19 @@ namespace Larp
             catch (Exception e) { Store.Note("the data folder could not be made from the install: " + e.Message); return; }
             foreach (string line in r.Lines) Store.Note(line);
             if (r.Saves > 0) seededSaves = r.Lines[0];
+        }
+
+        // The saves and settings.ini copied out of the install (Saves.AutoBackUp, #427): once a day at Play and before
+        // Update & Restart. A failure is logged and stops neither: both leave the saves as they are.
+        void AutoBackUp(string why)
+        {
+            if (Quiet) return;
+            try
+            {
+                string to = Saves.AutoBackUp(Saves.In(Settings.DataDir(store)), Saves.BackupsDir, DateTime.Now, why, Saves.AutoKept);
+                if (to != null) Store.Note("saves backed up (" + why.Replace('-', ' ') + "): " + to);
+            }
+            catch (Exception e) { Store.Warn("the saves could not be backed up (" + why.Replace('-', ' ') + ")", e); }
         }
 
         partial void CheckForUpdate();
@@ -1043,6 +1058,11 @@ namespace Larp
             string larp = Settings.LarpExe();
             if (larp == null) { Say("larp.exe is not beside this launcher (nor in a bin folder beside it).", true); return; }
             if (!File.Exists(store.Get("game_exe", ""))) { PickGame(); if (!File.Exists(store.Get("game_exe", ""))) return; }
+            // A picked key file of an older version's layout (1.2/1.3's sectioned controls.ini, #414): larp would turn mouse
+            // and keyboard off for it without a word. The run is given the default bindings.ini (Settings.BindingsFile),
+            // the choice is cleared and the player is told (also when the Settings page was never opened).
+            string oldKeys = Settings.OldBindingsPicked(store);
+            if (oldKeys != null) { store.Set("bindings", ""); SaveStore(); }
             // Mouse and keyboard's bindings.ini beside larp.exe, made from the default layout the first time.
             bool madeBindings = false;
             try { madeBindings = KeyBindings.Ensure(Settings.ShippedBindings(larp)); }
@@ -1082,6 +1102,7 @@ namespace Larp
             }
             SeedUserFolder();
             if (seededSaves != null) { Say(seededSaves); seededSaves = null; }
+            AutoBackUp("daily");
             Dictionary<string, string> env = Settings.Environment_(store, opts, larp);
             try
             {
@@ -1109,6 +1130,7 @@ namespace Larp
                 log.WriteLine("# CPU build: " + cpu.Line);
                 if (Settings.Dev(store)) log.WriteLine("# DEVELOPER MODE on (LARP_DEV=1): test switches known to break the game take effect; this run's problems may come from them");
                 if (madeBindings) log.WriteLine(scrub("# bindings.ini made from the default layout: " + Settings.ShippedBindings(larp)));
+                if (oldKeys != null) log.WriteLine(scrub("# Mouse and keys: " + oldKeys + " is an older version's key file; the default bindings.ini is given (choice cleared)"));
                 if (heapLine != null) log.WriteLine(scrub(heapLine));
                 heapLine = null;
                 Process p2 = new Process();
@@ -1140,7 +1162,8 @@ namespace Larp
                 placed = 0;
                 lastCode = null;
                 Busy(true);
-                Say("dilih-stable is starting. Log: " + logPath);
+                if (oldKeys != null) Say(Settings.OldBindingsSaid, true);
+                else Say("dilih-stable is starting. Log: " + logPath);
                 watch.Start();
             }
             catch (Exception e)
@@ -1215,8 +1238,9 @@ namespace Larp
                 return;
             }
             // As the owner's TV script did: 2 s after the window appears it is restored and moved onto the chosen
-            // display, at that display's size; a second later Alt+Enter, which larp answers with a borderless window
-            // over the display the window is on (larp_gpu::host alt_enter).
+            // display, at that display's size. Borderless fullscreen is larp's own at its start (LARP_DISPLAY_MODE,
+            // Settings.Environment_); the launcher no longer posts an Alt+Enter for it (#415: it missed a window that
+            // came late or without the focus, and Alt+Enter is the player's toggle).
             double since = (DateTime.Now - windowSeen).TotalSeconds;
             if (placed == 0 && since >= 2)
             {
@@ -1229,15 +1253,6 @@ namespace Larp
                     Rectangle b = target.Bounds;
                     Native.SetWindowPos(window, IntPtr.Zero, b.X, b.Y, b.Width, b.Height, 0x0040);   // SWP_SHOWWINDOW
                 }
-            }
-            else if (placed == 1 && since >= 3)
-            {
-                placed = 2;
-                // WM_SYSKEYDOWN, VK_RETURN, with the Alt bit (29) and Enter's scan code; bit 25 (reserved, no
-                // keyboard sets it) asks larp for borderless only, never a toggle back (larp_gpu host/window_mode.rs).
-                // Sent once: placed stays 2.
-                if (Settings.Value(store, opts, "window") == "borderless")
-                    Native.PostMessage(window, 0x0104, (IntPtr)0x0D, (IntPtr)(1 | (0x1C << 16) | (1 << 25) | (1 << 29)));
             }
         }
 

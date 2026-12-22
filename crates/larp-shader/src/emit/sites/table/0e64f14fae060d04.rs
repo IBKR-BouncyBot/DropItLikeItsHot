@@ -25,12 +25,12 @@
 // Unrolled: after X, the loop at 0xa4a8 runs two passes (s4 0, then 2; s4 against 4 at
 // 0xaa04), each giving two of four cascades' values to two arrays of four held in registers
 // (v18 v34 v63 v11 and v19 v58 v37 v20), each element written by selects on whether the
-// cascade's number is its own (`s_cmp_eq_u32` of s4 or s2, `s_cselect_b32` of EXEC or 0).
+// cascade's number is its own (a compare of the pass counter, then a select of EXEC or 0).
 // Walk registers among them, the committed instance pointer v34 and v37, v58, v63, hold the
 // walks' values when the loop starts. Taken pass by pass, each is written in every lane by
 // the pass of its element (v34 and v58 in the first, v37 and v63 in the second) before the
-// minima and maxima after the loop read it (0xaa14 to 0xaa5c, then `ds_min_u32` and
-// `ds_max_u32` at 0xaa78 to 0xaac8): the walks' values reach none of them.
+// minima and maxima after the loop read it (0xaa14 to 0xaa5c, then the group-memory minimum
+// and maximum at 0xaa78 to 0xaac8): the walks' values reach none of them.
 Entry {
     hash: 0x0e64_f14f_ae06_0d04,
     unread: &[],

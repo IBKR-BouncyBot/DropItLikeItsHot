@@ -119,6 +119,10 @@ mod slim;
 mod valid;
 /// `LARP_RT_BUILD_SAFE` (checks and orderings around the builds; issue #444; off by default).
 mod safe;
+/// `LARP_RT_TLAS_EXACT` (top levels name only bottom levels whose write the card has run when
+/// they run, on either host queue; issue #444; off by default). `crate::host` tells it about
+/// submissions.
+pub(crate) mod exact;
 
 /// The per-frame line of [`cache`] (every build; only with its switch), the 5 s line of
 /// [`slim`] (only with its switch), the minute lines of [`valid`] and [`safe`] (only with
@@ -128,6 +132,7 @@ pub(crate) fn log_switches(frames: f64) {
     slim::log();
     valid::log();
     safe::log();
+    exact::log();
     let [sent, waited, inline, same, full] = ASIDE.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
     let Some(on) = async_mode() else { return };
     let f = |n: u64| n as f64 / frames.max(1.0);
@@ -1188,11 +1193,17 @@ fn put(m: &mut BTreeMap<u64, Structure>, at: u64, s: Structure) {
     // (`LARP_RT_BLAS_VALID`: a bottom level whose place is not built yet makes the table again,
     // so the next top level checks it at its submission)
     let unbuilt = !s.top && s.track.as_ref().is_some_and(|t| !t.built_here());
+    let gpu = s.gpu;
     let mut old = m.insert(at, s);
     if unbuilt || new != old.as_ref().and_then(bottom) {
         BOTTOMS.fetch_add(1, Ordering::Relaxed);
     }
     if let Some(o) = old.as_mut() {
+        // (`LARP_RT_TLAS_EXACT`: a bottom level moved to another place keeps the old one's memory
+        // until the top levels recorded over it have run)
+        if exact::on() && !o.top && o.gpu != gpu {
+            exact::keep(Box::new(Kept::of(o)));
+        }
         bury_top(o);
     }
 }
@@ -1205,6 +1216,11 @@ fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
         BOTTOMS.fetch_add(1, Ordering::Relaxed);
     }
     if let Some(o) = old.as_mut() {
+        // (`LARP_RT_TLAS_EXACT`: an ended bottom level keeps its memory until the top levels
+        // recorded over it have run, whichever path ended it)
+        if exact::on() && !o.top {
+            exact::keep(Box::new(Kept::of(o)));
+        }
         bury_top(o);
     }
     old
@@ -2843,9 +2859,16 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
         };
         l.noted_barrier();
+        // (`LARP_RT_TLAS_EXACT`: on every UAV write before, a top level's build that may read the
+        // bytes the copy writes and the source's writes from another call among them)
+        let exact = exact::on();
+        if exact {
+            l.writes_structures();
+            exact::copy_barrier();
+        }
         // SAFETY: an open list; both structures live while the list holds them.
         unsafe {
-            l4.ResourceBarrier(&[uav_barrier_for(&from_resource)]);
+            l4.ResourceBarrier(&[if exact { uav_barrier() } else { uav_barrier_for(&from_resource) }]);
             l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
         }
         if let (Some(f), Some(r)) = (&from_range, &range) {
@@ -2934,6 +2957,10 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     });
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
+        // (`LARP_RT_TLAS_EXACT`: the copy is not made, so what was mapped there ends)
+        if exact::on() {
+            end_unrecorded(&[dest]);
+        }
     }
 }
 
@@ -3592,8 +3619,15 @@ fn check_at_submission(l: &HostList, live: &Arc<Live>, table: *mut u8, offsets: 
     let checks = live.checks.clone();
     let entries = live.offsets.len();
     let (table, offsets) = (table as usize, offsets as usize);
+    let top = list_key(l);
     l.defer_host(move || {
         let d = valid::decide(&checks, NONE, |v| v.keep.range.as_ref().map_or(NONE, |r| r.at as u32));
+        // (`LARP_RT_TLAS_EXACT`: the entries built by now on the other host queue make this
+        // submission wait for their writes)
+        if exact::on() {
+            exact::decided(d.built, d.held.len() as u64, d.dropped.len() as u64);
+            exact::checked(checks.iter().filter_map(|c| c.track.built_by()), top);
+        }
         for p in &d.patches {
             let i = p.index as usize;
             if i >= entries {
@@ -3623,7 +3657,12 @@ fn record_then(list: usize, jobs: Vec<Job>, rehydrate: bool, then: impl FnOnce(&
     if jobs.is_empty() {
         return;
     }
-    let Some(ready) = made() else { return };
+    // (`LARP_RT_TLAS_EXACT`: the destinations, whose entries end if nothing is recorded)
+    let dests: Vec<u64> = if exact::on() { jobs.iter().map(|j| j.dest).collect() } else { Vec::new() };
+    let Some(ready) = made() else {
+        end_unrecorded(&dests);
+        return;
+    };
     // `LARP_ASYNC_RT_BUILD=1`: on a host list of their own, run on the compute queue. The
     // inputs' refreshes go with them, so what the builds read is in that submission's
     // touches (a later graphics flight that writes it goes behind them).
@@ -3657,6 +3696,25 @@ fn record_then(list: usize, jobs: Vec<Job>, rehydrate: bool, then: impl FnOnce(&
     });
     if done.is_none() {
         C[C_NO_LIST].fetch_add(1, Ordering::Relaxed);
+        end_unrecorded(&dests);
+    }
+}
+
+/// `LARP_RT_TLAS_EXACT`: the writes at `dests` found no host list to be recorded on: the
+/// entries there end (the structures are not written; a top level must not name what was
+/// mapped there before as if it were), counted.
+fn end_unrecorded(dests: &[u64]) {
+    if dests.is_empty() {
+        return;
+    }
+    let taken: Vec<(u64, Structure)> = {
+        let mut m = map();
+        let Some(m) = m.as_mut() else { return };
+        dests.iter().filter_map(|&d| gone(m, d).map(|s| (d, s))).collect()
+    };
+    exact::ended_unrecorded(taken.len() as u64);
+    for (at, s) in taken {
+        ended(at, Some(s));
     }
 }
 
@@ -3739,6 +3797,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     place_transforms(l, &mut jobs);
     if jobs.is_empty() {
         return false;
+    }
+    // `LARP_RT_TLAS_EXACT`: the list writes structures (its submission goes behind the other
+    // queue's structure work, `crate::host`), and nothing of an earlier call is left overlapping.
+    let exact = exact::on();
+    if exact {
+        crate::barriers::rt_settle(l);
+        l.writes_structures();
     }
     crate::cardzones::own(l, "layer: ray-tracing structure inputs (decodes, positions, instances)");
     // Decoded indices ([`decoded_indices`]) and positions (12 bytes a vertex): one buffer for
@@ -4372,23 +4437,41 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // before them when it follows such a call of its level with disjoint ranges.
     // (`LARP_RT_BLAS_VALID`: a call with bottom levels never overlaps the work before it;
     // `LARP_RT_BUILD_SAFE`'s `serial`: no call does)
-    let parallel =
-        if (valid && bottoms) || safe_parts.serial { None } else { parallel_builds(&jobs, &descs, post.is_some(), !tops.is_empty() && !bottoms, bottoms) };
+    // (`LARP_RT_TLAS_EXACT`: no call does, and a call with top levels gets the global barrier)
+    let exact_tops = exact && !tops.is_empty();
+    let parallel = if (valid && bottoms) || safe_parts.serial || exact {
+        None
+    } else {
+        parallel_builds(&jobs, &descs, post.is_some(), !tops.is_empty() && !bottoms, bottoms)
+    };
     let ranges = parallel.map(|_| build_ranges(&descs, &scratch_at, &extents, base)).unwrap_or_default();
     let overlap = parallel.is_some_and(|top| crate::barriers::rt_prepare(l, &ranges, top) == crate::barriers::RtPrep::Overlap);
     if overlap {
         // (the builds of the call before run beside these: no barrier between)
-    } else if valid && bottoms {
+    } else if valid && (bottoms || exact_tops) {
         // `LARP_RT_BLAS_VALID`: every stage before, a pixel shader's ray query among them (it may
-        // read a bottom level this call updates or builds again in place).
+        // read a bottom level this call updates or builds again in place). `LARP_RT_TLAS_EXACT`:
+        // before top levels too, whatever the barrier options say: every bottom-level write
+        // before them (a build, update, rehydrate or copy of an earlier call, or of an earlier
+        // list of the same submission) is complete when they read it.
+        if exact_tops {
+            exact::top_barrier();
+        }
         if enhanced_barriers() {
             const AFTER: D3D12_BARRIER_SYNC = D3D12_BARRIER_SYNC(
                 D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE.0,
             );
-            // (a compute list runs no other stage)
+            // (a compute list runs no other stage; with `LARP_RT_TLAS_EXACT` structure copies
+            // before are waited for there too)
+            const COMPUTE_BEFORE: D3D12_BARRIER_SYNC =
+                D3D12_BARRIER_SYNC(AFTER.0 | D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE.0);
             // SAFETY: an open list.
             let before = unsafe {
-                if l.list.GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE { AFTER } else { D3D12_BARRIER_SYNC_ALL }
+                match l.list.GetType() {
+                    D3D12_COMMAND_LIST_TYPE_COMPUTE if exact => COMPUTE_BEFORE,
+                    D3D12_COMMAND_LIST_TYPE_COMPUTE => AFTER,
+                    _ => D3D12_BARRIER_SYNC_ALL,
+                }
             };
             // SAFETY: an open list.
             unsafe {

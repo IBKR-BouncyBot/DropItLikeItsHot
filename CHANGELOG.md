@@ -2,6 +2,64 @@
 
 ## dilih-stable 1.5 (unreleased)
 
+### New in RC8
+
+- Upscaler quality names past 4K's width (#448): at outputs wider than 3840 (5120x2880, 5120x2160, 7680x4320 ...)
+  the launcher now shows the render size larp really uses, held at 3840 wide, marked "(capped)", e.g. "DLAA (capped)
+  75% · 3840x2160". The picture itself is unchanged.
+- Updating by unpacking a new version over an install, or with other launchers, no longer replaces your saves or
+  settings: the download has no `data` folder any more. The first start makes it, with the default settings (now in
+  `bin\defaults`), and never changes one that is there.
+- The launcher copies your saves and `settings.ini` to `%LOCALAPPDATA%\dilih-stable\backups` once a day at Play and
+  before every Update & Restart, and keeps the last 10 of these copies (Saves > Restore a backup brings one back).
+- VISE: Add-ons > VISE > Install now also puts VISE's `vise-bundle.json` in `bin\vise\`, so mod installers
+  that look for VISE's version there find it (#435).
+- Borderless fullscreen: the launcher no longer presses Alt+Enter in the game's window a few seconds after it
+  appears. The game makes its own window borderless as it starts, also when the window shows up late or without
+  the focus, and no longer flips back to a window. A `LARP_DISPLAY_MODE` you set in Further switches still wins (#415).
+- Mouse and keys: when Settings > Game & Folders > Mouse and keys points at a key file from an older version
+  (1.2 or 1.3), Play now says so and uses the default instead of starting with mouse and keyboard off (#414).
+- Controller and keyboard and mouse together (#402, #431, #421, #371): with Controls set to Keyboard and mouse, a
+  connected controller's buttons work again, including LB and the d-pad, so you can mix them (drive on the pad, aim
+  with the mouse, play a minigame on the pad). `LARP_MIX_INPUTS=0` in Settings > Advanced > Further switches goes
+  back to the old handling.
+- Ultrawide and 16:10 (#383, #413, #399): a new test option, `LARP_UI_PLANE=output` in Settings > Advanced >
+  Further switches, lays the game's interface out at the monitor's own shape (3440x1440: 5160x2160) and shows it
+  over the whole screen. Markers should then stay on their objects up to the screen's edges, menus and the map fill
+  the screen, and cutscenes get one pair of bars. Off by default while it is tested.
+- Some AMD cards stopping with "device removed" or hanging while ray tracing is on (#444, #442): a new test option,
+  `LARP_GLC_COHERENT=atomics` in Settings > Advanced > Further switches, makes the graphics card share the data that
+  the game's shaders mark for sharing between their parts as soon as it is written. Please use `atomics`: the value
+  `1` changes nothing in this game. If your AMD card crashes with ray tracing on, please try it and tell us in the
+  issue. The first start with it prepares the shaders again.
+- A further test option for the same AMD crashes (#444): `LARP_RT_TLAS_EXACT=1` in Further switches makes the
+  ray-tracing structures use only the parts the card has already built, also when that work is spread over the
+  card's queues, and keeps the memory of old parts until the card is done with it. It includes `LARP_RT_BLAS_VALID`.
+  The log reports once a minute what it held back.
+- Coarse blocks along the edges of trees and other cut-out surfaces on AMD cards (#376): a new test option,
+  `LARP_AMD_LIVE_QUADS=1` in Further switches, prepares those shaders on AMD cards the way every other card runs
+  them. If you see such blocks on an AMD card, please try it and tell us in the issue. The first start with it
+  prepares the shaders again.
+- Weapons on keyboard and mouse (#423): two new test options in Further switches. `LARP_WHEEL_CARRIED=1` makes the
+  mouse wheel on foot step only through Unarmed and the weapons you carry, and `LARP_KEYS_CARRIED=1` makes keys 2-9
+  pick only weapons you carry, not ones stored elsewhere. Both are off by default while they are tested.
+- Frame generation on RTX 20 and 30 cards: if you have installed a third-party DLSS frame generation unlocker
+  yourself, `LARP_FG_UNLOCKER=1` in Further switches lets larp find it and use it (`auto` also loads its files from
+  `bin`). It is not part of the download and not supported by us; when the card is still refused, the log says so and
+  the frame generator runs as before.
+- Damaged game files (#166, #172, #422): when part of a game file cannot be unpacked, larp now reads it again and
+  recovers what it can. When nothing helps, the game carries on, and the log says which file is damaged and asks you
+  to verify or repair your game files; a crash report shortly after names that file too.
+- Frame pacing Smooth: a frame rate cap you choose other than 60 now holds (choose Cap for a cap at 60).
+  `LARP_SMOOTH_CAP=0` in Further switches goes back to Smooth without a cap.
+- Some shader fixes were rewritten. They leave the picture as it was; the first start after the update prepares the
+  shaders again.
+
+#### Known issues
+
+- The fog-tile fix from 1.4 is left out of this build while it is rewritten, so blocky patches can show in the sky
+  while panning; it comes back in a later playtest.
+
 ### New in RC7
 
 - Fire: the particle effects on burning objects and vehicles now finish their work on the graphics card normally
@@ -42,6 +100,9 @@
 
 ### Changed
 
+- The console buttons (Series S, Series X, PlayStation 5 and PS5 Pro, in Settings > Graphics > Console defaults and
+  at the first start) now set soft shadows to High, the consoles' own value; they set Low before. The dilih button
+  keeps Low.
 - On by default now, each with `=0` to turn it off: compute shaders read the constants of their tables' constant
   views through root constant buffers (`LARP_CS_CONST_ROOTS`); the game's command lists are recorded by larp's own
   threads (`LARP_DEFER_LISTS`), raised only while the game waits for a list (`LARP_THIN_PRIORITY=demand`); the
@@ -137,6 +198,9 @@
 
 ### Added
 
+- The launcher's System checks flag a graphics card without hardware ray tracing (NVIDIA GTX 16 series and older, AMD
+  RX 5000 series and older) as a problem, saying which cards are needed. On those cards the game's lighting is left out,
+  so the picture comes out white or black.
 - F10's Ray tracing page starts with a **Ray tracing preset** row (#404): the launcher's Ray tracing presets (Auto,
   Ultra, High, Medium, Low; Custom for a mix of your own) for the same five settings. Left and Right show a
   preset's values, A applies all five at once (a value no console runs asks first, as on any row), B keeps them.

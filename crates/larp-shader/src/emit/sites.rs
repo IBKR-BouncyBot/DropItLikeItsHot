@@ -2234,7 +2234,7 @@ pub(crate) fn own_lane_read(p: &Program, offset: usize) -> bool {
 /// instance: which one is the lanes' order either way, as in the 64-bit form, whose bodies
 /// take any lanes together (6d7fe7745ab9c6d8's). So it is allowed only where it picks a
 /// descriptor: the read's value is read by nothing but scalar loads, as their offset (a table
-/// entry, `s_load_dwordx4 s[16:19], s[10:11], s16` at 0x1aa0). (Nor can the read be the lanes'
+/// entry: the descriptor load at 0x1aa0). (Nor can the read be the lanes'
 /// own, [`own_lane_check`]: a scalar load's address is one for the wave.)
 fn first_lane_check(site: &Site, body: &Body, p: &Program, w: &[bool], range: &Range, own: &[usize]) -> Result<(), String> {
     // (where each value is made: an instruction or a phi)
@@ -5487,8 +5487,7 @@ mod tests {
     }
 
     /// The candidate's face (`Meaning::Facing`) is read only by an ordered compare with 0 as
-    /// floats, without modifiers (`v_cmp_lt_f32 vcc_lo, 0, v56` of 0fa0a1fcb90a8d21 at 0x6158),
-    /// and is no output.
+    /// floats, without modifiers (as at 0x6158 of 0fa0a1fcb90a8d21), and is no output.
     #[test]
     fn the_face_is_read_only_by_its_sign() {
         let words: [u32; 10] = [
@@ -5521,7 +5520,7 @@ mod tests {
 
     /// A buffer load's sources for the first-lane check: its descriptor and scalar offset, and
     /// its record index where it indexes (`idxen`) and its byte offset where it offsets by one
-    /// (`offen`) (0fa0a1fcb90a8d21 at 0x1bec, 0x1ab4 and 0x1b18).
+    /// (`offen`), on loads of our own.
     #[test]
     fn a_buffer_load_reads_its_address_where_it_indexes() {
         let words: [u32; 7] = [
@@ -5550,8 +5549,7 @@ mod tests {
     }
 
     /// A first lane's read of a geometry's record is allowed where it only picks a descriptor:
-    /// read as a scalar load's offset (0fa0a1fcb90a8d21 at 0x1a98 and 0x1aa0), not as a vector
-    /// operand.
+    /// read as a scalar load's offset, not as a vector operand.
     #[test]
     fn a_geometry_record_read_only_picks_a_descriptor() {
         let build = |use_: &[u32]| {
@@ -5694,7 +5692,7 @@ mod tests {
     }
 
     /// The console compiler's loop over the lanes' values, as the shadow programs read a
-    /// texture's size (`CS_TraceShadowRays_Half` at 0x3148): a first lane's read that opens it,
+    /// texture's size: a first lane's read that opens it,
     /// and not without its compare or its retry.
     #[test]
     fn a_loop_over_the_lanes_values() {
@@ -5908,8 +5906,7 @@ mod tests {
         crate::ir::build(&code, wave64, 128).expect("ir::build")
     }
 
-    /// The loop over the lanes' values in a wave64 program (`CS_TraceShadowRays_Full` at
-    /// 0x2738): the masks are pairs, `s_andn2_wrexec_b64` retries, and the 32-bit retry is no
+    /// The loop over the lanes' values in a wave64 program: the masks are pairs, `s_andn2_wrexec_b64` retries, and the 32-bit retry is no
     /// such loop there.
     #[test]
     fn a_loop_over_the_lanes_values_in_wave64() {
@@ -6049,8 +6046,8 @@ mod tests {
 
     #[test]
     fn an_add_keeps_unknown_bits_from_the_lowest_up() {
-        // (v_add_nc_u32 v25, v27, v25 of 17829ac71aab4e8d at 0x1894: the committed contribution
-        // plus the geometry index, then ANDed with 0x3fff)
+        // (as at 0x1894 of 17829ac71aab4e8d: the committed contribution plus the geometry
+        // index, then ANDed with 0x3fff)
         let add = vop2(0x25, "v_add_nc_u32", 25, 27, 25);
         let Fields::Valu(v) = &add.fields else { panic!("a VALU instruction") };
         assert_eq!(low_bits(&add, v, Field::Contribution.unknown()), Some(0xff00_0000));

@@ -112,7 +112,7 @@ pub(super) fn lower_user_data_ps(nvidia: bool) -> Lowered {
             slot: 0,
         }],
         used: Vec::new(),
-        io: StageIo::Ps { inputs: Vec::new(), input_addr: 0, db_shader_control: 0, patches: Vec::new() },
+        io: StageIo::Ps { inputs: Vec::new(), input_addr: 0, db_shader_control: 0, patches: Vec::new(), rsrc2: 0 },
         code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         postfx: Vec::new(),
     };

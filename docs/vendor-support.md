@@ -44,6 +44,27 @@ generation, Reflex and the driver profile are used where the driver and the mode
   objects black, grey or flashing, more over a session. Compute programs and other cards are translated as before.
   upstream #2811 by cafeoh.
 
+#### RTX 20/30: third-party DLSS frame generation unlockers
+
+NVIDIA's DLSS frame generation refuses RTX 20 and 30 cards, so larp gives them FSR frame generation. Players who
+install a third-party unlocker themselves ("dlssg_for_sm86", github.com/sdli1995/dlssg_for_sm86, or "DLSS
+Unlocked", github.com/ShyVortex/dlss-unlocked) can ask larp to use it with `LARP_FG_UNLOCKER` in the launcher's
+Further switches. Read this first:
+
+- It is a third party's work. larp does not ship it, contains none of its code, and does not support it: reports
+  from runs with it may not be looked at.
+- Single-player only; never use it with anything online or with anti-cheat.
+- It may show artifacts (ghosting, flicker, broken interface pictures) or crash; DLSS frame generation is not made
+  for these cards. Take it out if anything looks wrong.
+
+How (dlssg_for_sm86): with the game closed, copy its `version.dll`, `dlssg_sm86.ini` and the whole `dlssg_sm86\`
+folder into the `bin\` folder beside `larp.exe`, and add `LARP_FG_UNLOCKER=auto` to Further switches. Leave the
+Frame generator at Automatic (or Skodar). The log says `FG unlocker loaded: ...` with its path and version; if
+Streamline still refuses the card it says so and FSR frame generation runs as before. It needs a recent NVIDIA
+driver (the unlocker asks for R580 or newer) and Windows' Hardware-accelerated GPU scheduling on. Do not put its
+`winmm.dll` there as well as the MFG Unlocker's: one proxy at a time. To remove it, delete those files and the
+switch.
+
 ### AMD
 
 - **Upscaler and frame generation.** DLSS and DLSS-RR settings (the launcher's or `settings.ini`'s)
@@ -81,6 +102,12 @@ generation, Reflex and the driver profile are used where the driver and the mode
   | `LARP_NO_LIVE_QUADS` | Pixel programs whose killed lanes would go on with their quad are translated with them leaving at the kill. The first form removed the device on AMD's Windows driver (0x887A0006, page fault inside no allocation; #286, RX 7800 XT drawing some weapons). Also takes a comma list of 16-digit shader hashes. | upstream #353, #430 (`release/amd-v1.2.4`), ported in #286 by jacklmfa0 |
   | `LARP_AMD_KEEP_LATCHES` | The ray-traced reflections' six V-buffer programs keep their loop latches (no `LARP_LOOP_EXIT` fold). With the fold AMD's compiler faulted on those six pipelines in 1.5 RC1 and their work was dropped (blocky water reflections; #437, RX 7800 XT); AMD's offline compiler fails them for RDNA3 with it and makes them without it. | #437 |
 
+- **`LARP_GLC_COHERENT`** (any card, off unless set; a test for #442/#444): `1` declares every writable view that the
+  console's code reaches with the `glc` or `dlc` cache bit (a load or store, or an atomic with `dlc`) `globallycoherent`
+  in the translation, so the host driver keeps it coherent across the card's caches within a dispatch as the console's
+  caches did; `atomics` also counts atomics with `glc` (which on GFX10 asks for the value from before). Part of the
+  shader cache's key. The log has a line for each program so translated and a total at most once a minute
+  (`glc coherent:`).
 - **FSR switches** (any card, off unless set): `LARP_FSR_VERSION=3` (or `3.1`, `4.0.2`, ...) takes
   that upscaler from AMD's runtime instead of the newest. `LARP_FSR_AUTO_EXPOSURE=0` makes the
   upscaler without auto exposure. `LARP_FSR_PRE_EXPOSURE=<number>` replaces the pre-exposure (`0.25`

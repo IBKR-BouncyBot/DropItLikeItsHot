@@ -9,6 +9,7 @@
 //
 // Every change (restore, switch a save set, import, duplicate, delete) makes a timestamped backup of all the saves first
 // in %LOCALAPPDATA%\dilih-stable\backups\ (saves-<date>-<time>[-why]); nothing is deleted: what goes is moved there.
+// Automatic backups (AutoBackUp: before Update & Restart, once a day at Play) go there too; only the last 10 of those stay.
 // Save sets: named groups of saves in %LOCALAPPDATA%\dilih-stable\save-sets\<name>\saves; the active set's saves are
 // the game's own folder, switching moves them into their set's folder and the chosen set's in.
 using System;
@@ -234,6 +235,38 @@ namespace Larp
             return AllFiles(saves).Length == 0 ? null : BackUp(saves, backups, now, "before-" + why);
         }
 
+        // ---- automatic backups (#427): before Update & Restart and once a day at Play, outside the install ----
+
+        public const int AutoKept = 10;
+        static readonly Regex Auto = new Regex("^saves-([0-9]{8})-[0-9]{6}-(before-update|daily)(-[0-9]+)?$");
+
+        // `saves` copied into a new folder of `backups` named after `why` (before-update, or daily: at most one a day),
+        // the settings.ini beside the saves folder as <that folder>.settings.ini (beside it, so that Restore puts back
+        // saves only). Then only the newest `keep` of these automatic backups stay; a backup made by hand or before a
+        // change on the Saves tab is never deleted here. Its path (null: no saves there, or today's is made).
+        public static string AutoBackUp(string saves, string backups, DateTime now, string why, int keep)
+        {
+            if (AllFiles(saves).Length == 0) return null;
+            string today = now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+            if (why == "daily")
+                foreach (string d in Dirs(backups))
+                {
+                    Match m = Auto.Match(System.IO.Path.GetFileName(d));
+                    if (m.Success && m.Groups[1].Value == today && m.Groups[2].Value == "daily") return null;
+                }
+            string to = BackUp(saves, backups, now, why);
+            string ini = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(saves), "settings.ini");
+            if (File.Exists(ini)) File.Copy(ini, to + ".settings.ini", true);
+            List<string> auto = new List<string>(Array.FindAll(Dirs(backups), d => Auto.IsMatch(System.IO.Path.GetFileName(d))));
+            auto.Sort(StringComparer.OrdinalIgnoreCase);   // the date and time first in the name: oldest first
+            for (int i = 0; i < auto.Count - keep; i++)
+            {
+                Directory.Delete(auto[i], true);
+                File.Delete(auto[i] + ".settings.ini");
+            }
+            return to;
+        }
+
         static void Copy(string from, string to)
         {
             Directory.CreateDirectory(to);
@@ -279,7 +312,7 @@ namespace Larp
                     long size = 0;
                     string[] files = AllFiles(d);
                     foreach (string f in files) size += new FileInfo(f).Length;
-                    Match why = Regex.Match(name, "^saves-[0-9]{8}-[0-9]{6}-(before-[a-z-]+?|deleted-[A-Za-z0-9]+|replaced-by-[a-z]+)(-[0-9]+)?$");
+                    Match why = Regex.Match(name, "^saves-[0-9]{8}-[0-9]{6}-(before-[a-z-]+?|daily|deleted-[A-Za-z0-9]+|replaced-by-[a-z]+)(-[0-9]+)?$");
                     list.Add(new Backup { Path = d, When = when, Size = size, Files = files.Length, Why = why.Success ? why.Groups[1].Value.Replace('-', ' ') : "" });
                 }
             list.Sort((a, b) => b.When.CompareTo(a.When));

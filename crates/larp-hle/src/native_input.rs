@@ -414,11 +414,19 @@ fn feed_axes() {
         let on = |vk: u32| vk != 0 && held(vk);
         let mut value = f32::from(u8::from(held(plus) || on(plus2))) - f32::from(u8::from(held(minus) || on(minus2)));
         let right = AXIS_RIGHT[n].load(Ordering::Relaxed);
-        if value == 0.0 && right != 0 {
+        let stick = AXIS_STICK[n].load(Ordering::Relaxed);
+        // `LARP_MIX_INPUTS`: a pushed pad stick before the mouse's pointing (a minigame played on the pad).
+        // The whole stick decides, so both axes come from the pad while it is pushed.
+        let mut pad_pushed = false;
+        if value == 0.0 && stick != 0 && crate::native::mix_inputs() {
+            let pad = crate::native::pad_stick(stick > 2);
+            pad_pushed = pad != [0.0; 2];
+            value = pad[usize::from(stick + 1) % 2];
+        }
+        if value == 0.0 && right != 0 && !pad_pushed {
             value = f32::from_bits(POINT_FED[usize::from(right - 1)].load(Ordering::Relaxed));
         }
         // Still nothing: the pad stick axis this source took over (issue 240) (larp-dilih: the pad kept under native input, from 1.3).
-        let stick = AXIS_STICK[n].load(Ordering::Relaxed);
         if value == 0.0 && stick != 0 {
             value = crate::native::pad_stick(stick > 2)[usize::from(stick + 1) % 2];
         }
@@ -884,7 +892,8 @@ fn bind_keyboard() {
         SETS_PATCHED.fetch_add(sets, Ordering::Relaxed);
         ENTRIES_ADDED.fetch_add(added, Ordering::Relaxed);
         MAPPINGS_LISTED.fetch_add(listed, Ordering::Relaxed);
-        tracing::info!(sets, entries = added, active_mappings_listed = listed, native_buttons = format_args!("{bits:#x}"), "native input: NATIVE KEYBOARD BINDINGS written");
+        let combos = COMBOS.lock().map_or(0, |c| c.len());
+        tracing::info!(sets, entries = added, active_mappings_listed = listed, native_buttons = format_args!("{bits:#x}"), combos, combos_max = combos_cap(), "native input: NATIVE KEYBOARD BINDINGS written");
     }
 }
 
@@ -1324,6 +1333,32 @@ fn with_pad_stick(values: [f32; 2], held: bool, pad: impl FnOnce(bool) -> [f32; 
     [values[0] + stick[0], values[1] + stick[1]]
 }
 
+/// The right stick's sources this frame: outside the wheel and pointing (`held` false) the mouse with
+/// the pad's right stick added ([`with_pad_stick`]); on the weapon wheel or a minigame's pointing the
+/// mouse's pointing, or with `mix` (`LARP_MIX_INPUTS`) the pad's stick while it is pushed (issue #402:
+/// the wheel and the minigames on the pad with mouse and keyboard on).
+fn wheel_values(values: [f32; 2], held: bool, mix: bool, pad: impl FnOnce(bool) -> [f32; 2]) -> [f32; 2] {
+    if held && mix {
+        return crate::native::pad_over(pad(true), values);
+    }
+    with_pad_stick(values, held, pad)
+}
+
+#[cfg(test)]
+#[test]
+fn the_wheel_and_pointing_take_a_pushed_pad_stick_with_mix_inputs() {
+    let pushed = |right: bool| if right { [0.0, -1.0] } else { [0.0; 2] };
+    let rest = |_: bool| [0.0; 2];
+    let mouse = [0.7, 0.7];
+    assert_eq!(wheel_values(mouse, true, true, pushed), [0.0, -1.0], "the pad points while pushed");
+    assert_eq!(wheel_values(mouse, true, true, rest), mouse, "a pad at rest leaves the mouse's pointing");
+    assert_eq!(wheel_values(mouse, true, false, pushed), mouse, "switch off: the mouse alone, as before");
+    // Outside the wheel the pad still adds to the mouse's camera, switch on or off.
+    assert_eq!(wheel_values([0.25, 0.0], false, true, |_| [0.5, 0.0]), [0.75, 0.0]);
+    assert_eq!(wheel_values([0.25, 0.0], false, false, |_| [0.5, 0.0]), [0.75, 0.0]);
+    assert_eq!(wheel_values([0.25, 0.0], false, true, rest), [0.25, 0.0], "an idle pad leaves the mouse look alone");
+}
+
 #[cfg(test)]
 #[test]
 fn the_pads_right_stick_adds_to_the_mouse_outside_the_wheel() {
@@ -1385,9 +1420,10 @@ fn feed_wheel() {
     };
     // Outside the wheel and pointing: the pad's right stick added, whose entries these sources
     // took over (issue 240: the camera's and the menus' right stick) (larp-dilih: the pad kept under native input, from 1.3).
-    let values = with_pad_stick(values, held, crate::native::pad_stick);
-    // 22m: the pointing position for right-stick axis sources (feed_axes, no key held).
-    let point = if pointing { [x, -y] } else { [0.0, 0.0] };
+    let values = wheel_values(values, held, crate::native::mix_inputs(), crate::native::pad_stick);
+    // 22m: the pointing position for right-stick axis sources (feed_axes, no key held). While pointing the
+    // values are the pointing's ([x, -y]), or with `LARP_MIX_INPUTS` a pushed pad stick's.
+    let point = if pointing { values } else { [0.0, 0.0] };
     for (slot, v) in POINT_FED.iter().zip(point) {
         slot.store(v.to_bits(), Ordering::Relaxed);
     }
@@ -1920,11 +1956,13 @@ const READS_MAX: usize = 1024;
 static READS: [AtomicU32; READS_MAX] = [const { AtomicU32::new(0) }; READS_MAX];
 static READ_CALLERS: [AtomicU32; READS_MAX * 4] = [const { AtomicU32::new(0) }; READS_MAX * 4];
 
-// 22s EQUIP PROBE (read only): 0x749bc0(sel, int slot, bool force) = the weapon selector's "select
-// slot" (research\weapon-equip-research.md: stores sel+0xb0, calls the item selector 0x253ae00;
-// callers: cycle 0x1463b00, equip-by-id 0x255a9e0, auto best weapon 0x49b6f30 ...). Every call is
-// logged (play.log + timeline, max 300): sel, slot, force, caller - to see which slot numbers the
-// weapon wheel uses before calling it from keys 1-9.
+// 22s EQUIP PROBE (read only): 0x749bc0(sel, int slot, bool force) = the "select slot" of the
+// VEHICLE weapon selector (stores sel+0xb0, calls the item selector 0x253ae00). It picks a vehicle
+// weapon per seat; it is NOT the on-foot weapon wheel (#423 clean-room spec). Its callers include
+// 0x1463b00 (an equip wrapper that detours to this selector only while the player is in a vehicle),
+// equip-by-id 0x255a9e0 and 0x49b6f30 (the vehicle weapon chooser, not an on-foot "best weapon").
+// Every call is logged (play.log + timeline, max 300): sel, slot, force, caller. On-foot keys 1-9
+// and the mouse wheel use the equip entry 0x5332f0 instead (`weapon_slots`).
 const SELECT_SLOT: usize = 0x74_9bc0;
 const SELECT_SLOT_ENTRY: [u8; 6] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
 
@@ -1945,8 +1983,9 @@ unsafe extern "C" fn select_slot_hook(regs: *mut larp_loader::callhook::Regs) {
 // 0x51cada0(pedId) does it (copied reads, no game call): ped = [0xab56e38], id = u32 ped+0x9c;
 // valid if (id & 0x3e0000) == 0x60000; slot = u16 [[0xabbeed8] + ((id & 0x1ffff) * u32 [0xabbeecc]
 // + 0x4b) * 2] (0xffff = none); equip = slot * [[0xabbeee8] + 0x4b8] + [[0xabbeee8] + 0x4b0].
-// Each frame: the window equip+0x1400..+0x1500 (Sel +0x1410, item selector +0x1428, current slot
-// +0x14c0); every changed dword is written to the timeline / play.log as "equip watch".
+// Each frame: the window equip+0x1400..+0x1500 (the vehicle weapon selector +0x1410, item selector
+// +0x1428, current vehicle weapon index +0x14c0 - vehicle weapons per seat, not the on-foot wheel);
+// every changed dword is written to the timeline / play.log as "equip watch".
 static EQUIP_LAST: std::sync::Mutex<Option<(u64, Vec<u8>)>> = std::sync::Mutex::new(None);
 
 fn equip_block(base: u64) -> Option<u64> {
@@ -1954,7 +1993,8 @@ fn equip_block(base: u64) -> Option<u64> {
 }
 
 /// 22aa: ECS component `comp_idx` of the local player ped (same math as 0x51cada0 / 0x50e1520):
-/// 0x4b = equipment block, 0x19 = CPedEquippedWeapons (`+0x88`/`+0x90` active gun pointers).
+/// 0x4b = equipment block, 0x19 = CPedEquippedWeapons (six body-slot records of 0x28 bytes from
+/// `+0x88`; record 0 = main hand, so `+0x88`/`+0x90` are the held weapon's two pointers).
 fn ecs_component(base: u64, comp_idx: u64) -> Option<u64> {
     let ped = rd_u64(&copy(base + 0xab5_6e38, 8)?, 0);
     let id = rd_u32(&copy(ped + 0x9c, 4)?, 0);
@@ -2018,7 +2058,7 @@ fn equip_watch_tick() {
             }
         }
         _ => {
-            let line = format!("equip watch: player equipment block {eq:#x}, current slot (+0x14c0) {}", rd_u32(&now, 0xc0) as i32);
+            let line = format!("equip watch: player equipment block {eq:#x}, current vehicle weapon index (+0x14c0) {}", rd_u32(&now, 0xc0) as i32);
             tracing::info!("native input: {line}");
             timeline_mark(&line);
         }
@@ -2498,7 +2538,8 @@ mod ped_diff {
     }
 }
 
-// 22t: more equip candidates (22s: the weapon wheel never called SelectSlot 0x749bc0).
+// 22t: more equip candidates (22s: the weapon wheel never called SelectSlot 0x749bc0 - as expected,
+// that selector and 0x1463b00 are for vehicle weapons only).
 macro_rules! equip_probe {
     ($fname:ident, $label:expr) => {
         unsafe extern "C" fn $fname(regs: *mut larp_loader::callhook::Regs) {
@@ -2518,7 +2559,7 @@ macro_rules! equip_probe {
 equip_probe!(probe_item_selector, "ItemSelector 0x253ae00");
 equip_probe!(probe_equip_by_id, "EquipById 0x255a9e0");
 equip_probe!(probe_255cfc0, "0x255cfc0");
-equip_probe!(probe_cycle, "Cycle 0x1463b00");
+equip_probe!(probe_cycle, "VehicleEquipWrap 0x1463b00");
 equip_probe!(probe_7494e0, "0x7494e0");
 equip_probe!(probe_id_to_slot, "IdToSlot 0x749930");
 
@@ -2915,7 +2956,23 @@ fn note_action_found(hash: u32) {
 /// Combined value copies: one analog source per key set (0x2200 + index), fed
 /// 1.0 while ANY of its keys is held ([`feed_combos`]).
 static COMBOS: std::sync::Mutex<Vec<Vec<u32>>> = std::sync::Mutex::new(Vec::new());
-static COMBO_STATE: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+static COMBO_STATE: [AtomicU32; COMBOS_MAX] = [const { AtomicU32::new(0) }; COMBOS_MAX];
+/// Combined value copies at most: sources 0x2200..=0x22ff (the next free block after the keys' value
+/// copies, 0x2100 + virtual key). Up to 1.5 RC7 (and with `LARP_MIX_INPUTS=0`) 64 ([`COMBOS_RC7`]).
+const COMBOS_MAX: usize = 256;
+const COMBOS_RC7: usize = 64;
+
+/// How many combined value copies there may be: [`COMBOS_MAX`], or 64 as up to 1.5 RC7.
+///
+/// Issue #402 (LB and the d-pad of a controller dead with mouse and keyboard on): the shipped
+/// bindings.ini's action lines take 37 copies (one per key set) before the first mapping is patched, and every pad
+/// button or trigger entry that gets the keys as its second source takes one more for each
+/// different key set (the pad's own button is in it, `button_combo_source`). Past 64 each new one was
+/// given copy 0 (the first action line's keys, R) instead, so such an entry heard neither its keys
+/// nor its pad button (the second source is all a patched entry hears: 1.3 RC4).
+fn combos_cap() -> usize {
+    if crate::native::mix_inputs() { COMBOS_MAX } else { COMBOS_RC7 }
+}
 
 // The pads in the combos (larp-dilih: the pad kept under native input, from 1.3).
 
@@ -3007,14 +3064,53 @@ fn combo_source(keys: &[u32]) -> u32 {
 
 fn combo_of(vks: Vec<u32>) -> u32 {
     let mut combos = COMBOS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(i) = combos.iter().position(|c| *c == vks) {
-        return 0x2200 + i as u32;
+    match combo_slot(&mut combos, vks, combos_cap()) {
+        Some(i) => 0x2200 + i as u32,
+        None => {
+            static FULL: AtomicBool = AtomicBool::new(false);
+            if !FULL.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    max = combos.len(),
+                    "native input: no room for more key-and-pad sources; further pad entries get the first one's keys and not their pad button"
+                );
+            }
+            0x2200
+        }
     }
-    if combos.len() >= COMBO_STATE.len() {
-        return 0x2200;
+}
+
+/// The index of the combined copy of `vks` in `combos`, added if it is new and there is room under `cap`.
+fn combo_slot(combos: &mut Vec<Vec<u32>>, vks: Vec<u32>, cap: usize) -> Option<usize> {
+    if let Some(i) = combos.iter().position(|c| *c == vks) {
+        return Some(i);
+    }
+    if combos.len() >= cap.min(COMBOS_MAX) {
+        return None;
     }
     combos.push(vks);
-    0x2200 + (combos.len() - 1) as u32
+    Some(combos.len() - 1)
+}
+
+#[cfg(test)]
+#[test]
+fn key_and_pad_sources_have_room_for_every_pad_entry() {
+    // The shipped bindings.ini's 37 action lines first, then pad entries with their own key sets.
+    let mut combos: Vec<Vec<u32>> = Vec::new();
+    for k in 0..37u32 {
+        assert_eq!(combo_slot(&mut combos, vec![0x30 + k], COMBOS_MAX), Some(k as usize));
+    }
+    let pad_entries: Vec<Vec<u32>> = (0..120u32).map(|n| vec![0x41 + n % 26, PAD_BUTTON_VK | (1 << (n % 14))]).collect();
+    let mut rc7 = combos.clone();
+    for (n, vks) in pad_entries.iter().enumerate() {
+        let i = combo_slot(&mut combos, vks.clone(), COMBOS_MAX).expect("room with LARP_MIX_INPUTS");
+        assert_eq!(combos[i], *vks, "entry {n} gets its own keys and pad button");
+    }
+    // As 1.5 RC7 (LARP_MIX_INPUTS=0): the 28th new set found no room (combo_of gave it copy 0, R's).
+    let lost = pad_entries.iter().filter(|vks| combo_slot(&mut rc7, (*vks).clone(), COMBOS_RC7).is_none()).count();
+    assert_eq!(rc7.len(), 64);
+    assert!(lost > 0);
+    // A set already there is found again, full or not.
+    assert_eq!(combo_slot(&mut rc7, vec![0x30], COMBOS_RC7), Some(0));
 }
 
 fn feed_combos() {
@@ -3339,7 +3435,7 @@ fn source_name(s: u32) -> String {
         0x2004 => "wheelX".into(),
         0x2005 => "wheelY".into(),
         0x2100..=0x21ff => format!("val({:#x})", s - 0x2100),
-        0x2200..=0x223f => format!("combo{}", s - 0x2200),
+        0x2200..=0x22ff => format!("combo{}", s - 0x2200),
         0x0001..=0x00ff => format!("key{s:#x}"),
         NO_SOURCE => "-".into(),
         _ => format!("{s:#x}"),
@@ -6106,16 +6202,57 @@ fn camera_dump() {
 //     newly picked weapons dynamically and keep active index in sync.
 //   - Key 1 = Unarmed (WEAPON_UNARMED 0xa2719263).
 //   - Keys 2..9 & mouse wheel on foot = native equip via 0x5332f0.
+//   - #423: the inventory also holds weapons the player does not carry (a stowed long gun), and
+//     0x5332f0 does not refuse them. `LARP_WHEEL_CARRIED=1` (wheel) and `LARP_KEYS_CARRIED=1`
+//     (keys 2..9) offer only carried items: an occupant of one of the six body-slot records of
+//     comp 0x19, or a pocket item (allowed slots only hand slots 0/1). Both off by default.
 // ---------------------------------------------------------------------------
 mod weapon_slots {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{LazyLock, Mutex};
 
     const EQUIP_API: usize = 0x53_32f0;
     const EQUIP_API_ENTRY: [u8; 7] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53]; // push r15, r14, rsi, rdi, rbx
     const WEAPON_UNARMED: u32 = 0xa271_9263;
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    /// An inventory guid (the two 64-bit words of the SwissTable key).
+    type Guid = (u64, u64);
+    /// The six fixed body-slot records of comp 0x19, 0x28 bytes each from `+0x88`. Record `i` is
+    /// body slot `RECORD_SLOTS[i]` (0 main hand, 1 second hand, 2/3 sidearm, 9/10 long gun).
+    /// A record's first 8 bytes point at the occupant's item reference, whose first 16 bytes are
+    /// its inventory guid (null pointer or zero guid = empty).
+    const RECORDS_AT: u64 = 0x88;
+    const RECORD_SIZE: usize = 0x28;
+    const RECORD_SLOTS: [u32; 6] = [0, 1, 2, 3, 9, 10];
+    /// The title's slot-to-record table (32-bit entries, one a slot number, -1 none), checked once
+    /// against `RECORD_SLOTS`.
+    const SLOT_TO_RECORD: u64 = 0x670_ec90;
+
+    /// `LARP_WHEEL_CARRIED`: the on-foot mouse wheel steps only through carried items.
+    fn wheel_carried() -> bool {
+        static ON: LazyLock<bool> = LazyLock::new(|| {
+            let on = dilih_core::switch::on("LARP_WHEEL_CARRIED");
+            if on {
+                tracing::info!("native input: the mouse wheel offers only carried weapons (LARP_WHEEL_CARRIED)");
+            }
+            on
+        });
+        *ON
+    }
+
+    /// `LARP_KEYS_CARRIED`: keys 2..9 pick only carried items of their category.
+    fn keys_carried() -> bool {
+        static ON: LazyLock<bool> = LazyLock::new(|| {
+            let on = dilih_core::switch::on("LARP_KEYS_CARRIED");
+            if on {
+                tracing::info!("native input: keys 2-9 offer only carried weapons (LARP_KEYS_CARRIED)");
+            }
+            on
+        });
+        *ON
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     struct WeaponItem {
         guid_lo: u64,
         guid_hi: u64,
@@ -6131,6 +6268,9 @@ mod weapon_slots {
         is_firearm: bool,
         weapon_hash: u32,
         ammo_hash: u32,
+        /// A pocket item: its allowed slots are only hand slots (0 and/or 1), so it has no carry
+        /// position on the body and is always with the player (knife, flashlight, binoculars).
+        hand_only: bool,
     }
 
     impl WeaponItem {
@@ -6145,8 +6285,155 @@ mod weapon_slots {
                 is_firearm: false,
                 weapon_hash: WEAPON_UNARMED,
                 ammo_hash: 0,
+                hand_only: false,
             }
         }
+
+        const fn guid(&self) -> Guid {
+            (self.guid_lo, self.guid_hi)
+        }
+    }
+
+    /// The occupant guids of the six body-slot records: `raw` holds the records' bytes (from
+    /// comp 0x19 + `RECORDS_AT`), `read_guid` reads the 16-byte guid at an item reference.
+    fn record_occupants(raw: &[u8], read_guid: impl Fn(u64) -> Option<Guid>) -> [Option<Guid>; 6] {
+        std::array::from_fn(|i| {
+            let at = i * RECORD_SIZE;
+            if raw.len() < at + 8 {
+                return None;
+            }
+            let reference = rd_u64(raw, at);
+            if reference == 0 {
+                return None;
+            }
+            read_guid(reference).filter(|&(lo, hi)| lo != 0 || hi != 0)
+        })
+    }
+
+    /// The six records of the player's comp 0x19, read fresh (None: no player or unreadable).
+    fn read_occupants(base: u64) -> Option<[Option<Guid>; 6]> {
+        let comp19 = ecs_component(base, 0x19)?;
+        let raw = copy(comp19 + RECORDS_AT, 6 * RECORD_SIZE)?;
+        Some(record_occupants(&raw, |p| {
+            if hptr(p) {
+                copy(p, 16).map(|g| (rd_u64(&g, 0), rd_u64(&g, 8)))
+            } else {
+                None
+            }
+        }))
+    }
+
+    /// Once: the title's slot-to-record table against `RECORD_SLOTS` (a line either way).
+    fn check_record_table(base: u64) {
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if DONE.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let mut expected = [-1i32; 11];
+        for (record, &slot) in RECORD_SLOTS.iter().enumerate() {
+            expected[slot as usize] = record as i32;
+        }
+        match copy(base + SLOT_TO_RECORD, expected.len() * 4) {
+            Some(raw) => {
+                let got: Vec<i32> = (0..expected.len()).map(|i| rd_u32(&raw, i * 4) as i32).collect();
+                if got == expected {
+                    tracing::info!(slots = ?RECORD_SLOTS, "native input: weapon_slots body-slot records as expected");
+                } else {
+                    tracing::warn!(?got, ?expected, "native input: weapon_slots slot-to-record table differs; carried filter may be wrong");
+                }
+            }
+            None => tracing::warn!("native input: weapon_slots slot-to-record table unreadable"),
+        }
+    }
+
+    /// Carried: an occupant of one of the six records, or a pocket item.
+    fn is_carried(w: &WeaponItem, occupants: &[Option<Guid>; 6]) -> bool {
+        w.hand_only || occupants.iter().flatten().any(|&g| g == w.guid())
+    }
+
+    /// A ring entry: (key 1..=9, index in its bucket, item).
+    type RingEntry = (usize, usize, WeaponItem);
+
+    /// The wheel's ring with `LARP_WHEEL_CARRIED`: Unarmed, then the carried items in category
+    /// order (key 4's gadgets skipped as today unless nothing else is carried).
+    fn carried_ring(buckets: &[Vec<WeaponItem>; 8], occupants: &[Option<Guid>; 6]) -> Vec<RingEntry> {
+        let mut ring: Vec<RingEntry> = vec![(1, 0, WeaponItem::unarmed())];
+        for (bi, b) in buckets.iter().enumerate() {
+            let key = bi + 2;
+            if key == 4 {
+                continue;
+            }
+            ring.extend(b.iter().enumerate().filter(|(_, w)| is_carried(w, occupants)).map(|(ci, &w)| (key, ci, w)));
+        }
+        if ring.len() <= 1 {
+            ring.extend(buckets[2].iter().enumerate().filter(|(_, w)| is_carried(w, occupants)).map(|(ci, &w)| (4, ci, w)));
+        }
+        ring
+    }
+
+    /// The ring position of the held item (record 0); Unarmed (0) when empty or not in the ring.
+    fn ring_position(ring: &[RingEntry], held: Option<Guid>) -> usize {
+        held.and_then(|g| ring.iter().position(|(k, _, w)| *k != 1 && w.guid() == g)).unwrap_or(0)
+    }
+
+    /// From `cur`, one entry on in the notch's direction, asking `equip` for it; refused, the
+    /// next, for at most one lap (every entry but `cur`). The accepted position, or None.
+    fn step_ring(len: usize, cur: usize, forward: bool, mut equip: impl FnMut(usize) -> bool) -> Option<usize> {
+        (1..len).map(|n| if forward { (cur + n) % len } else { (cur + len - n) % len }).find(|&pos| equip(pos))
+    }
+
+    /// Keys 2..9 with `LARP_KEYS_CARRIED`: the bucket index a press equips, among the carried
+    /// entries only. Holding one of this bucket: the next carried one; else the cursor's if
+    /// carried, else the first carried. None: nothing of the bucket is carried.
+    fn pick_carried_in_bucket(b: &[WeaponItem], occupants: &[Option<Guid>; 6], cursor: usize) -> Option<usize> {
+        let carried: Vec<usize> = (0..b.len()).filter(|&i| is_carried(&b[i], occupants)).collect();
+        let first = *carried.first()?;
+        let held = occupants[0].and_then(|g| carried.iter().position(|&i| b[i].guid() == g));
+        Some(match held {
+            Some(at) => carried[(at + 1) % carried.len()],
+            None if carried.contains(&cursor) => cursor,
+            None => first,
+        })
+    }
+
+    /// The cached scan (every ~2 s) synced again when it is empty or does not know an occupant
+    /// of the records yet (a weapon just picked up).
+    fn sync_if_unknown(base: u64, occupants: &[Option<Guid>; 6]) {
+        let stale = {
+            let buckets = BUCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            buckets.iter().all(Vec::is_empty)
+                || occupants.iter().flatten().any(|&g| !buckets.iter().flatten().any(|w| w.guid() == g))
+        };
+        if stale {
+            sync_from_inventory(base);
+        }
+    }
+
+    fn ring_text(ring: &[RingEntry]) -> String {
+        ring.iter()
+            .map(|(k, _, w)| format!("{k}:{:#010x}:{:#018x}:{:#018x}", w.weapon_hash, w.guid_lo, w.guid_hi))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// A bucket for the log: hash:guid:carried (1/0) per entry.
+    fn bucket_text(b: &[WeaponItem], occupants: &[Option<Guid>; 6]) -> String {
+        b.iter()
+            .map(|w| format!("{:#010x}:{:#018x}:{:#018x}:{}", w.weapon_hash, w.guid_lo, w.guid_hi, u8::from(is_carried(w, occupants))))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn occupants_text(occupants: &[Option<Guid>; 6]) -> String {
+        occupants
+            .iter()
+            .zip(RECORD_SLOTS)
+            .map(|(o, slot)| match o {
+                Some((lo, hi)) => format!("s{slot}={lo:#018x}:{hi:#018x}"),
+                None => format!("s{slot}=-"),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -6182,6 +6469,8 @@ mod weapon_slots {
         ammo_hash: u32,
         all_slots: [u32; 6],
         all_slots_len: usize,
+        /// Every allowed slot is a hand slot (0 or 1): a pocket item.
+        hand_only: bool,
     }
 
     /// Checks whether a SwissTable inventory item (`item_ptr`) can be equipped in the active
@@ -6211,6 +6500,7 @@ mod weapon_slots {
             return None;
         }
         let mut has_hand_slot = false;
+        let mut hand_only = true;
         let mut holster_slot = 0u32;
         let mut all_slots = [0u32; 6];
         let mut all_slots_len = 0usize;
@@ -6230,6 +6520,7 @@ mod weapon_slots {
             }
             for k in 0..count as u64 {
                 let s = h32(arr + k * 4);
+                hand_only &= s <= 1;
                 if s == 0 {
                     has_hand_slot = true;
                 } else if holster_slot == 0 {
@@ -6277,6 +6568,7 @@ mod weapon_slots {
             ammo_hash,
             all_slots,
             all_slots_len,
+            hand_only,
         })
     }
 
@@ -6361,6 +6653,7 @@ mod weapon_slots {
                                 is_firearm: meta.is_firearm || meta.ammo_hash != 0,
                                 weapon_hash: meta.weapon_hash,
                                 ammo_hash: meta.ammo_hash,
+                                hand_only: meta.hand_only,
                             },
                             item_ptr,
                             meta,
@@ -6485,10 +6778,12 @@ mod weapon_slots {
         }
     }
 
-    fn call_equip(base: usize, item: WeaponItem) {
+    /// Equips `item` in the main hand (slot 0) through 0x5332f0: its return (non-zero = accepted),
+    /// None without the player's comp 0x19.
+    fn call_equip(base: usize, item: WeaponItem) -> Option<u32> {
         let Some(comp19) = ecs_component(base as u64, 0x19) else {
             tracing::warn!("native input: weapon_slots: no CPedEquippedWeapons (comp 0x19)");
-            return;
+            return None;
         };
         let mgr = comp19 + 0x10;
         let guid: [u64; 2] = [item.guid_lo, item.guid_hi];
@@ -6516,10 +6811,54 @@ mod weapon_slots {
             ret = format_args!("{ret:#x}"),
             "native input: weapon_slots called 0x5332f0"
         );
+        Some(ret)
+    }
+
+    /// `LARP_WHEEL_CARRIED`: one wheel notch. The six records read fresh, the ring of Unarmed and
+    /// the carried items built, the position taken from record 0, one entry stepped and equipped
+    /// in slot 0; refused (zero), the next entry, at most one lap. False: no ring (the notch goes on
+    /// to the game as without weapon slots).
+    fn cycle_carried(base: usize, notches: i32) -> bool {
+        let Some(occupants) = read_occupants(base as u64) else { return false };
+        check_record_table(base as u64);
+        sync_if_unknown(base as u64, &occupants);
+        let ring = {
+            let buckets = BUCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            carried_ring(&buckets, &occupants)
+        };
+        let cur = ring_position(&ring, occupants[0]);
+        tracing::debug!(
+            records = %occupants_text(&occupants),
+            cur,
+            ring = %ring_text(&ring),
+            notches,
+            "native input: weapon_slots carried ring"
+        );
+        if ring.len() <= 1 {
+            return false;
+        }
+        let mut tried = 0usize;
+        let accepted = step_ring(ring.len(), cur, notches > 0, |pos| {
+            tried += 1;
+            call_equip(base, ring[pos].2).is_some_and(|ret| ret != 0)
+        });
+        match accepted {
+            Some(pos) => {
+                let (key, sub, _) = ring[pos];
+                ACTIVE_KEY.store(key, Ordering::Relaxed);
+                if (2..=9).contains(&key) {
+                    BUCKET_CURSOR[key - 2].store(sub, Ordering::Relaxed);
+                }
+                tracing::info!(key, sub, from = cur, to = pos, total = ring.len(), tried, notches, "native input: weapon_slots wheel cycle (carried)");
+            }
+            None => tracing::info!(from = cur, total = ring.len(), tried, notches, "native input: weapon_slots wheel cycle (carried): every entry refused"),
+        }
+        true
     }
 
     /// Cycles equipped weapon on foot using mouse wheel notches (+up / -down).
-    /// Walks a flat ring of `[Unarmed, ...all items across buckets 2..=9]`.
+    /// Walks a flat ring of `[Unarmed, ...all items across buckets 2..=9]`
+    /// (`LARP_WHEEL_CARRIED`: only the carried ones, see [`cycle_carried`]).
     pub fn cycle(notches: i32) -> bool {
         if !INSTALLED.load(Ordering::Acquire) || notches == 0 {
             return false;
@@ -6527,6 +6866,9 @@ mod weapon_slots {
         let base = BASE.load(Ordering::Relaxed);
         if base == 0 {
             return false;
+        }
+        if wheel_carried() {
+            return cycle_carried(base, notches);
         }
         {
             let empty = BUCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().all(Vec::is_empty);
@@ -6620,7 +6962,26 @@ mod weapon_slots {
                         sync_from_inventory(base as u64);
                     }
                 }
-                let picked = {
+                let picked = if keys_carried() {
+                    // LARP_KEYS_CARRIED: only the carried items of the bucket (records read fresh).
+                    read_occupants(base as u64).and_then(|occupants| {
+                        sync_if_unknown(base as u64, &occupants);
+                        let buckets = BUCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let b = &buckets[bi];
+                        let cur = BUCKET_CURSOR[bi].load(Ordering::Relaxed);
+                        let next = pick_carried_in_bucket(b, &occupants, cur);
+                        tracing::debug!(
+                            key = key_num,
+                            records = %occupants_text(&occupants),
+                            bucket = %bucket_text(b, &occupants),
+                            ?next,
+                            "native input: weapon_slots key (carried)"
+                        );
+                        let next = next?;
+                        BUCKET_CURSOR[bi].store(next, Ordering::Relaxed);
+                        Some((b[next], next, b.len()))
+                    })
+                } else {
                     let buckets = BUCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let b = &buckets[bi];
                     if b.is_empty() {
@@ -6681,8 +7042,16 @@ mod weapon_slots {
                 }
             }
         }
+        let occupants = read_occupants(base);
+        match &occupants {
+            Some(o) => out.push(format!("\n== BODY-SLOT RECORDS (comp 0x19 + 0x88, slot=guid) ==\n  {}", occupants_text(o))),
+            None => out.push("\n== BODY-SLOT RECORDS: unreadable ==".into()),
+        }
         {
             let buckets = BUCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(o) = &occupants {
+                out.push(format!("  wheel ring if carried only (LARP_WHEEL_CARRIED): {}", ring_text(&carried_ring(&buckets, o))));
+            }
             out.push("\n== CATEGORY WEAPON BUCKETS (key 1 = Unarmed; repeated press cycles items in bucket) ==".into());
             for (bi, b) in buckets.iter().enumerate() {
                 if b.is_empty() {
@@ -6690,9 +7059,10 @@ mod weapon_slots {
                 }
                 out.push(format!("  key {} ({} item(s)):", bi + 2, b.len()));
                 for (ci, w) in b.iter().enumerate() {
+                    let carried = occupants.as_ref().map(|o| is_carried(w, o));
                     out.push(format!(
-                        "    [{ci}] whash={:#010x} firearm={} pslot={} ammo={:#010x} guid={:#018x}:{:#018x}",
-                        w.weapon_hash, w.is_firearm, w.primary_slot, w.ammo_hash, w.guid_lo, w.guid_hi
+                        "    [{ci}] whash={:#010x} firearm={} pslot={} ammo={:#010x} pocket={} carried={carried:?} guid={:#018x}:{:#018x}",
+                        w.weapon_hash, w.is_firearm, w.primary_slot, w.ammo_hash, w.hand_only, w.guid_lo, w.guid_hi
                     ));
                 }
             }
@@ -6701,6 +7071,158 @@ mod weapon_slots {
         match std::fs::write(&path, out.join("\n")) {
             Ok(()) => tracing::info!(path = %path.display(), lines = out.len(), "native input: inventory dump written"),
             Err(e) => tracing::warn!(error = %e, "native input: inventory dump not written"),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn item(guid_hi: u64, cat_key: u8, hand_only: bool) -> WeaponItem {
+            WeaponItem {
+                guid_lo: 0x10,
+                guid_hi,
+                hash: 0,
+                slot: 0,
+                cat_key,
+                primary_slot: 0,
+                is_firearm: cat_key != 2 && cat_key != 4,
+                weapon_hash: 0x1000 + guid_hi as u32,
+                ammo_hash: 0,
+                hand_only,
+            }
+        }
+
+        fn buckets(items: &[WeaponItem]) -> [Vec<WeaponItem>; 8] {
+            let mut b: [Vec<WeaponItem>; 8] = Default::default();
+            for w in items {
+                b[(w.cat_key - 2) as usize].push(*w);
+            }
+            b
+        }
+
+        fn occ(held: Option<&WeaponItem>, others: &[(usize, &WeaponItem)]) -> [Option<Guid>; 6] {
+            let mut o = [None; 6];
+            o[0] = held.map(WeaponItem::guid);
+            for (record, w) in others {
+                o[*record] = Some(w.guid());
+            }
+            o
+        }
+
+        fn guids(ring: &[RingEntry]) -> Vec<u64> {
+            ring.iter().map(|(_, _, w)| w.guid_hi).collect()
+        }
+
+        // Knife (pocket, key 2), pistol held (key 3), revolver holstered (key 3), binoculars (pocket
+        // gadget, key 4), rifle on the back (key 5), shotgun stowed (key 5), stowed sidearm (key 3).
+        fn kit() -> (WeaponItem, WeaponItem, WeaponItem, WeaponItem, WeaponItem, WeaponItem, WeaponItem) {
+            (item(1, 2, true), item(2, 3, false), item(3, 3, false), item(4, 4, true), item(5, 5, false), item(6, 5, false), item(7, 3, false))
+        }
+
+        #[test]
+        fn records_give_their_occupants() {
+            let mut raw = vec![0u8; 6 * RECORD_SIZE];
+            let put = |raw: &mut Vec<u8>, record: usize, p: u64| raw[record * RECORD_SIZE..][..8].copy_from_slice(&p.to_le_bytes());
+            put(&mut raw, 0, 0x1_0000);
+            put(&mut raw, 3, 0x3_0000); // points at a zero guid: empty
+            put(&mut raw, 4, 0x4_0000);
+            // the second pointer (+0x08) is ignored
+            raw[RECORD_SIZE + 8..][..8].copy_from_slice(&0x9_0000u64.to_le_bytes());
+            let read = |p: u64| match p {
+                0x1_0000 => Some((1, 2)),
+                0x3_0000 => Some((0, 0)),
+                0x4_0000 => Some((5, 6)),
+                0x9_0000 => Some((9, 9)),
+                _ => None,
+            };
+            assert_eq!(record_occupants(&raw, read), [Some((1, 2)), None, None, None, Some((5, 6)), None]);
+            assert_eq!(record_occupants(&raw[..RECORD_SIZE], read), [Some((1, 2)), None, None, None, None, None]);
+        }
+
+        #[test]
+        fn ring_is_unarmed_then_carried_items_in_category_order() {
+            let (knife, pistol, revolver, binoculars, rifle, shotgun, stowed_pistol) = kit();
+            let b = buckets(&[knife, pistol, revolver, stowed_pistol, binoculars, rifle, shotgun]);
+            let o = occ(Some(&pistol), &[(2, &revolver), (4, &rifle)]);
+            let ring = carried_ring(&b, &o);
+            // Unarmed, knife (pocket), pistol, revolver, rifle; no binoculars (key 4), no stowed guns.
+            assert_eq!(guids(&ring), vec![0, 1, 2, 3, 5]);
+            assert_eq!(ring[0].0, 1);
+            assert_eq!(ring_position(&ring, o[0]), 2);
+            assert!(!is_carried(&shotgun, &o) && !is_carried(&stowed_pistol, &o));
+            assert!(is_carried(&binoculars, &o));
+        }
+
+        #[test]
+        fn ring_falls_back_to_gadgets_only_when_nothing_else_is_carried() {
+            let (_, _, _, binoculars, _, shotgun, _) = kit();
+            let ring = carried_ring(&buckets(&[binoculars, shotgun]), &[None; 6]);
+            assert_eq!(guids(&ring), vec![0, 4]);
+            assert_eq!(ring[1].0, 4);
+            // Nothing carried at all: Unarmed only.
+            assert_eq!(carried_ring(&buckets(&[shotgun]), &[None; 6]).len(), 1);
+        }
+
+        #[test]
+        fn position_is_unarmed_when_record_0_is_empty_or_unknown() {
+            let (knife, pistol, ..) = kit();
+            let ring = carried_ring(&buckets(&[knife, pistol]), &occ(Some(&pistol), &[]));
+            assert_eq!(ring_position(&ring, None), 0);
+            assert_eq!(ring_position(&ring, Some((0x10, 99))), 0);
+            assert_eq!(ring_position(&ring, Some(knife.guid())), 1);
+        }
+
+        #[test]
+        fn step_wraps_both_ways() {
+            let mut asked = Vec::new();
+            assert_eq!(step_ring(4, 3, true, |p| { asked.push(p); true }), Some(0));
+            assert_eq!(step_ring(4, 0, false, |p| { asked.push(p); true }), Some(3));
+            assert_eq!(asked, vec![0, 3]);
+        }
+
+        #[test]
+        fn step_skips_refused_entries_and_stops_after_one_lap() {
+            let mut asked = Vec::new();
+            assert_eq!(step_ring(5, 1, true, |p| { asked.push(p); p == 4 }), Some(4));
+            assert_eq!(asked, vec![2, 3, 4]);
+            asked.clear();
+            assert_eq!(step_ring(5, 1, false, |p| { asked.push(p); false }), None);
+            assert_eq!(asked, vec![0, 4, 3, 2]); // every entry once, never the current one
+            assert_eq!(step_ring(1, 0, true, |_| true), None);
+        }
+
+        #[test]
+        fn wheel_notch_skips_a_refused_carried_item() {
+            let (knife, pistol, revolver, _, rifle, shotgun, _) = kit();
+            let b = buckets(&[knife, pistol, revolver, rifle, shotgun]);
+            let o = occ(Some(&revolver), &[(2, &pistol), (5, &rifle)]);
+            let ring = carried_ring(&b, &o);
+            let cur = ring_position(&ring, o[0]);
+            // The title refuses the rifle (say, swimming): the notch lands on Unarmed after it.
+            let to = step_ring(ring.len(), cur, true, |p| ring[p].2.guid() != rifle.guid()).unwrap();
+            assert_eq!(ring[to].0, 1);
+            // Down from the revolver: the pistol.
+            let to = step_ring(ring.len(), cur, false, |_| true).unwrap();
+            assert_eq!(ring[to].2.guid(), pistol.guid());
+        }
+
+        #[test]
+        fn keys_pick_only_carried_items_of_their_bucket() {
+            let (_, pistol, revolver, _, rifle, shotgun, stowed_pistol) = kit();
+            let sidearms = [pistol, revolver, stowed_pistol];
+            // Holding the pistol, revolver holstered: key 3 goes pistol -> revolver -> pistol.
+            let o = occ(Some(&pistol), &[(3, &revolver)]);
+            assert_eq!(pick_carried_in_bucket(&sidearms, &o, 0), Some(1));
+            let o = occ(Some(&revolver), &[(2, &pistol)]);
+            assert_eq!(pick_carried_in_bucket(&sidearms, &o, 1), Some(0));
+            // Holding something else: the cursor's if carried, else the first carried.
+            let o = occ(Some(&rifle), &[(3, &revolver)]);
+            assert_eq!(pick_carried_in_bucket(&sidearms, &o, 1), Some(1));
+            assert_eq!(pick_carried_in_bucket(&sidearms, &o, 2), Some(1));
+            // Only a stowed long gun in the bucket: nothing.
+            assert_eq!(pick_carried_in_bucket(&[shotgun], &o, 0), None);
+            assert_eq!(pick_carried_in_bucket(&[], &o, 0), None);
         }
     }
 }

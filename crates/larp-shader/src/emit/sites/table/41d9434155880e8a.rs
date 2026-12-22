@@ -3,19 +3,19 @@
 // ray-traced reflections' V-buffer without the far structure: the walks of
 // 6d7fe7745ab9c6d8's sites 1, 3 and 6, in other registers. By the uniform root constant s6
 // one of two queries of the view at table +0x80 (s6 2, site 0, mask 0xc5; else site 1, mask
-// 0xd5: s40, the readfirstlane at 0x46c of the mask chosen at 0x430, which the walks shift
+// 0xd5: s40, the first-lane read at 0x46c of the mask chosen at 0x430, which the walks shift
 // left 24 and test against the instance's +48, 0xed8 and 0x2698), whose lanes meet again at
 // 0x39a8; then, on the lanes of 0x4c54, a query of the view at table +0xe0 (site 2). Sites
 // 0 and 1 cull back faces (the cull multiplier folded into the triangle test is 1: 0x1050,
 // 0x2810) and are closest-hit searches whose bodies, for each non-opaque candidate, run the
-// title's alpha test (its records, a texture sample, and readfirstlane loops that serve one
+// title's alpha test (its records, a texture sample, and first-lane read loops that serve one
 // texture a pass) and commit where alpha is at least 0.1 (the decision v69 all ones).
 // Whether a candidate is opaque is the console's own test, with no ray flag over it: the
-// instance's flags bits 2 and 3 (`v_and_b32 .., s12, .. src1_sel:BYTE_3`, s12 = 12) put
-// into bits 4 and 5 (`v_bfi_b32 .., 60, ..`), or'd with the triangle's +48 bit 0 and
-// compared with 1 (`v_and_or_b32 .., 1, ..` and `v_cmpx_ne_u32 exec, 1, ..`: the lanes left
-// run the body at C): s_mov s12 0x1014, 0x27d4; the flags' and 0x1048, 0x2808; bfi 0x1064,
-// 0x2824; and_or 0x1134, 0x28f4; cmpx 0x115c, 0x291c. A triangle is taken at 0 <= t < t max
+// instance's flags bits 2 and 3 (taken from the flags' top byte with the mask 12) put
+// into bits 4 and 5, or'd with the triangle's +48 bit 0 and compared with 1 (the lanes
+// whose result is not 1 run the body at C): the mask is set at 0x1014 and 0x27d4, the
+// flags masked at 0x1048 and 0x2808, moved at 0x1064 and 0x2824, or'd at 0x1134 and
+// 0x28f4, and compared at 0x115c and 0x291c. A triangle is taken at 0 <= t < t max
 // (0x10e4 and 0x10f4, 0x28a4 and 0x28b4): t min 0. Each walk counts its passes in a scalar
 // from 0 and sets a flag to all ones where the count reaches the constant buffer's cap
 // (s63, +0x1ac): the query has no cap, the flag is 0. After each of sites 0 and 1 the code

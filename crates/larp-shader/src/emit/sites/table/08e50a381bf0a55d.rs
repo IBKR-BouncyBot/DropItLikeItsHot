@@ -3,10 +3,10 @@
 // walked by the whole wave together, the bottom level per lane): 0fa0a1fcb90a8d21's queries in
 // other registers and views. By the uniform root constant s6 (s13, 0x44) one of two copies of
 // the first query of the view at table +0x80 (site 0 when s6 is 2, else site 1: the branch at
-// 0x684 to 0x1f1c), with the mask s12, the readfirstlane at 0x46c of the choice at 0x430 (0xc5
+// 0x684 to 0x1f1c), with the mask s12, the first-lane read at 0x46c of the choice at 0x430 (0xc5
 // when s6 is 2, else 0xd5); then, on the lanes of 0x5604, a query of the view at table +0xe0
 // (site 2). Sites 0 and 1 cull back faces and run the same alpha-test bodies as 0fa0's (the
-// non-opaque candidates of the cmpx at 0x12d0 and 0x2b68), with the same first-lane buffer
+// non-opaque candidates of the lane compare at 0x12d0 and 0x2b68), with the same first-lane buffer
 // loads, and the same reads after X. The third walk culls nothing, takes every triangle as not
 // opaque, keeps the nearest front face's t, and a back face commits.
 Entry {

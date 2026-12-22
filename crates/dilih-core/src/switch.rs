@@ -270,7 +270,10 @@ fn not_a_word(name: &str, value: &OsStr) -> String {
 // The name is written in two parts so that the checks that hold every quoted
 // switch name in the sources to the registry (tests/sources.rs, the launcher's
 // tests) do not take it for a switch.
-pub const REMOVED: [(&str, &str); 1] = [(concat!("LARP_", "RT_CLARITY"), "RT clarity was removed; the game's own denoisers are used")];
+pub const REMOVED: [(&str, &str); 2] = [
+    (concat!("LARP_", "RT_CLARITY"), "RT clarity was removed; the game's own denoisers are used"),
+    (concat!("LARP_", "FOG_TILE_BOUNDS"), "the fog tile fix is left out of this build while it is rewritten; the switch does nothing"),
+];
 
 /// At the start of a run: one warning for each switch set to a value that is
 /// not one it takes ([`odd_value`]). The reading does not change. And one

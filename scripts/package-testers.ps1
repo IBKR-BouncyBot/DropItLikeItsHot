@@ -1,11 +1,11 @@
 ﻿# The tester package of dilih-stable (larp-dilih before 1.4), in one command (from DILIH's scripts\package-testers.ps1).
 # Its layout since 1.4 (scripts\package-layout.ps1, owner: "remove all the fat"): dilih-stable.exe (the launcher),
 # README.txt (package\README.txt), CHANGELOG.md, CREDITS.md and LICENSE at the top; guides\ (package\guides: the user
-# guides); data\7952987A\settings.ini (package\data: the default settings a new user folder is made from; no saves);
-# bin\ with larp.exe, larp-avx2.exe (the same larp for processors with AVX2, x86-64-v3; the launcher picks) and its runtime, bindings.ini (mouse and keyboard's keys since 1.4: the default layout), BUILD.txt
+# guides); no data\ folder (#427: the player's saves and settings live in the install's data\, which no package may replace);
+# bin\ with defaults\7952987A\settings.ini (package\bin\defaults: the default settings, copied to data\ at the first start), larp.exe, larp-avx2.exe (the same larp for processors with AVX2, x86-64-v3; the launcher picks) and its runtime, bindings.ini (mouse and keyboard's keys since 1.4: the default layout), BUILD.txt
 # (commit, date, what is in it), SOURCE-OFFER.txt (GPL-3.0 section 6(b): no source in the package) and licenses\
 # (package\bin\licenses: the runtime's licence texts, SOURCES.txt says from where). The saves, settings and cache live in
-# %LOCALAPPDATA%\dilih-stable, never in the package. CNF's no-launcher scripts (configure.cmd, series-x.cmd, series-s.cmd,
+# the install's data\ and cache\, never in the package. CNF's no-launcher scripts (configure.cmd, series-x.cmd, series-s.cmd,
 # options.ini) and HOW-TO-PLAY.txt were dropped in 1.4.
 # It goes into a folder outside the repository and its .zip, with SHA256SUMS.txt (the zip's SHA-256, in
 # sha256sum's format) beside them; nothing is uploaded. Upload SHA256SUMS.txt with the zip: the launcher's Update to

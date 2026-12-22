@@ -123,6 +123,7 @@ mod lower;
 mod made;
 mod meshprune;
 pub(crate) mod ops;
+pub(crate) mod ordered_entry;
 pub(crate) mod patterns;
 mod own_bits;
 mod postfx;
@@ -411,6 +412,50 @@ pub fn bvh_fences() -> bool {
     amd_switch(&ASKED, "LARP_BVH_FENCES")
 }
 
+/// What `LARP_GLC_COHERENT` asks for ([`glc_coherent`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlcCoherent {
+    /// Unset, `0` or anything else: no view is declared globally coherent.
+    Off,
+    /// `1`: the writable views the console's code reaches with `glc` or `dlc` on a load or a
+    /// store, or `dlc` on an atomic.
+    On,
+    /// `atomics`: those of `1`, and the views of atomics with `glc` (that return the value from
+    /// before).
+    Atomics,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_GLC_COHERENT: std::cell::Cell<Option<GlcCoherent>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_GLC_COHERENT` (off by default): every UAV handle of a view the console's code reaches
+/// with the `glc` or `dlc` cache bit (GFX10: the access goes past the compute unit's L0, `dlc`
+/// past the shared L1, to the L2 every compute unit sees) is declared `globallycoherent`, so the
+/// host driver keeps device-wide coherence on it as the console's caches did for the waves of
+/// one dispatch that hand data to each other through memory (`lower::coherent`). For AMD cards
+/// that remove the device or hang around ray-tracing structure builds (#442, #444). Part of the
+/// translation: the shader cache keys on it.
+pub fn glc_coherent() -> GlcCoherent {
+    #[cfg(test)]
+    if let Some(v) = TEST_GLC_COHERENT.get() {
+        return v;
+    }
+    static MODE: std::sync::OnceLock<GlcCoherent> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match dilih_core::env::var("LARP_GLC_COHERENT").ok().as_deref().map(str::trim) {
+        Some("1") => GlcCoherent::On,
+        Some("atomics") => GlcCoherent::Atomics,
+        _ => GlcCoherent::Off,
+    })
+}
+
+/// The views the last program translated on this thread declared globally coherent
+/// (`LARP_GLC_COHERENT`): read right after [`translate`], on the same thread.
+pub fn last_coherent_views() -> u32 {
+    lower::coherent::last_views()
+}
+
 /// `LARP_HEAP_FIRST_LANE`: in a pixel program, a descriptor heap index that is neither a constant
 /// nor `NonUniformResourceIndex` is taken from the first lane (`waveReadLaneFirst`) before the
 /// heap clamp (`shader::Shader::heap_handle`). A table's descriptor is read with
@@ -442,6 +487,97 @@ pub fn heap_first_lane() -> bool {
 pub fn amd_keep_latches() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     amd_switch(&ASKED, "LARP_AMD_KEEP_LATCHES")
+}
+
+/// `LARP_AMD_LIVE_QUADS` (off unless set): pixel programs whose killed lanes go on with their
+/// quad ([`structure::live_quad_sources`]) keep that form on an AMD card under Windows, where
+/// `LARP_NO_LIVE_QUADS` unset would take them to the form whose killed lanes leave at the kill
+/// (whose derivatives beside a killed pixel differ: coarse blocks at alpha-tested edges,
+/// #376), and the parts asked make that form safe for AMD's compiler (the device losses of
+/// #286 and an outside fork's RX 6000 runs):
+///
+/// - `heap`: the pixel heap index `LARP_HEAP_FIRST_LANE` reads for the wave is read from the
+///   first lane that is no helper ([`AmdLiveQuads::heap`]).
+/// - `demote`: the killed lanes of a quad with a live lane become helpers at the kill
+///   ([`AmdLiveQuads::demote`]).
+/// - `leave`: those lanes leave where the console takes them out of EXEC for good, the end of
+///   whole-quad mode ([`AmdLiveQuads::leave`]).
+///
+/// Words: unset, empty, `0`, `off`, `none`, `false`, `no`: off (the translation as before);
+/// `1`, `on`, `all`, `true`, `yes`: every part; else a comma list of parts (`heap`, `demote`,
+/// `leave`; `form` for the form alone), any case. A list with an entry that is no part reads
+/// as off. Set, it applies on any card (the form is every other card's already); an explicit
+/// `LARP_NO_LIVE_QUADS` still decides which programs leave at the kill. Part of the
+/// translation: in [`crate::SWITCHES`] (the shader cache's key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct AmdLiveQuads {
+    /// The switch is set to something that is no off word: `LARP_NO_LIVE_QUADS` unset takes
+    /// no program on an AMD host.
+    pub on: bool,
+    /// The heap index of a live-quad pixel program read from the first live lane.
+    pub heap: bool,
+    /// Killed lanes of a live quad demoted to helpers at the kill.
+    pub demote: bool,
+    /// Killed lanes of a live quad leave at the end of whole-quad mode.
+    pub leave: bool,
+}
+
+/// [`AmdLiveQuads`] of a `LARP_AMD_LIVE_QUADS` value.
+fn read_amd_live_quads(value: Option<&str>) -> AmdLiveQuads {
+    let word = value.map(str::trim).unwrap_or_default().to_ascii_lowercase();
+    if word.is_empty() || NO_LIVE_QUADS_NONE.contains(&word.as_str()) {
+        return AmdLiveQuads::default();
+    }
+    if NO_LIVE_QUADS_ALL.contains(&word.as_str()) {
+        return AmdLiveQuads { on: true, heap: true, demote: true, leave: true };
+    }
+    let mut asked = AmdLiveQuads { on: true, ..AmdLiveQuads::default() };
+    for part in word.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part {
+            "heap" => asked.heap = true,
+            "demote" => asked.demote = true,
+            "leave" => asked.leave = true,
+            "form" => {}
+            _ => return AmdLiveQuads::default(),
+        }
+    }
+    asked
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`amd_live_quads`] as given, not as the environment says.
+    pub(crate) static TEST_AMD_LIVE_QUADS: std::cell::Cell<Option<AmdLiveQuads>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_AMD_LIVE_QUADS` as the environment says it ([`AmdLiveQuads`]), read once.
+pub(crate) fn amd_live_quads() -> AmdLiveQuads {
+    #[cfg(test)]
+    if let Some(asked) = TEST_AMD_LIVE_QUADS.get() {
+        return asked;
+    }
+    static ASKED: std::sync::OnceLock<AmdLiveQuads> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| read_amd_live_quads(dilih_core::env::var("LARP_AMD_LIVE_QUADS").ok().as_deref()))
+}
+
+#[cfg(test)]
+#[test]
+fn amd_live_quads_reads_its_words_and_parts() {
+    let all = AmdLiveQuads { on: true, heap: true, demote: true, leave: true };
+    for off in [None, Some(""), Some(" 0 "), Some("off"), Some("NONE"), Some("false"), Some("no")] {
+        assert_eq!(read_amd_live_quads(off), AmdLiveQuads::default(), "{off:?}");
+    }
+    for on in ["1", "on", " ALL ", "true", "yes", "heap,demote,leave", "leave , Heap,demote"] {
+        assert_eq!(read_amd_live_quads(Some(on)), all, "{on}");
+    }
+    let only = |heap, demote, leave| AmdLiveQuads { on: true, heap, demote, leave };
+    assert_eq!(read_amd_live_quads(Some("heap")), only(true, false, false));
+    assert_eq!(read_amd_live_quads(Some("demote")), only(false, true, false));
+    assert_eq!(read_amd_live_quads(Some("heap,leave")), only(true, false, true));
+    assert_eq!(read_amd_live_quads(Some("form")), only(false, false, false));
+    // An entry that is no part: as unset, nothing changes.
+    assert_eq!(read_amd_live_quads(Some("heap,2")), AmdLiveQuads::default());
+    assert_eq!(read_amd_live_quads(Some("7")), AmdLiveQuads::default());
 }
 
 #[cfg(test)]
@@ -905,7 +1041,7 @@ fn translate_for_host(container: &[u8]) -> Result<HostShader, ShaderError> {
         && let Ok(native) = translated_program(&c)
     {
         let _hash = by_hash::enter_hash(by_hash::hash(&c));
-        if ops::any(&native.code)
+        if (ops::any(&native.code) || ordered_entry::sgpr(&native).is_some())
             && let Ok(shader) = ops::without(|| translate_with_ops(container))
         {
             eprintln!("NATIVE-OPS {:016x}: translated without its operations: with them it does not translate", by_hash::hash(&c));
@@ -1130,8 +1266,9 @@ impl NoLiveQuads {
         }
     }
 
-    /// The start's line: which form the pixel programs with live-quad kills get, and why.
-    fn said(&self, vendor: u32, wine: bool) -> String {
+    /// The start's line: which form the pixel programs with live-quad kills get, and why;
+    /// `amd_live`: `LARP_AMD_LIVE_QUADS` is on ([`AmdLiveQuads::on`]).
+    fn said(&self, vendor: u32, wine: bool, amd_live: bool) -> String {
         let card = match vendor {
             AMD => "an AMD card",
             0x10DE => "an NVIDIA card",
@@ -1141,6 +1278,9 @@ impl NoLiveQuads {
         let leave = "killed pixels leave at the kill, not with their quad";
         let stay = "killed pixels go on with their quad";
         match self {
+            NoLiveQuads::ByHost if live_quads_host_for(vendor, wine) && amd_live => {
+                format!("{stay} (LARP_AMD_LIVE_QUADS on an AMD card; LARP_NO_LIVE_QUADS=1 for the other form)")
+            }
             NoLiveQuads::ByHost if live_quads_host_for(vendor, wine) => {
                 format!("{leave} (default on AMD cards under Windows; LARP_NO_LIVE_QUADS=0 turns it off)")
             }
@@ -1177,13 +1317,13 @@ pub fn no_live_quads_unread() -> &'static [String] {
 /// cache's key: `all`, a list of hashes, or nothing (no program taken). The host's vendor is
 /// read at each call ([`set_host_vendor`], when the host device is made), not kept.
 pub fn no_live_quads_key() -> Option<String> {
-    no_live_quads().key(live_quads_host())
+    no_live_quads().key(leave_by_host())
 }
 
 /// The line for the log at start: which form pixel programs with live-quad kills are
 /// translated in on this host, and why (the vendor's default or the switch).
 pub fn no_live_quads_said() -> String {
-    no_live_quads().said(HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed), on_wine())
+    no_live_quads().said(HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed), on_wine(), amd_live_quads().on)
 }
 
 /// The host [`NoLiveQuads::ByHost`] takes programs on: an AMD card under Windows only, as
@@ -1196,6 +1336,12 @@ fn live_quads_host_for(vendor: u32, wine: bool) -> bool {
 
 fn live_quads_host() -> bool {
     live_quads_host_for(HOST_VENDOR.load(std::sync::atomic::Ordering::Relaxed), on_wine())
+}
+
+/// Whether [`NoLiveQuads::ByHost`] takes this host's programs: an AMD card under Windows
+/// ([`live_quads_host`]), unless `LARP_AMD_LIVE_QUADS` keeps them in the live-quad form.
+fn leave_by_host() -> bool {
+    live_quads_host() && !amd_live_quads().on
 }
 
 /// Whether pixel program `p` (hash `hash`) goes straight to the form with killed lanes leaving
@@ -1220,16 +1366,34 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
         // Whole-quad mode is a pixel program's: no other stage has a kill that goes on.
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
-    if leaves_at_kills_first(no_live_quads(), live_quads_host(), || by_hash::hash(c), p) {
+    if leaves_at_kills_first(no_live_quads(), leave_by_host(), || by_hash::hash(c), p) {
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
-    match translate_structured(c, native, p) {
+    match translate_live_quads(c, native, p) {
         Err(e) if !structure::live_quad_sources(p).is_empty() => {
             FELL_BACK.with(|f| f.set(Some(e)));
             structure::without_live_quads(|| translate_structured(c, native, p))
         }
         r => r,
     }
+}
+
+/// [`translate_structured`] of a pixel program in the form whose killed lanes go on with their
+/// quad. With `LARP_AMD_LIVE_QUADS`'s `heap` part ([`AmdLiveQuads::heap`]) and a live-quad
+/// kill ([`structure::live_quad_sources`]), its heap indices read for the wave are read from
+/// the first live lane ([`lower::live_lane_heap`]); a program that comes out so with no
+/// `discard` is translated again without it: an outside fork's RX 6800 driver (`amdxc64`)
+/// crashed making pipelines with `isHelperLane` and no `discard`, and without a discard the
+/// only helpers are lanes outside the primitive, which read nothing for the wave.
+fn translate_live_quads(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
+    if !amd_live_quads().heap || structure::live_quad_sources(p).is_empty() {
+        return translate_structured(c, native, p);
+    }
+    let (r, read, discards) = lower::with_live_lane_heap(|| translate_structured(c, native, p));
+    if read && !discards {
+        return translate_structured(c, native, p);
+    }
+    r
 }
 
 thread_local! {
@@ -1434,6 +1598,7 @@ fn emit_forms(
     // (what an earlier program's lowering on this thread left behind)
     lower::take_needs();
     lower::take_live_quads();
+    lower::coherent::reset();
     APPROXIMATE.set(false);
     // the rules of this one program, for every form of it tried below
     let _rules = by_hash::enter(by_hash::rules(c));
@@ -2364,7 +2529,12 @@ mod no_live_quads_tests {
 
     #[test]
     fn the_start_line_says_which_form_and_why() {
-        let said = |value: Option<&str>, vendor: u32, wine: bool| parse(value).said(vendor, wine);
+        let said = |value: Option<&str>, vendor: u32, wine: bool| parse(value).said(vendor, wine, false);
+        // `LARP_AMD_LIVE_QUADS` on: an AMD card keeps the live-quad form unless this switch says.
+        let kept = parse(None).said(AMD, false, true);
+        assert!(kept.contains("go on with their quad (LARP_AMD_LIVE_QUADS"), "{kept}");
+        assert!(parse(Some("1")).said(AMD, false, true).contains("leave at the kill"));
+        assert!(parse(None).said(NVIDIA, false, true).contains("default on an NVIDIA card"));
         let amd = said(None, AMD, false);
         assert!(amd.contains("leave at the kill") && amd.contains("default on AMD"), "{amd}");
         let nv = said(None, NVIDIA, false);

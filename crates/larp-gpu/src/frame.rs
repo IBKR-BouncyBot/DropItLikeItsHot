@@ -39,16 +39,37 @@ static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 /// microseconds (0: none).
 static RATE_FLOOR_US: AtomicU64 = AtomicU64::new(0);
 
-/// `LARP_RATE_FLOOR=1` (off by default): the clock never ticks faster than
-/// the title's frame-rate cap (settings.ini `frame_rate`, the least step of
-/// its game clock). At a cap of 40 the title can still ask for a sixtieth,
-/// and in light scenes frames then come at 60 a second with game steps of
-/// a fortieth: the game runs 1.5 times too fast. A longer interval asked
-/// (a 30 a second cutscene at a cap of 60) is kept. Ported from funk-larp
-/// c705f19 (finn, GPL-3.0).
+/// `LARP_RATE_FLOOR` (on by default since rc8's pacing rework; `=0` restores
+/// the clock as it was): the clock never ticks faster than the frame-rate cap
+/// the title is given (`frame_rate`, given at each apply of its settings).
+///
+/// The title takes its interval from its 60 Hz table (we report one 60 Hz
+/// mode), the multiple being `60 / cap` rounded down: at a cap that does not
+/// divide 60 (40, 45, 50) it asks for a sixtieth. Its own frame-rate limiter
+/// on the game thread is live and still holds the game's frames to the cap
+/// (25 ms apart at 40, on average), so the game does not run fast; but two
+/// clocks then pace one frame: the limiter at the cap, and the flip wait
+/// before each present at 60 Hz ticks. A frame that comes early within the
+/// limiter's carry-over is released on a 60 Hz tick (16.7 / 33.3 ms gaps
+/// where 25 ms were meant). Held to the cap both run at the cap's interval.
+/// (The first port said the game ran 1.5 times too fast at 40; with the
+/// title's limiter live it cannot. Measure the presents' evenness instead.)
+///
+/// It changes nothing where the cap divides 60 (30, 60: the title asks for
+/// exactly the cap's interval), above 60 (the clock already runs at the cap,
+/// [`interval_for`]), or with no cap (off and smooth pacing give the title
+/// 300: a 3.3 ms floor under a 3.3 ms clock). A longer interval asked (a 30
+/// a second cutscene at a cap of 60) is kept. The rule is funk-larp c705f19's
+/// (finn, GPL-3.0).
 pub fn set_rate_floor(fps: u32) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| dilih_core::switch::on("LARP_RATE_FLOOR")) {
+    if !*ON.get_or_init(|| {
+        let on = dilih_core::switch::on("LARP_RATE_FLOOR");
+        if !on {
+            tracing::info!("frame interval: LARP_RATE_FLOOR=0, the clock follows the title's interval only (a cap of 40 presents on 60 Hz ticks)");
+        }
+        on
+    }) {
         return;
     }
     let floor_us = rate_floor_us(fps);
@@ -91,9 +112,25 @@ static LAST_BEGIN: Mutex<Option<Instant>> = Mutex::new(None);
 /// ends one interval after the last frame began instead of at once after a
 /// late frame (no catching up in a burst). From VIda-LARP (Zelbrad), via
 /// larp-frontier, CNF's larp source of 2026-12-07 and DelusionFix v1.6.0.
+///
+/// No effect on this title: it only polls the origin event (a time-out of
+/// 0, shorter than a tick) and never waits on it, so no wait here takes the
+/// switch's path. Kept for titles that do; [`say_inert_switches`] says so at
+/// start when it is set.
 fn even_pacing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| dilih_core::switch::on("LARP_EVEN_PACING"))
+}
+
+/// At start (the title's first settings apply): one line for
+/// `LARP_EVEN_PACING` set, which this title gives nothing to act on
+/// ([`even_pacing`]).
+pub fn say_inert_switches() {
+    if even_pacing() {
+        tracing::info!(
+            "frame pacing: LARP_EVEN_PACING is set but has no effect on this title (it only polls the frame-begin event, it never waits on it)"
+        );
+    }
 }
 
 /// Under `LARP_EVEN_PACING`: when a frame due at `target` that begins `now`
@@ -364,6 +401,42 @@ fn the_rate_floor_slows_a_sixtieth_to_the_cap_but_never_speeds_up() {
     assert_eq!(floored(SIXTIETH, rate_floor_us(60)), SIXTIETH);
     assert_eq!(floored(us(33_333), rate_floor_us(60)), us(33_333)); // a 30 a second cutscene at a cap of 60
     assert_eq!(floored(SIXTIETH, rate_floor_us(0)), SIXTIETH);
+}
+
+/// The interval the title asks for at a frame-rate cap of `fps`, on the
+/// refresh `title_hz` it is told (its 60 Hz table: the multiple is
+/// `title_hz / fps` rounded down, 1 to 4).
+#[cfg(test)]
+fn title_asks_us(title_hz: u32, fps: u32) -> u32 {
+    const SIXTY: [u32; 5] = [16_667, 16_667, 33_333, 50_000, 66_667];
+    SIXTY[(title_hz / fps).clamp(1, 4) as usize]
+}
+
+#[cfg(test)]
+#[test]
+fn held_to_the_cap_the_clock_runs_at_the_cap_whatever_the_monitor() {
+    // The title is told one 60 Hz mode whatever the monitor's refresh (`dxgi::modes`), so the
+    // monitor's 60, 120 or 144 Hz never reaches its interval: it asks the same at each.
+    let clock = |fps: u32, floor: bool| {
+        let asked = interval_for(title_asks_us(60, fps), fps);
+        if floor { floored(asked, rate_floor_us(fps)) } else { asked }.as_micros()
+    };
+    for _monitor_hz in [60, 120, 144] {
+        for (fps, even) in [(30, 33_333), (40, 25_000), (45, 22_222), (60, 16_667)] {
+            assert_eq!(clock(fps, true), even, "cap {fps}: the clock at the cap's interval");
+        }
+        // Without the floor (`LARP_RATE_FLOOR=0`): a sixtieth at 40 and 45 (two clocks), as before at 30 and 60.
+        assert_eq!(clock(40, false), 16_667);
+        assert_eq!(clock(45, false), 16_667);
+        assert_eq!(clock(30, false), clock(30, true), "30: unchanged");
+        assert_eq!(clock(60, false), clock(60, true), "60: unchanged");
+        // Above 60 the clock already runs at the cap: unchanged.
+        for fps in [72, 120, 144, 300] {
+            assert_eq!(clock(fps, false), clock(fps, true), "cap {fps}: unchanged");
+        }
+    }
+    // With off or smooth pacing the title is given 300: the floor is the clock's own interval.
+    assert_eq!(clock(300, true), 3_333);
 }
 
 #[cfg(test)]

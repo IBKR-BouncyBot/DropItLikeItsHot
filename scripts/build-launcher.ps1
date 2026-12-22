@@ -26,7 +26,7 @@ $classic = Join-Path $repo 'crates\larp-hle\src\modules\gameinput\bindings-class
 # larp's switch names (scripts\known-switches.ps1), for Further switches' check (1.4).
 $switches = Join-Path $repo 'launcher\known-switches.txt'
 # The package's default settings.ini (1.4), for a user folder that has none and no install to take it from (Seed.cs).
-$settings = Join-Path $repo 'package\data\7952987A\settings.ini'
+$settings = Join-Path $repo 'package\bin\defaults\7952987A\settings.ini'
 $programsArg = @()
 if ($Programs) {
     if (-not (Test-Path $Programs)) { throw "no $Programs" }

@@ -32,6 +32,11 @@
 //!   more) under the frame-rate cap as well, so with room to spare it still
 //!   held frames below the cap (#341), and it came down from a heavy scene
 //!   over half a minute.
+//!   Since rc8's pacing rework (owner, #433; `LARP_SMOOTH_CAP`, on by default): a
+//!   `frame_rate` the player set (not default, and not the shipped 60 unless by
+//!   `LARP_FRAME_RATE`) is given to the title with smooth
+//!   too, so its own limiter holds the game at it and smooth's hold works under
+//!   it (`larp_hle::settings`); left at default, smooth stays uncapped.
 //!
 //! Smooth pacing follows the frames the layer presents itself (no frame
 //! generation, or Streamline's and Skodar's, whose pacing then spreads the

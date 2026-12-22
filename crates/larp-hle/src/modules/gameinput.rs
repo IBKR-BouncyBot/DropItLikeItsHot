@@ -476,6 +476,102 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
+/// A pad's stick drift stays inside this (XInput's left dead zone, 7849 / 32767).
+const MIX_DEAD_ZONE: f32 = 0.24;
+
+/// A pad and the keyboard's and mouse's stand-in together (`LARP_MIX_INPUTS`, on; issue #402):
+/// the buttons of both, each trigger the further pulled, each stick the one pushed further: the
+/// stand-in's while the pad's is inside its dead zone (a resting pad's drift never moves the mouse's
+/// stick), the pad's (as it is, drift and all) while the stand-in's is at rest.
+fn mixed(pad: PadState, keys: &PadState) -> PadState {
+    let stick = |pad: (f32, f32), keys: (f32, f32)| {
+        let (p, k) = (pad.0.hypot(pad.1), keys.0.hypot(keys.1));
+        if keys == (0.0, 0.0) || (p > MIX_DEAD_ZONE && p > k) { pad } else { keys }
+    };
+    let (left_x, left_y) = stick((pad.left_x, pad.left_y), (keys.left_x, keys.left_y));
+    let (right_x, right_y) = stick((pad.right_x, pad.right_y), (keys.right_x, keys.right_y));
+    PadState {
+        buttons: pad.buttons | keys.buttons,
+        left_trigger: pad.left_trigger.max(keys.left_trigger),
+        right_trigger: pad.right_trigger.max(keys.right_trigger),
+        left_x,
+        left_y,
+        right_x,
+        right_y,
+    }
+}
+
+/// The title's pad from the host pads (`pad`) and the stand-in (`keys`): [`mixed`] with `mix`
+/// (`LARP_MIX_INPUTS`), else [`with_keys`] as up to 1.5 RC7.
+fn title_pad(mix: bool, pad: PadState, keys: &PadState) -> PadState {
+    if mix { mixed(pad, keys) } else { with_keys(pad, keys) }
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::{A, LEFT_SHOULDER, PadState, RIGHT, mixed, title_pad, with_keys};
+
+    #[test]
+    fn the_buttons_of_both_are_held() {
+        let pad = PadState { buttons: LEFT_SHOULDER | RIGHT, ..Default::default() };
+        let keys = PadState { buttons: A, ..Default::default() };
+        assert_eq!(mixed(pad, &keys).buttons, LEFT_SHOULDER | RIGHT | A);
+        assert_eq!(mixed(pad, &PadState::default()).buttons, LEFT_SHOULDER | RIGHT, "the pad's alone (LB, d-pad right)");
+        assert_eq!(mixed(PadState::default(), &keys).buttons, A, "the keys' alone");
+    }
+
+    #[test]
+    fn each_trigger_is_the_further_pulled() {
+        let pad = PadState { left_trigger: 0.6, right_trigger: 0.2, ..Default::default() };
+        let keys = PadState { left_trigger: 0.0, right_trigger: 1.0, ..Default::default() };
+        let m = mixed(pad, &keys);
+        assert_eq!((m.left_trigger, m.right_trigger), (0.6, 1.0));
+    }
+
+    #[test]
+    fn each_stick_is_the_one_pushed_further() {
+        // The pad steering (left stick) while the mouse turns the stand-in's right stick.
+        let pad = PadState { left_x: -0.9, right_x: 0.1, ..Default::default() };
+        let keys = PadState { right_x: 0.4, right_y: -0.3, ..Default::default() };
+        let m = mixed(pad, &keys);
+        assert_eq!((m.left_x, m.left_y), (-0.9, 0.0), "the pad's left stick");
+        assert_eq!((m.right_x, m.right_y), (0.4, -0.3), "the mouse's right stick");
+        // A full pad push beats a small mouse nudge, and the other way round.
+        let full = PadState { right_x: 1.0, ..Default::default() };
+        let nudge = PadState { right_x: -0.05, ..Default::default() };
+        assert_eq!(mixed(full, &nudge).right_x, 1.0);
+        let half = PadState { right_y: 0.5, ..Default::default() };
+        let keys = PadState { right_x: 0.0, right_y: -0.8, ..Default::default() };
+        assert_eq!(mixed(half, &keys).right_y, -0.8);
+        // WASD (1, 1) over a pad pushed half way.
+        let half = PadState { left_y: 0.5, ..Default::default() };
+        let wasd = PadState { left_x: 1.0, left_y: 1.0, ..Default::default() };
+        assert_eq!((mixed(half, &wasd).left_x, mixed(half, &wasd).left_y), (1.0, 1.0));
+    }
+
+    #[test]
+    fn an_idle_pad_never_moves_the_mouse_look() {
+        // Drift inside the dead zone: the mouse's stick exactly, not the sum.
+        let drift = PadState { right_x: 0.12, right_y: -0.1, left_y: 0.2, ..Default::default() };
+        let mouse = PadState { right_x: 0.05, right_y: 0.02, ..Default::default() };
+        let m = mixed(drift, &mouse);
+        assert_eq!((m.right_x, m.right_y), (0.05, 0.02));
+        // With the stand-in at rest the pad goes through untouched (the title's own dead zone then).
+        assert_eq!(mixed(drift, &PadState::default()), drift);
+        assert_eq!(mixed(PadState::default(), &mouse), mouse);
+    }
+
+    #[test]
+    fn switch_off_is_the_old_sum() {
+        let pad = PadState { buttons: A, right_x: 0.7, left_trigger: 0.3, ..Default::default() };
+        let keys = PadState { buttons: LEFT_SHOULDER, right_x: 0.6, right_y: 0.3, right_trigger: 1.0, ..Default::default() };
+        assert_eq!(title_pad(false, pad, &keys), with_keys(pad, &keys));
+        assert_eq!(title_pad(false, pad, &keys).right_x, 1.0, "added up and clamped, as up to RC7");
+        assert_eq!(title_pad(true, pad, &keys), mixed(pad, &keys));
+        assert_eq!(title_pad(true, pad, &keys).right_x, 0.7);
+    }
+}
+
 #[cfg(test)]
 mod merge_tests {
     use super::{PadState, with_keys};
@@ -1226,7 +1322,8 @@ impl State {
                 tracing::debug!(playstation = host.2, "input: the pad used last changed kind (button prompts)");
             }
         }
-        let given = with_keys(pad, &typed);
+        // The host pads and the stand-in together (`LARP_MIX_INPUTS`, issue #402).
+        let given = title_pad(crate::native::mix_inputs(), pad, &typed);
         // Native input's sources stand in for the sticks in the game's mappings (`crate::native`):
         // the host pads' sticks reach them through it (larp-dilih, issue 240).
         crate::native::set_pad_sticks([pad.left_x, pad.left_y, pad.right_x, pad.right_y]);

@@ -254,7 +254,6 @@ LARP_FIRST_PERSON_FOV Text default=- scope=Startup key=0
 LARP_FIRST_PERSON_KEY Text default=- scope=Startup key=0
 LARP_FIRST_PERSON_LOG Bool(Trim1) default=0 scope=Startup key=0
 LARP_FMA_SPLIT Text default=- scope=Translate key=14
-LARP_FOG_TILE_BOUNDS Bool(Not0) default=1 scope=Startup key=0
 LARP_FONTS_DIR Text default=- scope=Startup key=0
 LARP_FOV_PROBE Bool(Exact1) default=0 scope=Startup key=0
 LARP_FRAME_CAP Text default=- scope=Startup key=0

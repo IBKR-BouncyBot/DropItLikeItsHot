@@ -56,11 +56,14 @@ namespace Larp
             Func<ConsolePreset, string> all = p => string.Join(",", Array.ConvertAll(p.Rows, r => r[0] + "=" + r[1])) + ";" + string.Join(",", Array.ConvertAll(p.Ini, r => r[0] + "=" + r[1]));
             // PlayStation 5: Series X's values exactly.
             Same("preset ps5 = series-x", all(ps5), all(x));
-            Same("preset series-x", all(x), "console=series-x,textures=full,raytracing=auto;global_illumination_quality=default,shadow_soft_shadows=default");
-            Same("preset series-s", all(s), "console=series-s,textures=full,raytracing=auto;global_illumination_quality=default,shadow_soft_shadows=default");
-            // PS5 Pro: Series X plus GI High, the structures Ultra, distant-light shadows on; sun and lamp shadows and soft
-            // shadows stay Low (held, or larp's default: known issues above).
-            Same("preset ps5pro", all(pro), "console=series-x,textures=full,raytracing=ultra;global_illumination_quality=high,shadow_soft_shadows=default");
+            // The console buttons write the consoles' own soft shadows (High on every console, RC6 owner 12-20); "default"
+            // would run larp's Low, the dilih button's alone.
+            Same("preset series-x", all(x), "console=series-x,textures=full,raytracing=auto;global_illumination_quality=default,shadow_soft_shadows=high");
+            Same("preset series-s", all(s), "console=series-s,textures=full,raytracing=auto;global_illumination_quality=default,shadow_soft_shadows=high");
+            Same("presets: console soft shadows are the consoles' own", Regex.IsMatch(rs, "key: \"shadow_soft_shadows\",\\s*series_s: 2.0,\\s*series_x: 2.0").ToString(), "True");
+            // PS5 Pro: Series X plus GI High, the structures Ultra, distant-light shadows on, soft shadows High; sun and lamp
+            // shadows stay Low (held: known issues above).
+            Same("preset ps5pro", all(pro), "console=series-x,textures=full,raytracing=ultra;global_illumination_quality=high,shadow_soft_shadows=high");
             Same("preset ps5pro: the Ray tracing row's Ultra", string.Join(",", rays.Inis) + "=" + string.Join(",", rays.Presets[Array.IndexOf(rays.Values, "ultra")]),
                 "rt_directional_shadows,rt_local_shadows,bvh_quality,rt_dynamic_shadows,rt_lod_light_shadows=low,low,ultra,on,on");
             // dilih: the settings the benches run (owner 12-13): each row at its default but
@@ -106,7 +109,7 @@ namespace Larp
                 string said = ConsolePresets.Apply(st, pro, 15.9, ini);
                 Dictionary<string, string> file = GameIni.Read(ini);
                 Same("presets: PS5 Pro applied", st.Get("console", "") + " " + st.Get("raytracing", "") + " " + st.Get(ConsolePresets.Key, "") + " " + file["global_illumination_quality"]
-                    + " " + file.ContainsKey("shadow_soft_shadows") + " " + file["frame_rate"], "series-x ultra ps5pro high False 60");
+                    + " " + (file.ContainsKey("shadow_soft_shadows") ? file["shadow_soft_shadows"] : "-") + " " + file["frame_rate"], "series-x ultra ps5pro high high 60");
                 Same("presets: said", said, "Console defaults: PS5 Pro. Each setting can still be changed in the lists.");
                 Same("presets: PS5 Pro is current", (ConsolePresets.Current(st, opts, 15.9, ini) ?? new ConsolePreset { Id = "none" }).Id, "ps5pro");
                 ConsolePresets.Apply(st, x, 15.9, ini);

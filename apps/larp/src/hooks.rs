@@ -139,15 +139,17 @@ const SETTINGS_CAVE: u32 = 0x055f_f285;
 const SETTINGS_CAVE_LEN: usize = 59;
 
 /// Our code for the cave: the copy's store (as `vmovdqu`, the same store),
-/// then the three settings as Series S has them, with `output` as the output,
-/// and the jump back after the patched site.
-fn settings_cave_bytes(output: (u32, u32)) -> anyhow::Result<Vec<u8>> {
+/// then the three settings as Series S has them, with `output` as the output
+/// and `plane` as the UI plane's size (`larp_core::ui_plane`: 3840x2160, or the
+/// output's shape with `LARP_UI_PLANE=output`), and the jump back after the
+/// patched site.
+fn settings_cave_bytes(output: (u32, u32), plane: (u32, u32)) -> anyhow::Result<Vec<u8>> {
     let pair = |w: u32, h: u32| (u64::from(h) << 32 | u64::from(w)).to_le_bytes();
     let mut cave = Vec::with_capacity(SETTINGS_CAVE_LEN);
     cave.extend_from_slice(&[0xc5, 0xfe, 0x7f, 0x86, 0x38, 0x06, 0, 0]); // vmovdqu [rsi+0x638], ymm0
     cave.extend_from_slice(&[0xc6, 0x86, 0x38, 0x06, 0, 0, 0x01]); // mov byte [rsi+0x638], 1
-    cave.extend_from_slice(&[0x48, 0xb8]); // mov rax, legacy size
-    cave.extend_from_slice(&pair(3840, 2160));
+    cave.extend_from_slice(&[0x48, 0xb8]); // mov rax, UI plane size
+    cave.extend_from_slice(&pair(plane.0, plane.1));
     cave.extend_from_slice(&[0x48, 0x89, 0x86, 0x3c, 0x06, 0, 0]); // mov [rsi+0x63c], rax
     cave.extend_from_slice(&[0x48, 0xb8]); // mov rax, output size
     cave.extend_from_slice(&pair(output.0, output.1));
@@ -169,6 +171,174 @@ fn settings_copy_bytes() -> anyhow::Result<[u8; SETTINGS_COPY_LEN]> {
     Ok(site)
 }
 
+/// A place in the title's code the UI plane's size goes through, read only: its
+/// stock bytes, and whether a plane of the output's shape needs it as it is.
+struct PlaneSite {
+    name: &'static str,
+    rva: usize,
+    bytes: &'static [u8],
+    needed: bool,
+}
+
+/// The settings copy's last store, as [`STOCK_SETTINGS_COPY`] hashes it.
+const SETTINGS_COPY_STOCK: [u8; SETTINGS_COPY_LEN] = [0xC5, 0xFC, 0x11, 0x86, 0x38, 0x06, 0x00, 0x00, 0xC5, 0xF8, 0x77];
+
+/// The places the UI plane's size and the output's aspect go through on the
+/// retail build. The settings copy carries the plane's size (the cave); the
+/// device's config takes the plane's size or the output's by the plane flag; the
+/// device's start publishes it as the interface's size; the main camera rereads
+/// the output's aspect every frame (never patched: the 3D picture keeps the
+/// output's shape from it). The two HUD aspect helpers are only read: they take
+/// any interface wider than 1.5 as 16:9, which a plane of the output's shape does
+/// not change.
+const PLANE_SITES: [PlaneSite; 6] = [
+    PlaneSite { name: "settings copy", rva: SETTINGS_COPY as usize, bytes: &SETTINGS_COPY_STOCK, needed: true },
+    PlaneSite {
+        name: "device config fill",
+        rva: 0x0261_92ba,
+        bytes: &[
+            0x8B, 0x88, 0x04, 0x02, 0x00, 0x00, 0x89, 0x8E, 0x14, 0x01, 0x00, 0x00, 0x8B, 0x90, 0x08, 0x02, 0x00, 0x00, 0x89, 0x96, 0x18,
+            0x01, 0x00, 0x00, 0x44, 0x8A, 0x80, 0xE8, 0x01, 0x00, 0x00, 0x45, 0x84, 0xC0, 0x0F, 0x45, 0x88, 0xEC, 0x01, 0x00, 0x00, 0x89,
+            0x8E, 0x34, 0x01, 0x00, 0x00, 0x48, 0x89, 0xF1, 0x0F, 0x45, 0x90, 0xF0, 0x01, 0x00, 0x00, 0x89, 0x96, 0x38, 0x01, 0x00, 0x00,
+        ],
+        needed: true,
+    },
+    PlaneSite {
+        name: "device start UI size select",
+        rva: 0x01de_410a,
+        bytes: &[
+            0x48, 0x8D, 0x86, 0x34, 0x01, 0x00, 0x00, 0x48, 0x81, 0xC6, 0x38, 0x01, 0x00, 0x00, 0x80, 0x3D, 0xD5, 0xF7, 0xB5, 0x08, 0x00,
+            0x49, 0x0F, 0x44, 0xC7, 0x49, 0x0F, 0x44, 0xF6, 0x8B, 0x00, 0x89, 0x05, 0xF5, 0x37, 0x4F, 0x07, 0x8B, 0x06, 0x89, 0x05, 0xF1,
+            0x37, 0x4F, 0x07,
+        ],
+        needed: true,
+    },
+    PlaneSite { name: "camera aspect refresh (never patched)", rva: CAMERA_ASPECT_REFRESH, bytes: &CAMERA_ASPECT_REFRESH_STOCK, needed: true },
+    PlaneSite {
+        name: "interface is wide",
+        rva: 0x0073_c7c0,
+        bytes: &[
+            0xC5, 0xFA, 0x2A, 0x05, 0x5C, 0xB1, 0xB9, 0x08, 0xC5, 0xF2, 0x2A, 0x0D, 0x58, 0xB1, 0xB9, 0x08, 0xC5, 0xFA, 0x5E, 0xC1, 0xC5,
+            0xF8, 0x2E, 0x05, 0xE4, 0xD4, 0xA1, 0x05, 0x0F, 0x97, 0xC0, 0xC3,
+        ],
+        needed: false,
+    },
+    PlaneSite {
+        name: "HUD aspect",
+        rva: 0x0073_c790,
+        bytes: &[
+            0x48, 0x83, 0xEC, 0x28, 0xE8, 0x27, 0x00, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x0A, 0xC5, 0xFA, 0x10, 0x05, 0x03, 0xD8, 0xA1, 0x05,
+            0xEB, 0x08, 0xC5, 0xFA, 0x10, 0x05, 0x11, 0xDA, 0xA1, 0x05, 0x48, 0x83, 0xC4, 0x28, 0xC3,
+        ],
+        needed: false,
+    },
+];
+
+/// The main camera's per-frame reread of the output's aspect: it must stay the
+/// title's own.
+const CAMERA_ASPECT_REFRESH: usize = 0x0087_5aa0;
+const CAMERA_ASPECT_REFRESH_STOCK: [u8; 70] = [
+    0xC5, 0xFA, 0x10, 0x05, 0xB8, 0xDE, 0x0C, 0x0A, 0x31, 0xC0, 0xC5, 0xF8, 0x2E, 0x05, 0x26, 0x14, 0x75, 0x05, 0x89, 0x05, 0x98, 0xD8,
+    0x79, 0x07, 0x89, 0x05, 0x8A, 0xD8, 0x79, 0x07, 0x8B, 0x05, 0x08, 0xDE, 0x0C, 0x0A, 0x89, 0x05, 0x82, 0xD8, 0x79, 0x07, 0x8B, 0x05,
+    0x00, 0xDE, 0x0C, 0x0A, 0x89, 0x05, 0x7E, 0xD8, 0x79, 0x07, 0xC5, 0xFA, 0x11, 0x05, 0x62, 0xD8, 0x79, 0x07, 0x0F, 0x97, 0x05, 0x57,
+    0xD8, 0x79, 0x07, 0xC3,
+];
+
+/// Whether each of [`PLANE_SITES`] in the image at `base` is the title's own:
+/// the names of the needed ones that are not (empty: all are), and a warning for
+/// each read-only one that is not.
+///
+/// # Safety
+/// `base` must be the mapped retail image, before [`ultrawide_output`] patches it.
+unsafe fn plane_sites_differing(base: usize) -> Vec<&'static str> {
+    let mut differing = Vec::new();
+    for site in &PLANE_SITES {
+        // SAFETY: the caller's: inside the mapped image's code.
+        let now = unsafe { std::slice::from_raw_parts((base + site.rva) as *const u8, site.bytes.len()) };
+        if now == site.bytes {
+            continue;
+        }
+        if site.needed {
+            differing.push(site.name);
+        } else {
+            tracing::warn!("ui plane: the title's {} at title+{:#x} is not its own code (read only, not needed)", site.name, site.rva);
+        }
+    }
+    differing
+}
+
+/// The UI plane of the output's shape for `output`, if it is used, and the
+/// decision's log line: `None` (the fixed [`larp_core::ui_plane::STAGE`]) unless
+/// `LARP_UI_PLANE=output` asks for it, the plane fits and every needed site of
+/// [`PLANE_SITES`] is the title's own.
+///
+/// # Safety
+/// As [`plane_sites_differing`].
+unsafe fn plane_for(base: usize, output: (u32, u32)) -> (Option<(u32, u32)>, String) {
+    use larp_core::ui_plane::{STAGE, asked, size_for};
+    let fixed = format!("{}x{} for the {}x{} output, fixed, in its 16:9 place", STAGE.0, STAGE.1, output.0, output.1);
+    if !asked() {
+        return (None, format!("{fixed} (LARP_UI_PLANE=output gives it the output's shape)"));
+    }
+    let Some(plane) = size_for(output) else {
+        return (None, format!("{fixed}: LARP_UI_PLANE=output asked, but a plane of the output's shape would be past {} a side", larp_core::ui_plane::MOST_SIDE));
+    };
+    // SAFETY: the caller's.
+    let differing = unsafe { plane_sites_differing(base) };
+    if !differing.is_empty() {
+        return (None, format!("{fixed}: LARP_UI_PLANE=output asked, but the title's code differs at: {}", differing.join(", ")));
+    }
+    let (across, down) = larp_core::ui_plane::marker_scale(output, STAGE, false);
+    (
+        Some(plane),
+        format!(
+            "{}x{} for the {}x{} output, its shape (LARP_UI_PLANE=output; sides rounded to multiples of {}), drawn over the whole output; \
+             LARP_WIDE_BARS and the radar placement not used; interface markers off by x1.00 (the fixed 4K plane: x{across:.2} across, x{down:.2} down)",
+            plane.0,
+            plane.1,
+            output.0,
+            output.1,
+            larp_core::ui_plane::ALIGN
+        ),
+    )
+}
+
+/// The image the title's size globals are read from at device start.
+static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// Once the title's device has started: the sizes it took (output, live plane
+/// and flag, UI layout, render, the output's aspect and the camera's cached one),
+/// and whether the camera's aspect refresh is still its own code.
+fn log_title_sizes() {
+    let base = TITLE_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    // SAFETY: globals of the mapped retail image (checked by its hash before
+    // `TITLE_BASE` was set); plain reads of words the title writes whole.
+    let (u, f, flag, camera) = unsafe {
+        let u = |rva: usize| ((base + rva) as *const u32).read_unaligned();
+        let f = |rva: usize| ((base + rva) as *const f32).read_unaligned();
+        let camera = std::slice::from_raw_parts((base + CAMERA_ASPECT_REFRESH) as *const u8, CAMERA_ASPECT_REFRESH_STOCK.len())
+            == CAMERA_ASPECT_REFRESH_STOCK;
+        (u, f, ((base + 0x0A94_38F4) as *const u8).read(), camera)
+    };
+    println!(
+        "ui plane       title at device start: output {}x{}, plane {}x{} (flag {flag}), UI layout {}x{}, render {}x{}, output aspect {:.3}, camera aspect {:.3}; camera aspect refresh {}",
+        u(0x0A94_38CC),
+        u(0x0A94_38D0),
+        u(0x0A94_38EC),
+        u(0x0A94_38F0),
+        u(0x092D_7924),
+        u(0x092D_7928),
+        u(0x099F_ECF8),
+        u(0x099F_ECFC),
+        f(0x0A94_3960),
+        f(0x0801_3340),
+        if camera { "the title's own" } else { "NOT the title's own" }
+    );
+}
+
 /// Darner's native output profile (GPL-3.0-or-later), from gamingwithhomie/larp
 /// 8e0097f14 (by j). Verify the mode, scale and settings copy together before
 /// changing the mapped image or starting title threads. The UI pool (the
@@ -183,7 +353,7 @@ pub unsafe fn ultrawide_output(hash: &str, base: usize, output: (u32, u32), scal
     let mode = base + 0x0615_c100;
     let scale = base + crate::temporal_scale::TEMPORAL_SCALE;
     // SAFETY: the caller holds the mapped retail image, identified above.
-    unsafe {
+    let why = unsafe {
         let stock_mode = (mode as *const [u8; 16]).read_unaligned();
         anyhow::ensure!(blake3::hash(&stock_mode).to_hex().as_str() ==
             "abfb5438d8153b6a0b8d08f33f4f0066e5383925b55aacc5f669131f3f51d4cf", "unexpected SDR mode");
@@ -193,7 +363,8 @@ pub unsafe fn ultrawide_output(hash: &str, base: usize, output: (u32, u32), scal
         let cave = base + SETTINGS_CAVE as usize;
         let stock_copy = (copy as *const [u8; SETTINGS_COPY_LEN]).read_unaligned();
         anyhow::ensure!(blake3::hash(&stock_copy).to_hex().as_str() == STOCK_SETTINGS_COPY, "unexpected settings copy");
-        let code = settings_cave_bytes(output)?;
+        let (shaped, why) = plane_for(base, output);
+        let code = settings_cave_bytes(output, shaped.unwrap_or(larp_core::ui_plane::STAGE))?;
         let jump = settings_copy_bytes()?;
         anyhow::ensure!((cave as *const [u8; SETTINGS_CAVE_LEN]).read_unaligned() == [0xcc; SETTINGS_CAVE_LEN], "unexpected settings padding");
         let mut new_mode = stock_mode;
@@ -203,7 +374,14 @@ pub unsafe fn ultrawide_output(hash: &str, base: usize, output: (u32, u32), scal
         larp_loader::patch(copy, &stock_copy, &jump)?;
         larp_loader::patch(mode, &stock_mode, &new_mode)?;
         larp_loader::patch(scale, &stock_scale, &scale_to.to_le_bytes())?;
-    }
+        if let Some(plane) = shaped {
+            larp_core::ui_plane::choose(plane);
+        }
+        why
+    };
+    println!("ui plane       {why}");
+    TITLE_BASE.store(base, Ordering::Release);
+    larp_core::ui_plane::on_device_start(log_title_sizes);
     Ok(())
 }
 
@@ -407,7 +585,9 @@ fn backbuffer_pool(c: &larp_game::hooks::Capacities, base: usize) {
             false
         }
     };
-    let size = if nopped { Some(backbuffer_pool_for(output)) } else { output.and_then(|(w, h)| backbuffer_budget_for(w, h)) };
+    // The UI plane's size: [`ultrawide_output`] has chosen it by now.
+    let plane = larp_core::ui_plane::size();
+    let size = if nopped { Some(backbuffer_pool_for(output, plane)) } else { output.and_then(|(w, h)| backbuffer_budget_for(w, h, plane)) };
     let Some(size) = size else { return };
     let mut patched = 0;
     for &(rva, opcode, stock) in &c.backbuffer_pool {
@@ -425,8 +605,10 @@ fn backbuffer_pool(c: &larp_game::hooks::Capacities, base: usize) {
     }
     let (w, h) = output.unwrap_or((0, 0));
     tracing::info!(
-        "hook: back-buffer pool of {size:#x} bytes ({} MiB) for a {w}x{h} output (the UI plane at 4K), {patched} of 2 sizes patched{}",
+        "hook: back-buffer pool of {size:#x} bytes ({} MiB) for a {w}x{h} output (the UI plane at {}x{}), {patched} of 2 sizes patched{}",
         size >> 20,
+        plane.0,
+        plane.1,
         if nopped { ", waste break removed" } else { "" }
     );
 }
@@ -437,53 +619,104 @@ fn surface(w: u32, h: u32) -> u64 {
     u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 0x10000
 }
 
-/// The pool for an output (`None`: not known): three buffers of the output's
-/// size and three of the 4K UI plane (triple buffering), rounded up to 2 MiB, at
-/// least [`BACKBUFFER_POOL`]. 4K and smaller: 192 MiB; 5120x2880 270 MiB;
-/// 7680x4320 (8K, the largest `resolution` takes) 480 MiB. The limit is the
-/// instruction's 32 bits (4 GiB).
-fn backbuffer_pool_for(output: Option<(u32, u32)>) -> u32 {
-    let need = output.map_or(0, |(w, h)| 3 * (surface(3840, 2160) + surface(w, h)));
+/// The pool for an output (`None`: not known) and a UI plane of `plane`: three
+/// buffers of the output's size and three of the plane's (triple buffering),
+/// rounded up to 2 MiB, at least [`BACKBUFFER_POOL`]. With the 4K plane, 4K and
+/// smaller: 192 MiB; 5120x2880 270 MiB; 7680x4320 (8K, the largest `resolution`
+/// takes) 480 MiB. The limit is the instruction's 32 bits (4 GiB).
+fn backbuffer_pool_for(output: Option<(u32, u32)>, plane: (u32, u32)) -> u32 {
+    let need = output.map_or(0, |(w, h)| 3 * (surface(plane.0, plane.1) + surface(w, h)));
     u32::try_from(need.next_multiple_of(0x20_0000).max(u64::from(BACKBUFFER_POOL))).unwrap_or(0xFFE0_0000)
 }
 
-/// The budget for a `w` x `h` output with the waste break in place, or `None`
-/// at 4K (the stock): two back buffers of the output's size and two of the UI
-/// plane's, rounded up to 2 MiB. 1920x1080 0x5200000, 2560x1440 0x5E00000.
+/// The budget for a `w` x `h` output and a UI plane of `plane` with the waste
+/// break in place, or `None` at 4K (the stock): two back buffers of the output's
+/// size and two of the plane's, rounded up to 2 MiB. With the 4K plane: 1920x1080
+/// 0x5200000, 2560x1440 0x5E00000.
 // shortcut: two buffers a set (the title makes three with triple buffering on);
 // only where the waste break could not be NOPped.
-fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
+fn backbuffer_budget_for(w: u32, h: u32, plane: (u32, u32)) -> Option<u32> {
     if (w, h) == (3840, 2160) || w == 0 || h == 0 {
         return None;
     }
-    u32::try_from((2 * surface(3840, 2160) + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
+    u32::try_from((2 * surface(plane.0, plane.1) + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
 }
 
 #[cfg(test)]
 mod backbuffer_tests {
     use super::*;
+    use larp_core::ui_plane::{STAGE, size_for};
+
+    const SIZES: [(u32, u32); 17] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (1920, 1200), (2560, 1600), (3840, 2400), (2560, 1080), (3440, 1440), (3840, 1600), (5120, 2160), (3840, 1080), (5120, 1440), (7680, 2160), (5120, 2880), (7680, 4320), (16384, 1024)];
 
     #[test]
     fn every_size_resolution_takes_fits_the_pool() {
-        for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (1920, 1200), (2560, 1600), (3840, 2400), (2560, 1080), (3440, 1440), (3840, 1600), (5120, 2160), (3840, 1080), (5120, 1440), (7680, 2160), (5120, 2880), (7680, 4320), (16384, 1024)] {
-            let pool = u64::from(backbuffer_pool_for(Some((w, h))));
+        for (w, h) in SIZES {
+            let pool = u64::from(backbuffer_pool_for(Some((w, h)), STAGE));
             let need = 3 * (surface(3840, 2160) + surface(w, h));
             assert!(need <= pool && pool % 0x20_0000 == 0, "{w}x{h}: {need:#x} in {pool:#x}");
         }
-        assert_eq!(backbuffer_pool_for(None), BACKBUFFER_POOL);
-        assert_eq!(backbuffer_pool_for(Some((3840, 2160))), BACKBUFFER_POOL);
-        assert_eq!(backbuffer_pool_for(Some((2560, 1440))), BACKBUFFER_POOL);
-        assert_eq!(backbuffer_pool_for(Some((5120, 2880))) >> 20, 270);
-        assert_eq!(backbuffer_pool_for(Some((7680, 4320))) >> 20, 480);
+        assert_eq!(backbuffer_pool_for(None, STAGE), BACKBUFFER_POOL);
+        assert_eq!(backbuffer_pool_for(Some((3840, 2160)), STAGE), BACKBUFFER_POOL);
+        assert_eq!(backbuffer_pool_for(Some((2560, 1440)), STAGE), BACKBUFFER_POOL);
+        assert_eq!(backbuffer_pool_for(Some((5120, 2880)), STAGE) >> 20, 270);
+        assert_eq!(backbuffer_pool_for(Some((7680, 4320)), STAGE) >> 20, 480);
+    }
+
+    #[test]
+    fn a_plane_of_the_outputs_shape_fits_the_pool() {
+        for output in SIZES {
+            let Some(plane) = size_for(output) else { continue };
+            let pool = u64::from(backbuffer_pool_for(Some(output), plane));
+            let need = 3 * (surface(plane.0, plane.1) + surface(output.0, output.1));
+            assert!(need <= pool && pool % 0x20_0000 == 0, "{output:?} with {plane:?}: {need:#x} in {pool:#x}");
+        }
+        // 32:9: three 7680x2160 planes (60 x 17 tiles of 64 KiB) and three 5120x1440 outputs.
+        let pool = backbuffer_pool_for(Some((5120, 1440)), (7680, 2160));
+        assert_eq!(u64::from(pool), (3 * (60 * 17 + 40 * 12) * 0x10000u64).next_multiple_of(0x20_0000));
+        // The same output and plane: the pool as before.
+        assert_eq!(backbuffer_pool_for(Some((2560, 1440)), size_for((2560, 1440)).unwrap()), BACKBUFFER_POOL);
     }
 
     #[test]
     fn the_exact_budget_is_kept_where_the_break_stays() {
-        assert_eq!(backbuffer_budget_for(1920, 1080), Some(0x520_0000));
-        assert_eq!(backbuffer_budget_for(2560, 1440), Some(0x5E0_0000));
-        assert_eq!(backbuffer_budget_for(1664, 936), Some(0x4E0_0000));
-        assert_eq!(backbuffer_budget_for(1280, 720), Some(0x480_0000));
-        assert_eq!(backbuffer_budget_for(3840, 2160), None);
+        assert_eq!(backbuffer_budget_for(1920, 1080, STAGE), Some(0x520_0000));
+        assert_eq!(backbuffer_budget_for(2560, 1440, STAGE), Some(0x5E0_0000));
+        assert_eq!(backbuffer_budget_for(1664, 936, STAGE), Some(0x4E0_0000));
+        assert_eq!(backbuffer_budget_for(1280, 720, STAGE), Some(0x480_0000));
+        assert_eq!(backbuffer_budget_for(3840, 2160, STAGE), None);
+        // 21:9 with a 5160x2160 plane: 41 x 17 tiles of the plane, 27 x 12 of the output, two each.
+        assert_eq!(backbuffer_budget_for(3440, 1440, (5160, 2160)), Some(((2 * (41 * 17 + 27 * 12)) * 0x10000u32).next_multiple_of(0x20_0000)));
+    }
+}
+
+#[cfg(test)]
+mod plane_tests {
+    use super::*;
+
+    #[test]
+    fn the_spec_bytes_of_the_settings_copy_are_the_hashed_ones() {
+        assert_eq!(blake3::hash(&SETTINGS_COPY_STOCK).to_hex().as_str(), STOCK_SETTINGS_COPY);
+        assert_eq!(PLANE_SITES[0].rva, SETTINGS_COPY as usize);
+        assert_eq!((PLANE_SITES[1].bytes.len(), PLANE_SITES[2].bytes.len(), PLANE_SITES[3].bytes.len()), (63, 45, 70));
+        assert_eq!((PLANE_SITES[4].bytes.len(), PLANE_SITES[5].bytes.len()), (32, 36));
+    }
+
+    #[test]
+    fn the_cave_writes_the_plane_and_fits() {
+        for (output, plane) in [((3440, 1440), (5160, 2160)), ((2560, 1600), (3840, 2400)), ((5120, 1440), (3840, 2160))] {
+            let cave = settings_cave_bytes(output, plane).unwrap();
+            assert!(cave.len() <= SETTINGS_CAVE_LEN);
+            // `mov rax, imm64` after the flag's store: width, then height.
+            assert_eq!(&cave[15..17], &[0x48, 0xb8]);
+            assert_eq!(u32::from_le_bytes(cave[17..21].try_into().unwrap()), plane.0);
+            assert_eq!(u32::from_le_bytes(cave[21..25].try_into().unwrap()), plane.1);
+            // The output after it, unchanged.
+            assert_eq!(u32::from_le_bytes(cave[34..38].try_into().unwrap()), output.0);
+            assert_eq!(u32::from_le_bytes(cave[38..42].try_into().unwrap()), output.1);
+        }
+        // The same length whatever the plane: the jump back lands where it did.
+        assert_eq!(settings_cave_bytes((3440, 1440), (3840, 2160)).unwrap().len(), settings_cave_bytes((3440, 1440), (5160, 2160)).unwrap().len());
     }
 }
 

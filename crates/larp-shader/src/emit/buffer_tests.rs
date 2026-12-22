@@ -1873,6 +1873,64 @@ mod gpu {
         }
     }
 
+    /// `body` translated ([`build_cs`], validated where `dxil.dll` is) with `LARP_GLC_COHERENT`
+    /// as `mode`: the DXIL, the handles it made, and the views it declared globally coherent.
+    fn coherent_cs(body: &[u32], mode: super::super::GlcCoherent) -> (Vec<u8>, Vec<String>, u32) {
+        use super::super::TEST_GLC_COHERENT;
+        TEST_GLC_COHERENT.set(Some(mode));
+        let (shader, ops) = super::super::shader::recording(|| build_cs(body, false));
+        TEST_GLC_COHERENT.set(None);
+        let handles = ops.into_iter().filter(|o| o.starts_with("handle ")).collect();
+        (shader.dxil, handles, super::super::last_coherent_views())
+    }
+
+    /// `LARP_GLC_COHERENT`: a store with `glc` through the table's raw view makes every UAV
+    /// handle of that view globally coherent (`0x100b | 0x4000`), the program's own store
+    /// through it too; a store without `glc`, or the switch off, leaves the translation as it
+    /// was, byte for byte.
+    #[test]
+    fn a_glc_store_declares_its_view_globally_coherent() {
+        use super::super::GlcCoherent::{Off, On};
+        let [w0, w1] = buffer_store_dword(1, 8, 4);
+        let glc = [w0 | 1 << 14, w1];
+        let plain = [w0, w1];
+
+        let (dxil, handles, views) = coherent_cs(&glc, On);
+        assert_eq!(views, 1, "{handles:?}");
+        assert!(handles.iter().any(|h| h == "handle 0x500b 0x0"), "{handles:?}");
+        assert!(!handles.iter().any(|h| h == "handle 0x100b 0x0"), "no plain UAV handle of the view: {handles:?}");
+
+        let (off, off_handles, off_views) = coherent_cs(&glc, Off);
+        assert_eq!(off_views, 0);
+        assert!(off_handles.iter().all(|h| !h.starts_with("handle 0x5")), "{off_handles:?}");
+        assert_ne!(dxil, off);
+
+        let (on_plain, plain_handles, plain_views) = coherent_cs(&plain, On);
+        assert_eq!(plain_views, 0, "{plain_handles:?}");
+        assert_eq!(on_plain, coherent_cs(&plain, Off).0, "without glc the switch changes nothing");
+    }
+
+    /// `LARP_GLC_COHERENT`: `dlc` on a load counts as `glc` does; `glc` on an atomic (the value
+    /// from before) counts only with `atomics`.
+    #[test]
+    fn glc_dlc_loads_count_and_returning_atomics_only_when_asked() {
+        use super::super::GlcCoherent::{Atomics, On};
+        // MUBUF buffer_load_dword (0x0C) v2, s[8:11] at byte 8, with dlc (bit 15 of the first word)
+        let [w0, w1] = mubuf(0x0C, 2, 0, 8, false, 8);
+        let (_, handles, views) = coherent_cs(&[w0 | 1 << 15, w1], On);
+        assert_eq!(views, 1, "{handles:?}");
+        assert!(handles.iter().any(|h| h == "handle 0x500b 0x0"), "{handles:?}");
+
+        // v5 = 0 (the byte), v0 = 7; buffer_atomic_add v0, v5, s[8:11] glc
+        let mut body = vec![vop1(0x001, 5, 128), vop1(0x001, 0, 135)];
+        body.extend(buffer_atomic(0x32, 0, 5, 8, false, true));
+        let (_, handles, views) = coherent_cs(&body, On);
+        assert_eq!(views, 0, "a returning atomic alone: {handles:?}");
+        let (_, handles, views) = coherent_cs(&body, Atomics);
+        assert_eq!(views, 1, "{handles:?}");
+        assert!(handles.iter().any(|h| h == "handle 0x500b 0x0"), "{handles:?}");
+    }
+
     /// SMEM `s_buffer_load_dword*` (`op` 0x09 = x2, 0x0A = x4, 0x0B = x8, 0x0C = x16)
     /// `s[dst..], s[base:base+3], s<soffset>`.
     const fn s_buffer_load_at(op: u32, dst: u8, base: u8, soffset: u8) -> [u32; 2] {

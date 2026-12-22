@@ -708,6 +708,16 @@ fn check(
         {
             let _ = std::fs::write(format!("{stem}.rs.bin"), rs);
         }
+        // A pixel program's stub vertex program, root signature and pipeline state beside it,
+        // for the graphics pipelines of the same compilers (`<name>.vsstub`, `.rs.bin`, `.gpso`).
+        if shader.stage == HwStage::Ps
+            && let Ok(vs) = host::stub_vs(&shader)
+            && let (Ok(rs), Ok(state)) = (host::graphics_root_signature_blob(&vs, &shader), host::graphics_state_text(&shader))
+        {
+            let _ = std::fs::write(format!("{stem}.vsstub"), &vs.dxil);
+            let _ = std::fs::write(format!("{stem}.rs.bin"), rs);
+            let _ = std::fs::write(format!("{stem}.gpso"), state);
+        }
     }
     if let Some((h, stub_ps)) = &checks.host {
         let began = std::time::Instant::now();

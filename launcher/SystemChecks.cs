@@ -143,6 +143,19 @@ namespace Larp
             return Regex.IsMatch(name, @"Radeon\(TM\) Graphics|Radeon Graphics|Vega \d+ Graphics|Radeon \d{3}M\b", RegexOptions.IgnoreCase);
         }
 
+        // Cards known to lack the ray tracing larp needs (DirectX ray tracing tier 1.1), by name: NVIDIA GeForce GTX / GT / MX
+        // (GTX 16 and older: at most the driver's tier 1.0, no RT cores), AMD RX 5000 and older (RX 400/500, Vega, Radeon VII,
+        // R5/R7/R9). What it lacks, or null for every other name (RTX, RX 6000+, Arc, and names it doesn't know).
+        public static string NoRayTracing(string card)
+        {
+            if (string.IsNullOrEmpty(card)) return null;
+            if (Regex.IsMatch(card, @"\bGeForce\s+(GTX?\s|MX\s?\d)", RegexOptions.IgnoreCase))
+                return "no hardware ray tracing (GTX 16 series and older)";
+            if (Regex.IsMatch(card, @"\bRadeon(\(TM\))?\s+(RX\s*(5\d{3}[A-Z]?|[45]\d{2}[A-Z]?)\b|RX\s*Vega|Vega\s+(56|64|Frontier)\b|VII\b|R[579]\s)", RegexOptions.IgnoreCase))
+                return "no hardware ray tracing (RX 5000 series and older)";
+            return null;
+        }
+
         // NVIDIA's own way of saying its driver version (32.0.15.6614 -> 566.14); others as Windows says it.
         public static string DriverName(string card, string version)
         {
@@ -201,6 +214,13 @@ namespace Larp
                 string v = (f.Driver != null ? "Version " + DriverName(f.Card, f.Driver) + " for the " : "The driver of the ") + f.Card + (f.DriverDate > DateTime.MinValue ? ", from " + f.DriverDate.ToString("yyyy-MM-dd") : "") + ".";
                 bool old = f.DriverDate > DateTime.MinValue && (f.Now - f.DriverDate).TotalDays > 365;
                 add("Graphics driver", v, old ? Warning : Ok, old ? "The driver is over a year old: install the card maker's newest." : null);
+                // A card without the ray tracing larp needs (DirectX ray tracing tier 1.1): larp leaves the game's ray-traced
+                // passes out there, and the lighting built on them is missing, so the picture is white or black and very slow
+                // (a GTX 1660 Ti report, 12-20). Said only for cards known to lack it; other cards get no line.
+                string lacks = NoRayTracing(f.Card);
+                if (lacks != null)
+                    add("Graphics card", f.Card + ": " + lacks + ".", Problem,
+                        "larp needs a card with ray tracing and mesh shaders: NVIDIA RTX 20 series or newer, AMD RX 6000 or newer, or Intel Arc. On this card the game's lighting is left out, so the picture comes out broken (white or black) and very slow.");
             }
 
             // The game's files.

@@ -13,12 +13,12 @@
 // the same and the primitive, through registers the three walks of a triple all write (each under
 // its own lanes), so those loads take the pointers of whichever walk committed. Each walk counts
 // its passes from 0 and leaves at the cap 0xffff; the code after X takes a count past 0xfffe as
-// shadowed. The body's material index goes through v_readfirstlane and scalar loads (the
+// shadowed. The body's material index goes through a first-lane read and scalar loads (the
 // instance's node pointer and node offset in scalars: `Body::scalars`), so each body runs once per
 // candidate instance (`Range::waterfall`). The three walks of a triple form a group
 // (`Site::group`). The far walks' flags register is 0x204 (ACCEPT_FIRST |
 // SKIP_PROCEDURAL_PRIMITIVES) or'd with 32 or 16 and 0x80 or 0 made per lane before the walks
-// (v_cndmask_b32 .., 32, 16, then or'd with a v_cndmask_b32 .., 0x80, 0), which the walk reads as
+// (two per-lane selects, of 32 or 16 and of 0x80 or 0), which the walk reads as
 // D3D's cull (bits 4-5) and CULL_NON_OPAQUE.
 Entry {
     hash: 0x1250_dc06_56b3_c091,

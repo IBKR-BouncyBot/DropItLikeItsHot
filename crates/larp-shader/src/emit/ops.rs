@@ -15,13 +15,27 @@
 //! The key of an entry is the length and FNV-1a of the program's code as stored, as a
 //! [`super::by_hash::Code`] rule's, so that containers that differ only around the code share
 //! it; `LARP_NATIVE_RULES` goes by the hash of the program being translated on the thread.
+//!
+//! Five kinds can work on the program's own words before it is decoded ([`in_code`], from
+//! `NativeProgram::patched_code`): [`Op::Set`] and [`Op::SetEach`] change source operands of an
+//! instruction, [`Op::Offset`] the byte offset of an LDS access, [`Op::Drop`] makes one `s_nop`
+//! and [`Op::Put`] puts our words of the same length in its place. What the decoding itself makes
+//! of the code (a scalar parked in a VGPR lane becomes a scalar move, `ir::build`) then sees the
+//! changed code. An entry all of whose operations are of these five works on the words; an entry
+//! with any other works on the IR, these five included (the same words, in the IR). The others
+//! work on the IR only: [`Op::Plant`] and [`Op::PlantIn`] put our instructions after one,
+//! [`Op::Replace`] puts them in its place (any number, none included), [`Op::Swap`] exchanges the
+//! two values of a shift-and-combine and [`Op::AtLeast`] makes a compare a loop's new exit test.
+//! The instruction each of these is for is named by [`Is`]: its name, what it writes and what it
+//! reads.
 
-use crate::gfx10::{self, Instruction};
+use crate::gfx10::{self, Encoding, Fields, Instruction, Operand};
 use crate::ir::{self, Block, Inst, Program, Reg};
 
 use super::by_hash::{self, Feed};
 
 /// The operations of one program under one switch.
+#[derive(Clone, Copy)]
 pub(crate) struct Entry {
     /// The key: the length in bytes and the FNV-1a (64-bit) of the program's GFX10 code as stored.
     pub len: usize,
@@ -38,6 +52,12 @@ pub(crate) enum When {
     AtlasLayout,
     /// `LARP_LAMP_SHADOW_FIX` (on unless `=0`) with the atlas layout on.
     LampShadowFix,
+    /// On a host of 32-lane waves only (`super::host_uses_wave32`): a fix for what only a
+    /// console wave split in two gets wrong.
+    Wave32,
+    /// `LARP_GI_ULTRA_REFLECT_FIX` (on unless `=0`): reflections traced at the screen's
+    /// resolution (global illumination Ultra).
+    GiUltraReflect,
 }
 
 impl When {
@@ -46,6 +66,8 @@ impl When {
             When::Always => true,
             When::AtlasLayout => by_hash::shadow_atlas_layout(),
             When::LampShadowFix => by_hash::lamp_shadow_fix(),
+            When::Wave32 => super::host_uses_wave32(),
+            When::GiUltraReflect => by_hash::gi_ultra_reflect_fix(),
         }
     }
 
@@ -54,9 +76,127 @@ impl When {
             When::Always => 0,
             When::AtlasLayout => 1,
             When::LampShadowFix => 2,
+            When::Wave32 => 3,
+            When::GiUltraReflect => 4,
         }
     }
 }
+
+/// One operand, as [`Is`] names what an instruction must write and read, and as [`Op::Set`]
+/// names the source it changes and what it becomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arg {
+    /// The scalar register `s<n>` (a range's first; 106 is VCC, 126 EXEC).
+    S(u8),
+    /// The vector register `v<n>` (a range's first).
+    V(u8),
+    /// An inline constant or another source without a register, by its operand code: 128 + n
+    /// for the integer n in 0..=64, 192 + n for -n (n 1..=16), 240.. the float constants, and
+    /// the hardware's own values (239 the exiting wave id of a primitive-ordered section).
+    K(u8),
+    /// Whatever is there, or nothing (a destination only).
+    Any,
+}
+
+impl Arg {
+    fn fits(self, op: Option<&Operand>) -> bool {
+        match (self, op) {
+            (Arg::Any, _) => true,
+            (Arg::S(n), Some(&Operand::Scalar { code, .. })) => code == n,
+            (Arg::V(n), Some(&Operand::Vector { reg, .. })) => reg == n,
+            (Arg::K(c), Some(&Operand::Const(k))) => k == c,
+            _ => false,
+        }
+    }
+
+    /// The operand's code in a source field (a VGPR is 256 + its number); none for a literal
+    /// (255, a word more) and [`Arg::Any`].
+    fn code(self) -> Option<u32> {
+        match self {
+            Arg::S(n) => Some(u32::from(n)),
+            Arg::V(n) => Some(256 + u32::from(n)),
+            Arg::K(c) if c != 255 => Some(u32::from(c)),
+            _ => None,
+        }
+    }
+
+    fn feed(self, f: &mut Feed) {
+        match self {
+            Arg::S(n) => f.u64(0x100 | u64::from(n)),
+            Arg::V(n) => f.u64(0x200 | u64::from(n)),
+            Arg::K(c) => f.u64(0x300 | u64::from(c)),
+            Arg::Any => f.u64(0x400),
+        }
+    }
+}
+
+/// The instruction an operation is for: its name, the register it writes (its destination; not
+/// a carry or SCC) and registers or constants it reads, each a source of its own in any order.
+/// The name may be several, `|` between them, and one ending in `*` stands for every name that
+/// begins with what is before it (where the spec says what an instruction does, not which form
+/// the compiler chose for it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Is {
+    pub name: &'static str,
+    pub dst: Arg,
+    pub src: &'static [Arg],
+}
+
+impl Is {
+    /// Whether `name` is one of the names this one stands for.
+    fn named(&self, name: &str) -> bool {
+        self.name.split('|').any(|n| n.strip_suffix('*').map_or(n == name, |head| name.starts_with(head)))
+    }
+
+    /// Whether `machine`, with the fields `fields`, is this instruction, or why it is not.
+    fn check(&self, machine: &Instruction, fields: &Fields) -> Result<(), String> {
+        let at = machine.offset;
+        let name = machine.name().unwrap_or("");
+        if !self.named(name) {
+            return Err(format!("{} expected at {at:#x}, {name} found", self.name));
+        }
+        let (dst, src) = operands(fields);
+        if !self.dst.fits(dst.as_ref()) {
+            return Err(format!("the instruction at {at:#x} does not write {:?}", self.dst));
+        }
+        let mut taken = vec![false; src.len()];
+        for want in self.src {
+            let Some(i) = (0..src.len()).find(|&i| !taken[i] && want.fits(Some(&src[i]))) else {
+                return Err(format!("the instruction at {at:#x} does not read {want:?}"));
+            };
+            taken[i] = true;
+        }
+        Ok(())
+    }
+
+    fn feed(&self, f: &mut Feed) {
+        f.list(self.name.as_bytes(), |f, &b| f.u8(b));
+        self.dst.feed(f);
+        f.list(self.src, |f, a| a.feed(f));
+    }
+}
+
+/// The destination and the sources of an ALU instruction, in operand order (a VOP2
+/// `v_cndmask_b32` and a carry-in read VCC last); none of another kind.
+pub(crate) fn operands(fields: &Fields) -> (Option<Operand>, Vec<Operand>) {
+    match fields {
+        Fields::Valu(v) => (v.dst, v.src.clone()),
+        Fields::Sop { dst, src, .. } => (*dst, src.clone()),
+        _ => (None, Vec::new()),
+    }
+}
+
+/// Whether `inst` ends a block or the program (a branch, the program's end, an indirect jump):
+/// no operation leaves it out or plants after it.
+fn flows(inst: &Instruction) -> bool {
+    let name = inst.name().unwrap_or("");
+    matches!(name, "s_branch" | "s_setpc_b64" | "s_call_b64" | "s_code_end")
+        || name.starts_with("s_cbranch")
+        || name.starts_with("s_endpgm")
+}
+
+/// `s_nop 0`.
+const S_NOP: u32 = 0xBF80_0000;
 
 /// One operation: `at` is the offset of an instruction of the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +209,43 @@ pub(crate) enum Op {
     /// The `v_med3_i32 dst, x, 0, 7` at `at` (an index held to 0..7) holds `x` to
     /// `of & low ..= of | high` instead (0..7 narrowed to the part `of` is in).
     Within { at: usize, of: u8, low: u8, high: u8 },
+    /// Before decoding (or in the IR, see the module notes): the source `from` of the
+    /// instruction at `at` (an `is`) becomes `to`, in the instruction's own field (the
+    /// instruction keeps its kind and its length). `from` must be one source only.
+    Set { at: usize, is: Is, from: Arg, to: Arg },
+    /// As [`Op::Set`], for every source of the instruction that is `from` (one or more): a
+    /// shift-and-combine whose shift and whose other operand are the same constant.
+    SetEach { at: usize, is: Is, from: Arg, to: Arg },
+    /// As [`Op::Set`], for the byte offset of the LDS access at `at` (an `is` of one address,
+    /// not a pair): `from` becomes `to`.
+    Offset { at: usize, is: Is, from: u16, to: u16 },
+    /// Before decoding (or in the IR): the instruction at `at` (an `is`, which neither branches
+    /// nor ends the program) becomes `s_nop`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no entry yet: the code swaps of `s_nop` alone (`by_hash/own_code.rs`) need no place check"))]
+    Drop { at: usize, is: Is },
+    /// Before decoding (or in the IR): the instruction at `at` (an `is`, which neither branches
+    /// nor ends the program) becomes our straight-line `words`, as many words as it has (a wait
+    /// the translation has no use for, made a value the operations after it read).
+    Put { at: usize, is: Is, words: &'static [u32] },
+    /// In the IR: our instructions `words` right after the instruction at `at` (an `is`, which
+    /// neither branches nor ends the program), at its offset.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no entry yet (`super::ordered_entry` plants at the start through `at_entry`)"))]
+    Plant { at: usize, is: Is, words: &'static [u32] },
+    /// In the IR: as [`Op::Plant`], after the one instruction that is `is` among those that
+    /// start in `from..to` (a place a spec gives as a stretch). None, or two, do not fit.
+    PlantIn { from: usize, to: usize, is: Is, words: &'static [u32] },
+    /// In the IR: our instructions `words`, any number (none: the instruction is left out), in
+    /// place of the instruction at `at` (an `is`, which neither branches nor ends the program).
+    Replace { at: usize, is: Is, words: &'static [u32] },
+    /// In the IR: the three-source instruction at `at` (an `is` in its long form, without
+    /// modifiers), whose second source is `from` (`a << from | b`, a value packed above
+    /// another), takes its first and third sources the other way round and `to` second
+    /// (`b << to | a`).
+    Swap { at: usize, is: Is, from: Arg, to: Arg },
+    /// In the IR: the compare at `at` (an `is` of 32-bit integers, of one register and one
+    /// constant: a loop's exit test) becomes "the register is `k` or more" (unsigned), into
+    /// the same destination (SCC, VCC, an SGPR pair or EXEC as the compare had it).
+    AtLeast { at: usize, is: Is, k: u32 },
 }
 
 /// The forms of [`Op::Guard`].
@@ -88,12 +265,40 @@ pub(crate) enum Guard {
     RootOfPositive,
 }
 
-/// The table.
-const TABLE: &[Entry] = include!("by_hash/ops.rs");
+/// The table: the entries of `by_hash/ops.rs`, then those of `by_hash/fixes.rs`, then those of
+/// `by_hash/reflections.rs`.
+const TABLE: &[Entry] = &{
+    const A: &[Entry] = include!("by_hash/ops.rs");
+    const B: &[Entry] = include!("by_hash/fixes.rs");
+    const C: &[Entry] = include!("by_hash/reflections.rs");
+    let mut all = [Entry::EMPTY; A.len() + B.len() + C.len()];
+    let mut i = 0;
+    while i < all.len() {
+        all[i] = if i < A.len() {
+            A[i]
+        } else if i < A.len() + B.len() {
+            B[i - A.len()]
+        } else {
+            C[i - A.len() - B.len()]
+        };
+        i += 1;
+    }
+    all
+};
+
+impl Entry {
+    /// (a placeholder while [`TABLE`] is put together)
+    const EMPTY: Entry = Entry { len: 0, fnv: 0, when: When::Always, ops: &[] };
+}
 
 thread_local! {
     /// [`without`] on this thread.
     static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether [`without`] holds on this thread (`super::ordered_entry` goes by it too).
+pub(super) fn off() -> bool {
+    OFF.get()
 }
 
 /// Runs `f` (translations on this thread) with no operation applied: the second try of a
@@ -122,14 +327,217 @@ pub(crate) fn places(len: usize, fnv: u64) -> Vec<usize> {
     TABLE.iter().filter(|e| e.len == len && e.fnv == fnv).flat_map(|e| e.ops.iter().map(Op::at)).collect()
 }
 
+/// Whether the table has an entry for the program with this key under the switch `when` (for
+/// the tables' tests).
+#[cfg(test)]
+pub(crate) fn has_entry(len: usize, fnv: u64, when: When) -> bool {
+    TABLE.iter().any(|e| e.len == len && e.fnv == fnv && e.when == when)
+}
+
 /// Whether any operation is on for the program with this code as stored.
 pub(super) fn any(code: &[u8]) -> bool {
     !entries(code).is_empty()
 }
 
-/// `p`, the IR of the program with the code `code` as stored, with its operations.
+/// `code`, the code of the program whose code as stored is `stored` as the code swaps left it,
+/// with the operations of its entries that work on its words ([`Op::on_words`]).
+pub(crate) fn in_code(stored: &[u8], code: &mut [u8], wave64: bool) {
+    for entry in entries(stored).into_iter().filter(|e| e.ops.iter().all(Op::on_words)) {
+        match rewritten(entry.ops, code, wave64) {
+            Ok(words) => {
+                for (at, words) in words {
+                    for (k, w) in words.iter().enumerate() {
+                        code[at + 4 * k..at + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+                    }
+                }
+                note(entry, &format!("{} operations on the code at their places ({:?})", entry.ops.len(), entry.when));
+            }
+            Err(why) => note(entry, &format!("left as it was ({:?}): {why}", entry.when)),
+        }
+    }
+}
+
+/// The words each of `ops` (all [`Op::on_words`]) gives the instruction at its offset in
+/// `code`, or why one of them does not fit (then nothing is done).
+pub(crate) fn rewritten(ops: &[Op], code: &[u8], wave64: bool) -> Result<Vec<(usize, Vec<u32>)>, String> {
+    let list = gfx10::decode(code).map_err(|e| format!("the code does not decode: {e:?}"))?;
+    let mut out: Vec<(usize, Vec<u32>)> = Vec::new();
+    for op in ops {
+        let at = op.at();
+        if out.iter().any(|e| e.0 == at) {
+            return Err(format!("two operations at {at:#x}"));
+        }
+        let inst = list.binary_search_by_key(&at, |i| i.offset).map(|k| &list[k]).map_err(|_| format!("no instruction at {at:#x}"))?;
+        out.push((at, on_word(op, inst, wave64)?));
+    }
+    Ok(out)
+}
+
+/// The words an operation that can work on the words ([`Op::on_words`]) gives `inst`, the
+/// instruction at its offset, as many as it has; or why it is not the instruction the
+/// operation is for.
+fn on_word(op: &Op, inst: &Instruction, wave64: bool) -> Result<Vec<u32>, String> {
+    let at = inst.offset;
+    let fields = inst.fields(wave64);
+    let ours = |is: &Is| -> Result<(), String> {
+        is.check(inst, &fields)?;
+        if flows(inst) {
+            return Err(format!("the instruction at {at:#x} branches or ends the program"));
+        }
+        Ok(())
+    };
+    match *op {
+        Op::Set { is, from, to, .. } => {
+            is.check(inst, &fields)?;
+            with_source(inst, wave64, from, to)
+        }
+        Op::SetEach { is, from, to, .. } => {
+            is.check(inst, &fields)?;
+            with_each_source(inst, wave64, from, to)
+        }
+        Op::Offset { is, from, to, .. } => {
+            is.check(inst, &fields)?;
+            with_offset(inst, wave64, from, to)
+        }
+        Op::Drop { is, .. } => {
+            ours(&is)?;
+            Ok(vec![S_NOP; inst.words.len()])
+        }
+        Op::Put { is, words, .. } => {
+            ours(&is)?;
+            split(words)?;
+            if words.len() != inst.words.len() {
+                return Err(format!("{} words in place of the {} of the instruction at {at:#x}", words.len(), inst.words.len()));
+            }
+            Ok(words.to_vec())
+        }
+        _ => Err(format!("the operation at {at:#x} is one on the IR")),
+    }
+}
+
+/// The words of `inst` with every source that is `from` made `to`: as [`with_source`], for
+/// one or more of them.
+pub(crate) fn with_each_source(inst: &Instruction, wave64: bool, from: Arg, to: Arg) -> Result<Vec<u32>, String> {
+    let at = inst.offset;
+    let (_, src) = operands(&inst.fields(wave64));
+    let each: Vec<usize> = (0..src.len()).filter(|&i| from.fits(Some(&src[i]))).collect();
+    if each.is_empty() {
+        return Err(format!("the instruction at {at:#x} does not read {from:?}"));
+    }
+    let mut made = inst.clone();
+    for i in each {
+        let words = with_source_at(&made, wave64, i, to)?;
+        made = one(&words, at)?;
+    }
+    Ok(made.words)
+}
+
+/// The words of `inst`, an LDS access of one address, with its byte offset `from` made `to`
+/// (the 16 bits of the first word's offset fields).
+pub(crate) fn with_offset(inst: &Instruction, wave64: bool, from: u16, to: u16) -> Result<Vec<u32>, String> {
+    let at = inst.offset;
+    let name = inst.name().unwrap_or("");
+    let Fields::Ds { offset0, offset1, .. } = inst.fields(wave64) else {
+        return Err(format!("the instruction at {at:#x} is no LDS access"));
+    };
+    if name.starts_with("ds_read2") || name.starts_with("ds_write2") || name.contains("st64") {
+        return Err(format!("the LDS access at {at:#x} has two addresses"));
+    }
+    let offset = u16::from(offset0) | (u16::from(offset1) << 8);
+    if offset != from {
+        return Err(format!("the LDS access at {at:#x} has the offset {offset}, not {from}"));
+    }
+    let mut words = inst.words.clone();
+    words[0] = (words[0] & !0xFFFF) | u32::from(to);
+    let made = one(&words, at).map_err(|e| format!("at {at:#x}: {e}"))?;
+    if made.name() != inst.name() {
+        return Err(format!("the LDS access at {at:#x} does not take the offset {to}"));
+    }
+    Ok(words)
+}
+
+/// The words of `inst` with its source `from` made `to`, in the field it has in the
+/// instruction's own encoding; the result decodes as the same instruction, as long, with `to`
+/// in that place. `from` must be one of its sources only.
+pub(crate) fn with_source(inst: &Instruction, wave64: bool, from: Arg, to: Arg) -> Result<Vec<u32>, String> {
+    let at = inst.offset;
+    let fields = inst.fields(wave64);
+    let (_, src) = operands(&fields);
+    let mut found = (0..src.len()).filter(|&i| from.fits(Some(&src[i])));
+    let i = found.next().ok_or_else(|| format!("the instruction at {at:#x} does not read {from:?}"))?;
+    if found.next().is_some() {
+        return Err(format!("the instruction at {at:#x} reads {from:?} more than once"));
+    }
+    with_source_at(inst, wave64, i, to)
+}
+
+/// The words of `inst` with its source `i` (in operand order) made `to`: as [`with_source`].
+pub(crate) fn with_source_at(inst: &Instruction, wave64: bool, i: usize, to: Arg) -> Result<Vec<u32>, String> {
+    let at = inst.offset;
+    let fields = inst.fields(wave64);
+    let code = to.code().ok_or_else(|| format!("{to:?} has no operand code"))?;
+    let plain = match &fields {
+        Fields::Valu(v) => v.sdwa.is_none() && v.dpp.is_none(),
+        _ => true,
+    };
+    let mut words = inst.words.clone();
+    let shift = match (inst.encoding, i) {
+        (Encoding::Vop3 | Encoding::Vop3p, 0..=2) => {
+            let s = 9 * i as u32;
+            words[1] = (words[1] & !(0x1FF << s)) | (code << s);
+            None
+        }
+        (Encoding::Vop1 | Encoding::Vop2 | Encoding::Vopc, 0) if plain && words.len() == 1 => Some((0, 0x1FF, code)),
+        (Encoding::Vop2 | Encoding::Vopc, 1) if plain && code >= 256 => Some((9, 0xFF, code - 256)),
+        (Encoding::Sop1 | Encoding::Sop2 | Encoding::Sopc, 0 | 1) if code < 256 => Some((8 * i as u32, 0xFF, code)),
+        _ => return Err(format!("source {i} of the instruction at {at:#x} has no field {to:?} fits")),
+    };
+    if let Some((s, mask, value)) = shift {
+        words[0] = (words[0] & !(mask << s)) | (value << s);
+    }
+    let made = one(&words, at).map_err(|e| format!("at {at:#x}: {e}"))?;
+    let (_, made_src) = operands(&made.fields(wave64));
+    if made.name() != inst.name() || made.words.len() != words.len() || !to.fits(made_src.get(i)) {
+        return Err(format!("the instruction at {at:#x} does not take {to:?} for its source {i}"));
+    }
+    Ok(words)
+}
+
+/// The one instruction `words` are, at `offset`.
+fn one(words: &[u32], offset: usize) -> Result<Instruction, String> {
+    // (decoded as code is, before an `s_endpgm` so that the decoder ends there)
+    let bytes: Vec<u8> = words.iter().chain(&[0xBF81_0000]).flat_map(|w| w.to_le_bytes()).collect();
+    let mut list = gfx10::decode(&bytes).map_err(|e| format!("the words do not decode: {e:?}"))?;
+    if list.len() != 2 || list[0].words.len() != words.len() {
+        return Err("the words decode as more than one instruction".into());
+    }
+    Ok(Instruction { offset, ..list.swap_remove(0) })
+}
+
+/// `words` split into instructions, in order: straight-line code of ours, none of which branches
+/// or ends the program.
+fn split(words: &[u32]) -> Result<Vec<Vec<u32>>, String> {
+    let bytes: Vec<u8> = words.iter().chain(&[0xBF81_0000]).flat_map(|w| w.to_le_bytes()).collect();
+    let list = gfx10::decode(&bytes).map_err(|e| format!("the operation's words are not straight-line code: {e:?}"))?;
+    let mut at = 0;
+    let mut out = Vec::new();
+    for inst in &list[..list.len() - 1] {
+        if inst.offset != at || flows(inst) {
+            return Err("the operation's words are not straight-line code".into());
+        }
+        at += 4 * inst.words.len();
+        out.push(inst.words.clone());
+    }
+    if at != 4 * words.len() || list.last().is_none_or(|end| end.offset != at) {
+        return Err("the operation's words are not straight-line code".into());
+    }
+    Ok(out)
+}
+
+/// `p`, the IR of the program with the code `code` as stored, with its operations on the IR
+/// (those on its words are [`in_code`]'s).
 pub(crate) fn applied(code: &[u8], mut p: Program) -> Program {
-    for entry in entries(code) {
+    for entry in entries(code).into_iter().filter(|e| !e.ops.iter().all(Op::on_words)) {
         match planted(entry.ops, &p) {
             Ok(q) => {
                 note(entry, &format!("{} operations at their places ({:?})", entry.ops.len(), entry.when));
@@ -177,6 +585,70 @@ pub(super) fn feed(code: &[u8], f: &mut Feed) -> bool {
                 f.u8(low);
                 f.u8(high);
             }
+            Op::Set { at, is, from, to } => {
+                f.u64(5);
+                f.usize(at);
+                is.feed(f);
+                from.feed(f);
+                to.feed(f);
+            }
+            Op::Drop { at, is } => {
+                f.u64(6);
+                f.usize(at);
+                is.feed(f);
+            }
+            Op::Plant { at, is, words } => {
+                f.u64(7);
+                f.usize(at);
+                is.feed(f);
+                f.list(words, |f, &w| f.u32(w));
+            }
+            Op::Replace { at, is, words } => {
+                f.u64(8);
+                f.usize(at);
+                is.feed(f);
+                f.list(words, |f, &w| f.u32(w));
+            }
+            Op::SetEach { at, is, from, to } => {
+                f.u64(9);
+                f.usize(at);
+                is.feed(f);
+                from.feed(f);
+                to.feed(f);
+            }
+            Op::Offset { at, is, from, to } => {
+                f.u64(10);
+                f.usize(at);
+                is.feed(f);
+                f.u32(u32::from(from));
+                f.u32(u32::from(to));
+            }
+            Op::Put { at, is, words } => {
+                f.u64(11);
+                f.usize(at);
+                is.feed(f);
+                f.list(words, |f, &w| f.u32(w));
+            }
+            Op::PlantIn { from, to, is, words } => {
+                f.u64(12);
+                f.usize(from);
+                f.usize(to);
+                is.feed(f);
+                f.list(words, |f, &w| f.u32(w));
+            }
+            Op::Swap { at, is, from, to } => {
+                f.u64(13);
+                f.usize(at);
+                is.feed(f);
+                from.feed(f);
+                to.feed(f);
+            }
+            Op::AtLeast { at, is, k } => {
+                f.u64(14);
+                f.usize(at);
+                is.feed(f);
+                f.u32(k);
+            }
         });
     }
     !entries.is_empty()
@@ -193,8 +665,17 @@ fn note(entry: &Entry, what: &str) {
 /// instruction itself or what takes its place, and the instructions after it.
 struct Edit {
     before: Vec<Vec<u32>>,
-    own: Option<Vec<u32>>,
+    own: Own,
     after: Vec<Vec<u32>>,
+}
+
+/// What becomes of the instruction an operation is at.
+enum Own {
+    Kept,
+    /// Words of the same length in its place.
+    Words(Vec<u32>),
+    /// Left out.
+    Gone,
 }
 
 /// `v<n>` as a source operand.
@@ -205,21 +686,70 @@ fn v(n: u8) -> u32 {
 impl Op {
     fn at(&self) -> usize {
         match *self {
-            Op::Guard { at, .. } | Op::Times { at, .. } | Op::Within { at, .. } => at,
+            Op::Guard { at, .. }
+            | Op::Times { at, .. }
+            | Op::Within { at, .. }
+            | Op::Set { at, .. }
+            | Op::SetEach { at, .. }
+            | Op::Offset { at, .. }
+            | Op::Drop { at, .. }
+            | Op::Put { at, .. }
+            | Op::Plant { at, .. }
+            | Op::PlantIn { from: at, .. }
+            | Op::Replace { at, .. }
+            | Op::Swap { at, .. }
+            | Op::AtLeast { at, .. } => at,
+        }
+    }
+
+    /// Whether the operation can work on the program's words before it is decoded
+    /// ([`in_code`]); an entry all of whose operations can does, any other works on the IR
+    /// ([`applied`]).
+    fn on_words(&self) -> bool {
+        matches!(self, Op::Set { .. } | Op::SetEach { .. } | Op::Offset { .. } | Op::Drop { .. } | Op::Put { .. })
+    }
+
+    /// The offset of the instruction the operation is for in `p`: its own, or for
+    /// [`Op::PlantIn`] the one instruction of its stretch that is its `is`.
+    fn place(&self, p: &Program) -> Result<usize, String> {
+        let Op::PlantIn { from, to, is, .. } = *self else {
+            return Ok(self.at());
+        };
+        let mut hits: Vec<usize> = p
+            .blocks
+            .iter()
+            .flat_map(|b| b.insts.iter())
+            .filter(|i| (from..to).contains(&i.machine.offset) && super::sites::Synthetic::of(&i.machine).is_none())
+            .filter(|i| is.check(&i.machine, &i.fields).is_ok())
+            .map(|i| i.machine.offset)
+            .collect();
+        hits.sort_unstable();
+        hits.dedup();
+        match hits[..] {
+            [only] => Ok(only),
+            [] => Err(format!("no {} writing {:?} in {from:#x}..{to:#x}", is.name, is.dst)),
+            _ => Err(format!("{} instructions {} writing {:?} in {from:#x}..{to:#x}", hits.len(), is.name, is.dst)),
         }
     }
 
     /// The edit of `inst`, the instruction at the operation's offset, or why it is not the
     /// instruction the operation is for. `spare` is the first of two VGPRs the program does
     /// not use.
-    fn edit(&self, inst: &Inst, spare: Option<u8>) -> Result<Edit, String> {
+    fn edit(&self, inst: &Inst, spare: Option<u8>, wave64: bool) -> Result<Edit, String> {
         let words = &inst.machine.words;
         let name = inst.name();
         let expect = |want: &str| if name == want { Ok(()) } else { Err(format!("{want} expected at {:#x}, {name} found", self.at())) };
         let writes = |reg: u8| {
             if inst.writes.iter().any(|w| w.0 == Reg::V(reg)) { Ok(()) } else { Err(format!("the instruction at {:#x} does not write v{reg}", self.at())) }
         };
-        let none = || Edit { before: Vec::new(), own: None, after: Vec::new() };
+        let none = || Edit { before: Vec::new(), own: Own::Kept, after: Vec::new() };
+        let ours = |is: Is| -> Result<(), String> {
+            is.check(&inst.machine, &inst.fields)?;
+            if flows(&inst.machine) {
+                return Err(format!("the instruction at {:#x} branches or ends the program", self.at()));
+            }
+            Ok(())
+        };
         match *self {
             Op::Guard { form: Guard::NanFails, .. } => {
                 expect("v_cmp_lt_f32")?;
@@ -229,7 +759,7 @@ impl Op {
                 // (the opcode, bits 16 to 25 of a VOP3 instruction: 0x001 less than, 0x009 not greater or equal)
                 let mut own = words.clone();
                 own[0] = (own[0] & !0x03FF_0000) | (0x009 << 16);
-                Ok(Edit { own: Some(own), ..none() })
+                Ok(Edit { own: Own::Words(own), ..none() })
             }
             Op::Guard { form: Guard::MostU { reg, most }, .. } => {
                 expect("v_cvt_u32_f32")?;
@@ -251,7 +781,7 @@ impl Op {
                 // v_max_f32 v<spare>, 0, v<source>
                 let max = (0x10 << 25) | (u32::from(spare) << 17) | ((words[0] & 0xFF) << 9) | 128;
                 let own = vec![(words[0] & !0x1FF) | v(spare)];
-                Ok(Edit { before: vec![vec![max]], own: Some(own), after: Vec::new() })
+                Ok(Edit { before: vec![vec![max]], own: Own::Words(own), after: Vec::new() })
             }
             Op::Times { reg, by, .. } => {
                 expect("v_add_f32")?;
@@ -274,24 +804,138 @@ impl Op {
                 let and = (0x1B << 25) | (u32::from(spare) << 17) | (u32::from(of) << 9) | (128 + u32::from(low));
                 let or = (0x1C << 25) | (u32::from(spare + 1) << 17) | (u32::from(of) << 9) | (128 + u32::from(high));
                 let own = vec![words[0], (words[1] & 0x1FF) | (v(spare) << 9) | (v(spare + 1) << 18)];
-                Ok(Edit { before: vec![vec![and], vec![or]], own: Some(own), after: Vec::new() })
+                Ok(Edit { before: vec![vec![and], vec![or]], own: Own::Words(own), after: Vec::new() })
+            }
+            Op::Plant { is, words, .. } | Op::PlantIn { is, words, .. } => {
+                ours(is)?;
+                Ok(Edit { after: split(words)?, ..none() })
+            }
+            Op::Replace { is, words, .. } => {
+                ours(is)?;
+                Ok(Edit { before: split(words)?, own: Own::Gone, after: Vec::new() })
+            }
+            Op::Swap { is, from, to, .. } => {
+                ours(is)?;
+                swapped(inst, from, to).map(|own| Edit { own: Own::Words(own), ..none() })
+            }
+            Op::AtLeast { is, k, .. } => {
+                ours(is)?;
+                let words = at_least(&inst.machine, &inst.fields, k)?;
+                Ok(Edit { before: split(&words)?, own: Own::Gone, after: Vec::new() })
+            }
+            // (the operations that can work on the words, in an entry that works on the IR)
+            Op::Drop { .. } => on_word(self, &inst.machine, wave64).map(|_| Edit { own: Own::Gone, ..none() }),
+            Op::Put { .. } => {
+                let words = on_word(self, &inst.machine, wave64)?;
+                Ok(Edit { before: split(&words)?, own: Own::Gone, after: Vec::new() })
+            }
+            Op::Set { .. } | Op::SetEach { .. } | Op::Offset { .. } => {
+                on_word(self, &inst.machine, wave64).map(|own| Edit { own: Own::Words(own), ..none() })
             }
         }
     }
 }
 
+/// The words of `inst` (a three-source instruction in its long form whose second source is
+/// `from`, without modifiers) with its first and third sources exchanged and `to` second.
+fn swapped(inst: &Inst, from: Arg, to: Arg) -> Result<Vec<u32>, String> {
+    let at = inst.machine.offset;
+    let Fields::Valu(v) = &inst.fields else {
+        return Err(format!("the instruction at {at:#x} is no vector ALU instruction"));
+    };
+    if inst.machine.encoding != Encoding::Vop3 || v.src.len() != 3 {
+        return Err(format!("the instruction at {at:#x} is not of three sources in its long form"));
+    }
+    if v.neg != 0 || v.abs != 0 || v.opsel != 0 || v.clamp || v.omod != 0 {
+        return Err(format!("the instruction at {at:#x} has modifiers"));
+    }
+    if !from.fits(v.src.get(1)) {
+        return Err(format!("the instruction at {at:#x} does not take {from:?} second"));
+    }
+    let to = to.code().ok_or_else(|| format!("{to:?} has no operand code"))?;
+    // (the second word: the three sources, 9 bits each from bit 0, then the output modifier
+    // and the negations, none here)
+    let mut words = inst.machine.words.clone();
+    let w = words[1];
+    words[1] = (w & !0x07FF_FFFF) | ((w >> 18) & 0x1FF) | (to << 9) | ((w & 0x1FF) << 18);
+    Ok(words)
+}
+
+/// Our words for "the register `inst` compares is `k` or more" (unsigned), into the
+/// destination `inst` writes: `inst` a compare of 32-bit integers of one register and one
+/// constant, in any of its four forms (`s_cmpk_*`, `s_cmp_*`, `v_cmp(x)_*` short or long).
+fn at_least(inst: &Instruction, fields: &Fields, k: u32) -> Result<Vec<u32>, String> {
+    let at = inst.offset;
+    let name = inst.name().unwrap_or("");
+    if !(name.ends_with("_u32") || name.ends_with("_i32")) || !(name.starts_with("s_cmp") || name.starts_with("v_cmp")) {
+        return Err(format!("the instruction at {at:#x} is no compare of 32-bit integers"));
+    }
+    let (_, src) = operands(fields);
+    let register = |o: &Operand| match *o {
+        Operand::Scalar { code, dwords: 1 } => Some(u32::from(code)),
+        Operand::Vector { reg, dwords: 1 } => Some(256 + u32::from(reg)),
+        _ => None,
+    };
+    let constant = |o: &Operand| matches!(o, Operand::Const(c) if (128..=208).contains(c)) || matches!(o, Operand::Literal(_));
+    let reg = match src.as_slice() {
+        [only] if inst.encoding == Encoding::Sopk => register(only),
+        [a, b] if constant(b) => register(a),
+        [a, b] if constant(a) => register(b),
+        _ => None,
+    };
+    let reg = reg.ok_or_else(|| format!("the compare at {at:#x} is not of one register and one constant"))?;
+    if let Fields::Valu(v) = fields
+        && (v.neg != 0 || v.abs != 0 || v.sdwa.is_some() || v.dpp.is_some())
+    {
+        return Err(format!("the compare at {at:#x} has modifiers"));
+    }
+    // `k` as a source: an inline constant up to 64, else a literal after the instruction
+    let (code, literal) = if k <= 64 { (128 + k, None) } else { (255, Some(k)) };
+    let w0 = inst.words[0];
+    let x = name.starts_with("v_cmpx_");
+    let mut words = match inst.encoding {
+        Encoding::Sopk => {
+            let k = u16::try_from(k).map_err(|_| format!("{k} does not fit the compare at {at:#x}"))?;
+            // s_cmpk_ge_u32 (opcode 0x0c, bits 23 to 27) of the same register
+            return Ok(vec![(w0 & !(0x1F << 23) & !0xFFFF) | (0x0C << 23) | u32::from(k)]);
+        }
+        // s_cmp_ge_u32 reg, k
+        Encoding::Sopc if reg < 128 => vec![0xBF00_0000 | (0x09 << 16) | (code << 8) | reg],
+        // v_cmp(x)_le_u32 vcc, k, reg (k <= reg): the short form has room for a constant first
+        // only, and the register second must be a VGPR
+        Encoding::Vopc if reg >= 256 && inst.words.len() == 1 + usize::from(w0 & 0x1FF == 255) => {
+            let op = if x { 0xD3 } else { 0xC3 };
+            vec![(0x3E << 25) | (op << 17) | ((reg - 256) << 9) | code]
+        }
+        // v_cmp(x)_ge_u32 dst, reg, k in the long form (the destination in bits 0 to 7)
+        Encoding::Vop3 => {
+            let op = if x { 0xD6 } else { 0xC6 };
+            vec![0xD400_0000 | (op << 16) | (w0 & 0xFF), reg | (code << 9)]
+        }
+        _ => return Err(format!("the compare at {at:#x} has no form of ours")),
+    };
+    words.extend(literal);
+    Ok(words)
+}
+
 /// The instruction our `words` are, as the IR has it, at `offset`.
 fn encoded(words: &[u32], offset: usize, wave64: bool, vgprs: u16) -> Result<Inst, String> {
-    // (decoded as code is, before an `s_endpgm` so that the decoder ends there)
-    let bytes: Vec<u8> = words.iter().chain(&[0xBF81_0000]).flat_map(|w| w.to_le_bytes()).collect();
-    let mut list = gfx10::decode(&bytes).map_err(|e| format!("an instruction of the operation does not decode: {e:?}"))?;
-    if list.len() != 2 || list[0].words.len() != words.len() {
-        return Err("an instruction of the operation decodes as more than one".into());
-    }
-    let machine = Instruction { offset, ..list.swap_remove(0) };
+    let machine = one(words, offset).map_err(|e| format!("an instruction of the operation: {e}"))?;
     ir::inst_of(machine, wave64, vgprs)
         .map_err(|e| format!("an instruction of the operation has no IR form: {e:?}"))?
         .ok_or_else(|| "an instruction of the operation is dropped by the IR".to_owned())
+}
+
+/// `p` with our instructions `words` before its first one, at the entry block's offset, in SSA
+/// form anew (`super::ordered_entry`: a value the hardware would have loaded at the start).
+pub(crate) fn at_entry(p: &Program, words: &[u32]) -> Result<Program, String> {
+    let at = p.blocks.first().ok_or("no block")?.offset;
+    let insts = split(words)?.iter().map(|w| encoded(w, at, p.wave64, p.vgprs)).collect::<Result<Vec<Inst>, String>>()?;
+    ir::rebuilt(p, |blocks: &mut Vec<Block>| {
+        blocks[0].insts.splice(0..0, insts);
+        Ok(())
+    })
+    .map_err(|e| format!("the program with the instructions at its start has no IR form: {e:?}"))
 }
 
 /// The highest VGPR `p` names.
@@ -309,7 +953,7 @@ pub(crate) fn planted(ops: &[Op], p: &Program) -> Result<Program, String> {
     // their instructions' offsets), and what it becomes.
     let mut edits: Vec<(usize, Vec<Inst>)> = Vec::new();
     for op in ops {
-        let at = op.at();
+        let at = op.place(p)?;
         if edits.iter().any(|e| e.0 == at) {
             return Err(format!("two operations at {at:#x}"));
         }
@@ -318,19 +962,20 @@ pub(crate) fn planted(ops: &[Op], p: &Program) -> Result<Program, String> {
         if found.any(|other| other.machine != inst.machine) {
             return Err(format!("two instructions at {at:#x}"));
         }
-        let edit = op.edit(inst, spare)?;
+        let edit = op.edit(inst, spare, p.wave64)?;
         let make = |words: &Vec<u32>| encoded(words, at, p.wave64, p.vgprs);
         let mut insts = edit.before.iter().map(make).collect::<Result<Vec<Inst>, String>>()?;
-        insts.push(match &edit.own {
-            Some(words) => {
+        match &edit.own {
+            Own::Words(words) => {
                 let own = make(words)?;
                 if own.machine.words.len() != inst.machine.words.len() {
                     return Err(format!("the instruction at {at:#x} would change its length"));
                 }
-                own
+                insts.push(own);
             }
-            None => inst.clone(),
-        });
+            Own::Kept => insts.push(inst.clone()),
+            Own::Gone => {}
+        }
         for words in &edit.after {
             insts.push(make(words)?);
         }
@@ -479,6 +1124,20 @@ mod tests {
     fn the_table_is_well_formed() {
         for (i, e) in TABLE.iter().enumerate() {
             assert!(!e.ops.is_empty() && e.len.is_multiple_of(4), "entry {i}");
+            // our words are straight-line code each instruction of which has an IR form
+            for op in e.ops {
+                if let Op::Plant { words, .. } | Op::PlantIn { words, .. } | Op::Replace { words, .. } | Op::Put { words, .. } = *op {
+                    for w in split(words).unwrap_or_else(|e| panic!("entry {i}: {e}")) {
+                        encoded(&w, 0, true, 256).unwrap_or_else(|e| panic!("entry {i}: {e}"));
+                    }
+                }
+                if let Op::Set { to, .. } | Op::SetEach { to, .. } | Op::Swap { to, .. } = *op {
+                    assert!(to.code().is_some(), "entry {i}");
+                }
+                if let Op::PlantIn { from, to, .. } = *op {
+                    assert!(from < to && to <= e.len && to.is_multiple_of(4), "entry {i}");
+                }
+            }
             for other in &TABLE[..i] {
                 assert!(other.len != e.len || other.fnv != e.fnv || other.when != e.when, "entry {i} is listed twice");
             }
@@ -488,6 +1147,203 @@ mod tests {
                 assert_eq!(same.iter().filter(|o| *o == at).count(), 1, "entry {i}: two operations at {at:#x}");
             }
         }
+    }
+
+    /// Code of our own words, then `s_endpgm`, as bytes.
+    fn bytes(words: &[u32]) -> Vec<u8> {
+        words.iter().chain(&[0xBF81_0000]).flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// The decoded text of `code`.
+    fn decoded(code: &[u8]) -> Vec<String> {
+        gfx10::decode(code).expect("decodes").iter().map(|i| i.text(true)).collect()
+    }
+
+    /// `code` with `ops` (on its words) written in.
+    fn rewrite(ops: &[Op], code: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out = code.to_vec();
+        for (at, words) in rewritten(ops, code, true)? {
+            for (k, w) in words.iter().enumerate() {
+                out[at + 4 * k..at + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        Ok(out)
+    }
+
+    /// `v_writelane_b32 v56, s59, 3`, `v_readlane_b32 s59, v56, 3`, `v_cmpx_eq_u32 0, v19`,
+    /// `s_mov_b32 s1, s2`, `v_add_f32 v5, v4, v3`.
+    const LANES: [u32; 7] = [0xD761_0038, 0x0001_063B, 0xD760_003B, 0x0001_0738, 0x7DA4_2680, 0xBE81_0302, 0x060A_0704];
+    const S: Is = Is { name: "s_mov_b32", dst: Arg::S(1), src: &[Arg::S(2)] };
+    const PARK: Is = Is { name: "v_writelane_b32", dst: Arg::V(56), src: &[Arg::S(59), Arg::K(131)] };
+    const TAKE: Is = Is { name: "v_readlane_b32", dst: Arg::Any, src: &[Arg::K(131), Arg::V(56)] };
+    const NARROW: Is = Is { name: "v_cmpx_eq_u32", dst: Arg::Any, src: &[Arg::V(19), Arg::K(128)] };
+
+    #[test]
+    fn the_lane_program_is_what_its_comment_says() {
+        let t = decoded(&bytes(&LANES));
+        assert_eq!(&t[..2], ["v_writelane_b32 v56, s59, 3", "v_readlane_b32 s59, v56, 3"]);
+        assert!(t[2].starts_with("v_cmpx_eq_u32") && t[2].ends_with("0, v19"), "{}", t[2]);
+        assert_eq!(&t[3..], ["s_mov_b32 s1, s2", "v_add_f32 v5, v4, v3", "s_endpgm"]);
+    }
+
+    /// [`Op::Set`]: one source in its field (VOP3, SOP1), the rest as it was; [`Op::Drop`]: the
+    /// instruction's words `s_nop`. The IR of the result parks s59 in lane 5.
+    #[test]
+    fn set_and_drop_rewrite_the_words() {
+        let code = bytes(&LANES);
+        let ops = [
+            Op::Set { at: 0, is: PARK, from: Arg::K(131), to: Arg::K(133) },
+            Op::Set { at: 8, is: TAKE, from: Arg::K(131), to: Arg::K(133) },
+            Op::Drop { at: 16, is: NARROW },
+            Op::Set { at: 20, is: S, from: Arg::S(2), to: Arg::K(129) },
+        ];
+        let out = rewrite(&ops, &code).expect("every place fits");
+        let t = decoded(&out);
+        assert_eq!(&t[..2], ["v_writelane_b32 v56, s59, 5", "v_readlane_b32 s59, v56, 5"]);
+        assert_eq!(out[16..20], S_NOP.to_le_bytes());
+        assert_eq!(&t[3..], ["s_mov_b32 s1, 1", "v_add_f32 v5, v4, v3", "s_endpgm"]);
+        // the rest of the code byte for byte
+        assert_eq!(out[24..], code[24..]);
+        // a VOP2 source (src0, then vsrc1 to another VGPR)
+        let add = Is { name: "v_add_f32", dst: Arg::V(5), src: &[Arg::V(4), Arg::V(3)] };
+        let out = rewrite(&[Op::Set { at: 24, is: add, from: Arg::V(4), to: Arg::K(242) }], &code).unwrap();
+        assert_eq!(decoded(&out)[4], "v_add_f32 v5, 1.0, v3");
+        let out = rewrite(&[Op::Set { at: 24, is: add, from: Arg::V(3), to: Arg::V(9) }], &code).unwrap();
+        assert_eq!(decoded(&out)[4], "v_add_f32 v5, v4, v9");
+        // the IR of the parked lanes: a save and a restore of one scalar
+        let p = ir::build(&rewrite(&ops[..2], &code).unwrap(), true, 64).expect("builds");
+        let insts: Vec<&Inst> = p.blocks.iter().flat_map(|b| b.insts.iter()).collect();
+        assert_eq!((insts[0].name(), insts[1].name()), ("s_mov_b32", "s_mov_b32"));
+    }
+
+    #[test]
+    fn a_set_or_drop_that_does_not_fit_leaves_the_code() {
+        let code = bytes(&LANES);
+        let fits = Op::Set { at: 0, is: PARK, from: Arg::K(131), to: Arg::K(133) };
+        let other_lane = Is { src: &[Arg::S(59), Arg::K(132)], ..PARK };
+        let other_dst = Is { dst: Arg::V(57), ..PARK };
+        let wide = Is { name: "s_mov_b32", dst: Arg::S(1), src: &[Arg::S(2)] };
+        let end = Is { name: "s_endpgm", dst: Arg::Any, src: &[] };
+        for (misfit, why) in [
+            (Op::Set { at: 8, is: PARK, from: Arg::K(131), to: Arg::K(133) }, "v_writelane_b32 expected at 0x8"),
+            (Op::Set { at: 0, is: other_lane, from: Arg::K(132), to: Arg::K(133) }, "does not read K(132)"),
+            (Op::Set { at: 0, is: other_dst, from: Arg::K(131), to: Arg::K(133) }, "does not write V(57)"),
+            (Op::Set { at: 8, is: TAKE, from: Arg::S(5), to: Arg::K(133) }, "does not read S(5)"),
+            (Op::Set { at: 8, is: TAKE, from: Arg::K(131), to: Arg::K(255) }, "no operand code"),
+            (Op::Set { at: 20, is: wide, from: Arg::S(2), to: Arg::V(3) }, "has no field"),
+            (Op::Drop { at: 28, is: end }, "branches or ends the program"),
+            (Op::Drop { at: 4, is: NARROW }, "no instruction at 0x4"),
+            (Op::Plant { at: 20, is: S, words: &[] }, "one on the IR"),
+        ] {
+            let other = if misfit.at() == fits.at() { Op::Drop { at: 16, is: NARROW } } else { fits };
+            for ops in [vec![misfit], vec![other, misfit]] {
+                let refused = rewritten(&ops, &code, true).expect_err("a misfit");
+                assert!(refused.contains(why), "{misfit:?}: {refused}");
+            }
+        }
+        assert_eq!(rewritten(&[fits, fits], &code, true).unwrap_err(), "two operations at 0x0");
+        // `in_code` with no entry for the code: nothing changes
+        let mut same = code.clone();
+        in_code(&code, &mut same, true);
+        assert_eq!(same, code);
+    }
+
+    /// `v_mov_b32 v105, s0`, `v_readfirstlane_b32 s88, v105`, `v_cndmask_b32 v0, v0, v7, vcc`.
+    const MOVES: [u32; 3] = [0x7ED2_0200, 0x7EB0_0569, 0x0200_0F00];
+    const MOVE: Is = Is { name: "v_mov_b32", dst: Arg::V(105), src: &[Arg::S(0)] };
+    const FIRST: Is = Is { name: "v_readfirstlane_b32", dst: Arg::S(88), src: &[Arg::V(105)] };
+    const PICK: Is = Is { name: "v_cndmask_b32", dst: Arg::V(0), src: &[Arg::V(7), Arg::V(0)] };
+
+    /// [`Op::Replace`] (by one, by none, by four) and [`Op::Plant`] in the IR; the values named
+    /// anew.
+    #[test]
+    fn plant_and_replace_edit_the_ir() {
+        let p = program(&MOVES);
+        assert_eq!(texts(&p), ["v_mov_b32 v105, s0", "v_readfirstlane_b32 s88, v105", "v_cndmask_b32 v0, v0, v7, vcc", "s_endpgm"]);
+        let corners = TABLE.iter().find(|e| e.len == 704).expect("the corners' entry");
+        let Op::Replace { words: four, .. } = corners.ops[0] else { panic!("a replace") };
+        let ops = [
+            Op::Replace { at: 0, is: MOVE, words: &[0xBED8_0300] },
+            Op::Replace { at: 4, is: FIRST, words: &[] },
+            Op::Replace { at: 8, is: PICK, words: four },
+        ];
+        let q = planted(&ops, &p).expect("every place fits");
+        assert_eq!(
+            texts(&q),
+            [
+                "s_mov_b32 s88, s0",
+                "v_add_nc_u32 v3, 1, v3",
+                "v_lshrrev_b32 v3, 1, v3",
+                "v_and_b32 v3, 2, v3",
+                "v_add_nc_u32 v0, v0, v3",
+                "s_endpgm"
+            ]
+        );
+        let insts: Vec<&Inst> = q.blocks.iter().flat_map(|b| b.insts.iter()).collect();
+        assert_eq!(insts[2].read(Reg::V(3)), insts[1].write(Reg::V(3)));
+        assert_eq!(insts[4].read(Reg::V(3)), insts[3].write(Reg::V(3)));
+        assert!(insts.iter().all(|i| i.read(Reg::S(ir::VCC)).is_none()));
+        // a plant after the instruction, which stays
+        let q = planted(&[Op::Plant { at: 0, is: MOVE, words: &[0xBE81_0381] }], &p).unwrap();
+        assert_eq!(texts(&q)[..3], ["v_mov_b32 v105, s0", "s_mov_b32 s1, 1", "v_readfirstlane_b32 s88, v105"]);
+        // the corners: v0 gets 2 for places 3 to 5, 0 below
+        let add = |place: u32| ((place + 1) >> 1) & 2;
+        assert_eq!((0..6).map(add).collect::<Vec<_>>(), [0, 0, 0, 2, 2, 2]);
+    }
+
+    #[test]
+    fn a_plant_or_replace_that_does_not_fit_leaves_the_program() {
+        let p = program(&MOVES);
+        let end = Is { name: "s_endpgm", dst: Arg::Any, src: &[] };
+        for (misfit, why) in [
+            (Op::Replace { at: 0, is: FIRST, words: &[] }, "v_readfirstlane_b32 expected at 0x0"),
+            (Op::Replace { at: 0, is: Is { src: &[Arg::S(6)], ..MOVE }, words: &[] }, "does not read S(6)"),
+            (Op::Replace { at: 4, is: Is { dst: Arg::S(89), ..FIRST }, words: &[] }, "does not write S(89)"),
+            (Op::Plant { at: 12, is: end, words: &[0xBE81_0381] }, "branches or ends the program"),
+            // our words must be straight-line code: no branch, no end, no half instruction
+            (Op::Plant { at: 0, is: MOVE, words: &[0xBF82_0000] }, "not straight-line code"),
+            (Op::Replace { at: 0, is: MOVE, words: &[0xBF81_0000] }, "not straight-line code"),
+            (Op::Replace { at: 0, is: MOVE, words: &[0x8702_12FF] }, "not straight-line code"),
+            (Op::Set { at: 0, is: MOVE, from: Arg::S(5), to: Arg::S(1) }, "does not read S(5)"),
+        ] {
+            let refused = planted(&[misfit], &p).expect_err("a misfit");
+            assert!(refused.contains(why), "{misfit:?}: {refused}");
+        }
+        // the operations that can work on the words, in the IR: the same words
+        let q = planted(&[Op::Set { at: 0, is: MOVE, from: Arg::S(0), to: Arg::S(1) }, Op::Drop { at: 4, is: FIRST }], &p).unwrap();
+        assert_eq!(texts(&q), ["v_mov_b32 v105, s1", "v_cndmask_b32 v0, v0, v7, vcc", "s_endpgm"]);
+    }
+
+    /// The entries of `by_hash/fixes.rs`: the words are the instructions their comments say,
+    /// and the lane park's places are its second sources.
+    #[test]
+    fn the_fixes_words_are_what_they_say() {
+        let entry = |len: usize| TABLE.iter().find(|e| e.len == len).expect("an entry");
+        let words = |op: &Op| match *op {
+            Op::Replace { words, .. } | Op::Plant { words, .. } => decoded(&bytes(words)),
+            _ => Vec::new(),
+        };
+        let loop_bits = entry(22592);
+        assert_eq!(loop_bits.when, When::Wave32);
+        assert_eq!(words(&loop_bits.ops[0]), ["s_mov_b32 s88, s0", "s_endpgm"]);
+        assert_eq!(words(&loop_bits.ops[1]), ["s_mov_b32 s88, s6", "s_endpgm"]);
+        assert_eq!(words(&loop_bits.ops[2]), ["s_endpgm"]);
+        let park = entry(17024);
+        assert!(park.ops.iter().all(|op| matches!(op, Op::Set { from: Arg::K(131), to: Arg::K(133), .. })));
+        // on our own copy of the two lane instructions at the entry's places' distance
+        let mut code = vec![0u8; 0x3190];
+        let put = |code: &mut Vec<u8>, at: usize, w: &[u32]| {
+            for (k, w) in w.iter().enumerate() {
+                code[at + 4 * k..at + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        };
+        // (a branch from 0 over the gap to the write, then the read after another)
+        put(&mut code, 0, &[0xBF82_0000 | ((0x2df8 - 4) / 4)]);
+        put(&mut code, 0x2df8, &[LANES[0], LANES[1], 0xBF82_0000 | ((0x3184 - 0x2e04) / 4)]);
+        put(&mut code, 0x3184, &[LANES[2], LANES[3], 0xBF81_0000]);
+        let out = rewrite(park.ops, &code).expect("fits");
+        let t = decoded(&out);
+        assert_eq!((t[1].as_str(), t[3].as_str()), ("v_writelane_b32 v56, s59, 5", "v_readlane_b32 s59, v56, 5"));
     }
 
     /// `LARP_NATIVE_RULES=none`, a list without the program, and [`without`]: no entry.
@@ -502,5 +1358,275 @@ mod tests {
         }
         assert!(without(|| entries(&code).is_empty()));
         assert!(!OFF.get());
+    }
+
+    /// Code of `len` bytes of our own: `s_nop` everywhere but `put`'s instructions at their
+    /// offsets, and `s_endpgm` last.
+    fn spread(len: usize, put: &[(usize, &[u32])]) -> Vec<u8> {
+        let mut code: Vec<u8> = std::iter::repeat_n(S_NOP, len / 4).flat_map(u32::to_le_bytes).collect();
+        code[len - 4..].copy_from_slice(&0xBF81_0000u32.to_le_bytes());
+        for &(at, words) in put {
+            for (k, w) in words.iter().enumerate() {
+                code[at + 4 * k..at + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        code
+    }
+
+    /// The text of each instruction of `p`, by its offset.
+    fn by_offset(p: &Program) -> Vec<(usize, String)> {
+        p.blocks.iter().flat_map(|b| b.insts.iter()).map(|i| (i.machine.offset, i.machine.text(p.wave64))).collect()
+    }
+
+    /// The texts at `at` in `p`, in order.
+    fn at(p: &Program, at: usize) -> Vec<String> {
+        by_offset(p).into_iter().filter(|e| e.0 == at).map(|e| e.1).collect()
+    }
+
+    /// The entry of the table with this key.
+    fn entry_of(len: usize, fnv: u64) -> &'static Entry {
+        TABLE.iter().find(|e| e.len == len && e.fnv == fnv).expect("an entry")
+    }
+
+    // Instructions of ours for the tests below.
+    /// `v_and_b32 v2, 7, v0`
+    const AND7: u32 = 0x3604_0087;
+    /// `v_lshrrev_b32 v3, 3, v0`
+    const SHR3: u32 = 0x2C06_0083;
+    /// `v_lshlrev_b32 v4, 3, v2`
+    const SHL3: u32 = 0x3408_0483;
+    /// `v_lshl_add_u32 v4, v2, 3, v3`
+    const SHL3_ADD: [u32; 2] = [0xD746_0004, 0x040D_0702];
+    /// `ds_write_b32 v5, v6 offset:4`
+    const STORE4: [u32; 2] = [0xD834_0004, 0x0000_0605];
+    /// `ds_read_b32 v7, v5 offset:4`
+    const READ4: [u32; 2] = [0xD8D8_0004, 0x0700_0005];
+    /// `v_cmp_gt_u32 vcc, 64, v8`
+    const LOOP_VOPC: u32 = 0x7D88_10C0;
+    /// `s_cmpk_lt_u32 s9, 64`
+    const LOOP_SOPK: u32 = 0xB689_0040;
+    /// `v_cmp_gt_u32 s[10:11], v8, 63` in the long form
+    const LOOP_VOP3: [u32; 2] = [0xD4C4_000A, 0x0001_7F08];
+    /// `s_cmp_lt_u32 s9, 64`
+    const LOOP_SOPC: u32 = 0xBF0A_C009;
+    /// `s_waitcnt` of the scalar loads
+    const WAIT: u32 = 0xBF8C_C07F;
+    /// `v_lshlrev_b32 v10, 1, v11`
+    const SHL1: u32 = 0x3414_1681;
+    /// `v_lshl_or_b32 v12, v11, 1, 1`
+    const SHL1_OR1: [u32; 2] = [0xD76F_000C, 0x0205_030B];
+    /// `v_sqrt_f32 v5, v4`, `v_cvt_u32_f32 v5, v5`, `v_mov_b32 v6, v5`
+    const ROOT: u32 = 0x7E0A_6704;
+    const CVT5: u32 = 0x7E0A_0F05;
+    const COPY: u32 = 0x7E0C_0305;
+    /// `v_lshl_or_b32 v7, v8, 6, v9`
+    const PACK: [u32; 2] = [0xD76F_0007, 0x0425_0D08];
+
+    #[test]
+    fn the_new_test_words_are_what_their_comments_say() {
+        let one = |w: &[u32]| decoded(&bytes(w))[0].clone();
+        assert_eq!(one(&[AND7]), "v_and_b32 v2, 7, v0");
+        assert_eq!(one(&[SHR3]), "v_lshrrev_b32 v3, 3, v0");
+        assert_eq!(one(&[SHL3]), "v_lshlrev_b32 v4, 3, v2");
+        assert_eq!(one(&SHL3_ADD), "v_lshl_add_u32 v4, v2, 3, v3");
+        assert!(one(&STORE4).starts_with("ds_write_b32 v5, v6") && one(&STORE4).contains("offset:4"), "{}", one(&STORE4));
+        assert!(one(&READ4).starts_with("ds_read_b32 v7, v5") && one(&READ4).contains("offset:4"), "{}", one(&READ4));
+        assert_eq!(one(&[LOOP_VOPC]), "v_cmp_gt_u32 vcc, 64, v8");
+        assert!(one(&[LOOP_SOPK]).starts_with("s_cmpk_lt_u32 s9, "), "{}", one(&[LOOP_SOPK]));
+        assert_eq!(one(&LOOP_VOP3), "v_cmp_gt_u32 s[10:11], v8, 63");
+        assert_eq!(one(&[LOOP_SOPC]), "s_cmp_lt_u32 s9, 64");
+        assert!(one(&[WAIT]).starts_with("s_waitcnt"), "{}", one(&[WAIT]));
+        assert_eq!(one(&[SHL1]), "v_lshlrev_b32 v10, 1, v11");
+        assert_eq!(one(&SHL1_OR1), "v_lshl_or_b32 v12, v11, 1, 1");
+        assert_eq!(one(&[ROOT]), "v_sqrt_f32 v5, v4");
+        assert_eq!(one(&[CVT5]), "v_cvt_u32_f32 v5, v5");
+        assert_eq!(one(&[COPY]), "v_mov_b32 v6, v5");
+        assert_eq!(one(&PACK), "v_lshl_or_b32 v7, v8, 6, v9");
+        // the words the entries plant
+        assert_eq!(one(&[0x340A_0A82]), "v_lshlrev_b32 v5, 2, v5");
+        assert_eq!(one(&[0x80DA_0682]), "s_sub_u32 s90, 2, s6");
+    }
+
+    /// [`Op::SetEach`], [`Op::Offset`] and [`Op::Put`] on the words; [`Op::Swap`],
+    /// [`Op::PlantIn`] and [`Op::AtLeast`] (in each of the compare's forms) in the IR.
+    #[test]
+    fn the_new_kinds_do_what_they_say() {
+        let any = |name: &'static str| Is { name, dst: Arg::Any, src: &[] };
+        // on the words
+        let code = bytes(&[WAIT, SHL1, SHL1_OR1[0], SHL1_OR1[1], STORE4[0], STORE4[1]]);
+        let ops = [
+            Op::Put { at: 0, is: any("s_waitcnt*"), words: &[0x80DA_0682] },
+            Op::SetEach { at: 4, is: any("v_lshlrev_b32"), from: Arg::K(129), to: Arg::S(90) },
+            Op::SetEach { at: 8, is: any("v_lshl_or_b32"), from: Arg::K(129), to: Arg::S(90) },
+            Op::Offset { at: 16, is: any("ds_write_b32"), from: 4, to: 3332 },
+        ];
+        let t = decoded(&rewrite(&ops, &code).expect("fits"));
+        assert_eq!(&t[..3], ["s_sub_u32 s90, 2, s6", "v_lshlrev_b32 v10, s90, v11", "v_lshl_or_b32 v12, v11, s90, s90"]);
+        assert!(t[3].starts_with("ds_write_b32 v5, v6") && t[3].contains("offset:3332"), "{}", t[3]);
+        for (misfit, why) in [
+            (Op::Put { at: 0, is: any("s_waitcnt*"), words: &[0x80DA_0682, 0x80DA_0682] }, "2 words in place of the 1"),
+            (Op::Put { at: 4, is: any("s_waitcnt*"), words: &[0x80DA_0682] }, "expected at 0x4"),
+            (Op::SetEach { at: 4, is: any("v_lshlrev_b32"), from: Arg::K(130), to: Arg::S(90) }, "does not read K(130)"),
+            (Op::Offset { at: 16, is: any("ds_write_b32"), from: 8, to: 3332 }, "has the offset 4, not 8"),
+            (Op::Offset { at: 4, is: any("v_lshlrev_b32"), from: 4, to: 3332 }, "no LDS access"),
+        ] {
+            let refused = rewritten(&[misfit], &code, true).expect_err("a misfit");
+            assert!(refused.contains(why), "{misfit:?}: {refused}");
+        }
+        // in the IR
+        let p = program(&[ROOT, CVT5, COPY, PACK[0], PACK[1]]);
+        let ops = [
+            Op::PlantIn { from: 0, to: 12, is: Is { name: "v_cvt_u32_f32", dst: Arg::V(5), src: &[] }, words: &[0x340A_0A82] },
+            Op::Swap { at: 12, is: any("v_lshl_or_b32"), from: Arg::K(134), to: Arg::K(130) },
+        ];
+        let q = planted(&ops, &p).expect("fits");
+        assert_eq!(
+            texts(&q),
+            ["v_sqrt_f32 v5, v4", "v_cvt_u32_f32 v5, v5", "v_lshlrev_b32 v5, 2, v5", "v_mov_b32 v6, v5", "v_lshl_or_b32 v7, v9, 2, v8", "s_endpgm"]
+        );
+        let insts: Vec<&Inst> = q.blocks.iter().flat_map(|b| b.insts.iter()).collect();
+        assert_eq!(insts[3].read(Reg::V(5)), insts[2].write(Reg::V(5)));
+        for (misfit, why) in [
+            (Op::PlantIn { from: 0, to: 4, is: Is { name: "v_cvt_u32_f32", dst: Arg::V(5), src: &[] }, words: &[] }, "no v_cvt_u32_f32"),
+            (Op::PlantIn { from: 0, to: 12, is: Is { name: "v_*", dst: Arg::V(5), src: &[] }, words: &[] }, "2 instructions"),
+            (Op::Swap { at: 12, is: any("v_lshl_or_b32"), from: Arg::K(133), to: Arg::K(130) }, "does not take K(133) second"),
+            (Op::Swap { at: 8, is: any("v_mov_b32"), from: Arg::K(134), to: Arg::K(130) }, "not of three sources"),
+        ] {
+            let refused = planted(&[misfit], &p).expect_err("a misfit");
+            assert!(refused.contains(why), "{misfit:?}: {refused}");
+        }
+        // the loop's exit test, "the register is 128 or more", in each form
+        let test = any("v_cmp_*|v_cmpx_*|s_cmp_*|s_cmpk_*");
+        for (words, want) in [
+            (&[LOOP_VOPC][..], ["v_cmp_le_u32 vcc, ", "lit(0x00000080)", "v8"]),
+            (&[LOOP_SOPK][..], ["s_cmpk_ge_u32 s9, ", "0x0080", ""]),
+            (&LOOP_VOP3[..], ["v_cmp_ge_u32 s[10:11], v8, ", "lit(0x00000080)", ""]),
+            (&[LOOP_SOPC][..], ["s_cmp_ge_u32 s9, ", "lit(0x00000080)", ""]),
+        ] {
+            let q = planted(&[Op::AtLeast { at: 0, is: test, k: 128 }], &program(words)).expect("fits");
+            let t = &texts(&q)[0];
+            assert!(t.starts_with(want[0]) && t.contains(want[1]) && t.ends_with(want[2]), "{t}");
+        }
+        // an inline constant where it is one
+        let q = planted(&[Op::AtLeast { at: 0, is: test, k: 32 }], &program(&[LOOP_VOPC])).unwrap();
+        assert_eq!(texts(&q)[0], "v_cmp_le_u32 vcc, 32, v8");
+        // a compare of two registers, or of floats, is not a loop's test of ours
+        let two = program(&[0x7D88_1109]); // v_cmp_gt_u32 vcc, v9, v8
+        assert!(planted(&[Op::AtLeast { at: 0, is: test, k: 128 }], &two).unwrap_err().contains("one register and one constant"));
+        let float = program(&[0x7C08_10C0]); // v_cmp_gt_f32 vcc, 64, v8
+        assert!(planted(&[Op::AtLeast { at: 0, is: test, k: 128 }], &float).unwrap_err().contains("32-bit integers"));
+    }
+
+    /// The reflections' resolves: every operation of each entry at its place, on our own code with
+    /// one instruction of the kind the entry expects at each; and a place that is not leaves the
+    /// program.
+    #[test]
+    fn the_resolves_entries_fit_their_places() {
+        for (len, fnv) in [(8512, 0x425f_4f8e_ab8c_7578), (9728, 0x4a91_3b36_d8c4_f41d)] {
+            let e = entry_of(len, fnv);
+            assert_eq!(e.when, When::GiUltraReflect);
+            assert!(!e.ops.iter().all(Op::on_words), "an entry on the IR");
+            let mut put: Vec<(usize, &[u32])> = Vec::new();
+            let mut shift_ats = Vec::new();
+            for op in e.ops {
+                match *op {
+                    Op::Set { at, from: Arg::K(135), .. } => put.push((at, &[AND7])),
+                    Op::Set { at, is, .. } if is.name == "v_lshrrev_b32" => put.push((at, &[SHR3])),
+                    Op::Set { at, .. } => {
+                        // a one-word shift where the next place is a word away, else the long form
+                        let near = e.ops.iter().any(|o| o.at() == at + 4);
+                        put.push((at, if near { &[SHL3] } else { &SHL3_ADD }));
+                        shift_ats.push(at);
+                    }
+                    Op::Offset { at, is, .. } => put.push((at, if is.name == "ds_write_b32" { &STORE4 } else { &READ4 })),
+                    Op::AtLeast { at, .. } => put.push((at, &[LOOP_VOPC])),
+                    _ => panic!("{op:?}"),
+                }
+            }
+            let p = ir::build(&spread(len, &put), true, 16).expect("builds");
+            let q = planted(e.ops, &p).expect("every place fits");
+            for op in e.ops {
+                let t = at(&q, op.at()).join("; ");
+                let ok = match *op {
+                    Op::Set { from: Arg::K(135), .. } => t == "v_and_b32 v2, 15, v0",
+                    Op::Set { is, .. } if is.name == "v_lshrrev_b32" => t == "v_lshrrev_b32 v3, 4, v0",
+                    Op::Set { .. } => t == "v_lshlrev_b32 v4, 4, v2" || t == "v_lshl_add_u32 v4, v2, 4, v3",
+                    Op::Offset { .. } => t.contains("offset:3332"),
+                    Op::AtLeast { .. } => t == "v_cmp_le_u32 vcc, lit(0x00000080), v8",
+                    _ => false,
+                };
+                assert!(ok, "{fnv:#018x} at {:#x}: {t}", op.at());
+            }
+            assert!(!shift_ats.is_empty());
+            // one place not what it expects (a shift by 2): nothing of the entry
+            let at0 = shift_ats[0];
+            let mut other = put.clone();
+            other.retain(|e| e.0 != at0);
+            other.push((at0, &[0x3408_0482]));
+            let p = ir::build(&spread(len, &other), true, 16).expect("builds");
+            assert!(planted(e.ops, &p).unwrap_err().contains("does not read K(131)"));
+        }
+    }
+
+    /// The reflections' spatial filters: s90 made in place of the wait, the eight coordinates
+    /// shifted by and combined with s90, on the words; a place that is not leaves the code.
+    #[test]
+    fn the_filters_entries_fit_their_places() {
+        for (len, fnv) in [(5504, 0x5760_82ff_a6c8_171c), (14336, 0x0af3_8db4_05c5_9ec3)] {
+            let e = entry_of(len, fnv);
+            assert_eq!(e.when, When::GiUltraReflect);
+            assert!(e.ops.iter().all(Op::on_words), "an entry on the words");
+            let mut put: Vec<(usize, &[u32])> = vec![(0xcc, &[WAIT])];
+            for op in &e.ops[1..] {
+                let Op::SetEach { at, .. } = *op else { panic!("{op:?}") };
+                let near = e.ops.iter().any(|o| o.at() == at + 4);
+                put.push((at, if near { &[SHL1] } else { &SHL1_OR1 }));
+            }
+            let code = spread(len, &put);
+            let out = rewrite(e.ops, &code).expect("every place fits");
+            let list = gfx10::decode(&out).unwrap();
+            let text = |at: usize| list.iter().find(|i| i.offset == at).unwrap().text(true);
+            assert_eq!(text(0xcc), "s_sub_u32 s90, 2, s6");
+            for op in &e.ops[1..] {
+                let t = text(op.at());
+                assert!(t == "v_lshlrev_b32 v10, s90, v11" || t == "v_lshl_or_b32 v12, v11, s90, s90", "{fnv:#018x} at {:#x}: {t}", op.at());
+            }
+            // the rest of the code as it was
+            let changed = (0..len / 4).filter(|&k| out[4 * k..4 * k + 4] != code[4 * k..4 * k + 4]).count();
+            assert!(changed <= e.ops.len() * 2);
+            // a wait that is something else
+            let mut other = put.clone();
+            other[0] = (0xcc, &[SHL1]);
+            assert!(rewritten(e.ops, &spread(len, &other), true).unwrap_err().contains("s_waitcnt* expected at 0xcc"));
+        }
+    }
+
+    /// The atlas's two screen-space writers: the shift after the conversion, and the packing of
+    /// the other pixel the other way round.
+    #[test]
+    fn the_atlas_writers_entries_fit_their_places() {
+        let e = entry_of(29632, 0x40c3_10aa_bce1_82f4);
+        assert_eq!(e.when, When::AtlasLayout);
+        let p = ir::build(&spread(29632, &[(0x60d0, &[ROOT]), (0x60e8, &[CVT5]), (0x60ec, &[COPY])]), true, 16).unwrap();
+        let q = planted(e.ops, &p).expect("fits");
+        assert_eq!(at(&q, 0x60e8), ["v_cvt_u32_f32 v5, v5", "v_lshlrev_b32 v5, 2, v5"]);
+        assert_eq!(at(&q, 0x60ec), ["v_mov_b32 v6, v5"]);
+        // the conversion outside the stretch: nothing
+        let p = ir::build(&spread(29632, &[(0x60d0, &[ROOT]), (0x60f0, &[CVT5])]), true, 16).unwrap();
+        assert!(planted(e.ops, &p).unwrap_err().contains("no v_cvt_u32_f32"));
+
+        let e = entry_of(32896, 0x342a_9848_c7dc_1377);
+        assert_eq!(e.when, When::AtlasLayout);
+        let code = spread(32896, &[(0x6ccc, &[ROOT]), (0x6ce4, &[CVT5]), (0x6f94, &PACK)]);
+        let q = planted(e.ops, &ir::build(&code, true, 16).unwrap()).expect("fits");
+        assert_eq!(at(&q, 0x6ce4), ["v_cvt_u32_f32 v5, v5", "v_lshlrev_b32 v5, 2, v5"]);
+        assert_eq!(at(&q, 0x6f94), ["v_lshl_or_b32 v7, v9, 2, v8"]);
+        // the class and value packed by 6 and 2 give the new layout: value * 4 + class
+        for (class, value) in [(0u32, 63u32), (3, 0), (2, 17)] {
+            assert_eq!((value << 2) | class, value * 4 + class);
+        }
+        // a packing by another shift: nothing of the entry
+        let other = spread(32896, &[(0x6ccc, &[ROOT]), (0x6ce4, &[CVT5]), (0x6f94, &[0xD76F_0007, 0x0425_0B08])]);
+        assert!(planted(e.ops, &ir::build(&other, true, 16).unwrap()).unwrap_err().contains("does not read K(134)"));
     }
 }

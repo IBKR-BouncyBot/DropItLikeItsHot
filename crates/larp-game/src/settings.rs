@@ -995,7 +995,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Only with Frame pacing at cap: the frames a second the game is held to, the frame interval the title asks for and the least step of its game clock. The console's are 30, 40 and 60; above 60 the layer's clock runs at the cap (the log's \"frame interval\" lines show it). With pacing off (the default) or smooth there is no frame-rate cap: the title's is put at 300 and this value is kept for cap. frame_cap can still hold the shown pictures under the refresh with either.",
+        about: "With Frame pacing at cap, or at smooth when set here to other than default or 60 (60 is the shipped default; LARP_FRAME_RATE holds any value; LARP_SMOOTH_CAP=0: never with smooth): the frames a second the game is held to, the frame interval the title asks for and the least step of its game clock. The console's are 30, 40 and 60; at 40 and above 60 the layer's clock runs at the cap (the log's \"frame interval\" lines show it). With pacing off (the default), or smooth with this at default or 60, there is no frame-rate cap: the title's is put at 300 and this value is kept for cap. frame_cap can still hold the shown pictures under the refresh with either.",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
         // every apply. The title's interval table stops at its display
@@ -2006,7 +2006,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "sync_interval",
         page: Page::Picture,
         label: "Sync interval",
-        about: "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0. Default: 1 where the screen has variable refresh (G-SYNC/FreeSync; LARP_NO_TEARING=1 keeps the title's), else the title's 2 (half the refresh).",
+        about: "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0, which no frame pacing of larp's leaves it (cap: the cap; off and smooth: 300), so it has no effect on this game's pacing. Default: 1 where the screen has variable refresh (G-SYNC/FreeSync; LARP_NO_TEARING=1 keeps the title's), else the title's 2 (half the refresh).",
         // video.vSync: frame_settings_target_fps.
         target: field(0x664, Kind::U32),
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],

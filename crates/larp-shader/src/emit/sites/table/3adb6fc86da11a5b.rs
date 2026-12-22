@@ -19,7 +19,7 @@
 // again (site 2): both with every triangle non-opaque and no culling, a body inside one block
 // that keeps the nearest front face's t and commits a back face, as 0fa0a1fcb90a8d21's third
 // site; the instance's counter-clockwise bit comes from the wave's instance flags in a scalar
-// (s32, s24), which the body reads with `v_bfe_u32 .., 1, 1`: 0, as the vector one of 0fa0's.
+// (s32, s24), which the body reads as bit 1: 0, as the vector one of 0fa0's.
 // Each walk counts its passes from 0 in a register of the lane and leaves where the count
 // reaches the cap s50 (a constant-buffer word, loaded at 0x5f4), which the code after X tests:
 // the query has no cap, the count is 0.
@@ -108,7 +108,7 @@ Entry {
         // select at 0x2538, keeps the nearest front face's t in v27 and commits where the hit
         // kind v49 is not 0xfe, a back face: it makes the kind from the sign of the reciprocal
         // of the triangle's denominator v52 (`Meaning::Facing`) and the instance's
-        // counter-clockwise bit, bit 1 of s32 (the wave's instance flags, the readfirstlane at
+        // counter-clockwise bit, bit 1 of s32 (the wave's instance flags, the first-lane read at
         // 0x2200: 0). Committed: triangle pointer v32, t max v26, pass count v34. The
         // candidate: t v51, the denominator's reciprocal v52, triangle pointer v36.
         Site {

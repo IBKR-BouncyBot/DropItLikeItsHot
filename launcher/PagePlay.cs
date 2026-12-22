@@ -199,6 +199,7 @@ namespace Larp
                 Details = newer.ZipUrl + "\n" + (newer.SumsUrl ?? "(no SHA256SUMS: the update will be refused)"),
                 Go = "Update to " + newer.Version, Stay = "Not now"
             })) return;
+            AutoBackUp("before-update");
             Busy(true);
             Say("Downloading dilih-stable " + newer.Version + "…");
             Updates.Release r = newer;

@@ -1,10 +1,10 @@
 // The entries of `by_hash::LDS_BYTES` (`LARP_GI_ULTRA_REFLECT_FIX`, on unless `=0`): data only, read by the code
 // there (which says what an entry means); not part of the translator's identity (`crate::sources`):
 // each program's cache key takes what applies to it (`crate::emit::rules_for`). From zeldapkmn/larp-RT
-// (60d5d4a16, GPL-3.0-or-later), with the rules of `gi_ultra_reflect.rs`.
+// (60d5d4a16, GPL-3.0-or-later), with the operations of `reflections.rs`.
 &[
-    // The reflections' temporal resolves, whose cache of reflection texels `GI_ULTRA_REFLECT`
-    // widens from 8 to 16 entries a column (the layout and the reason: with the rules there).
+    // The reflections' temporal resolves, whose cache of reflection texels the operations of
+    // `reflections.rs` widen from 8 to 16 entries a column (the layout and the reason: there).
     // LDS[0] is the group's flag or mask, the colours are at 260 + 12 * entry and the positions
     // at 3332 + 4 * entry, for entries 0..255: 4,356 bytes, in the 512-byte steps of a header.
     // Both headers allocate 1,536 (the 8 x 8 entries end at byte 1028).

@@ -105,7 +105,7 @@ namespace Larp
             // The package's settings.ini (what a new user folder starts from) reads as Ray tracing Auto and larp's own
             // soft shadows (Low): each key at default (1.4; a written bvh_quality = low read as Custom, the structures Low
             // on Series X too).
-            Dictionary<string, string> packaged = GameIni.Read(Path.Combine(repo, @"package\data\7952987A\settings.ini"));
+            Dictionary<string, string> packaged = GameIni.Read(Path.Combine(repo, @"package\bin\defaults\7952987A\settings.ini"));
             foreach (string k in new List<string>(rays.Inis) { "shadow_soft_shadows" })
                 Same("package settings.ini: " + k + " at default", packaged.ContainsKey(k) ? packaged[k] : "default", "default");
             Same("marks: ray tracing auto", RenderMarks.Warning(rays, "auto") ?? "(none)", "(none)");
@@ -392,9 +392,25 @@ namespace Larp
                 Same("bindings: an older version's key file is not given to a run, the default is (#414)",
                     given(Stored("bindings", oldKeys)) + " | " + Settings.OldKeyLayout(oldKeys) + " " + Settings.OldKeyLayout(mine) + " " + Settings.OldKeyLayout(shipped) + " " + Settings.OldKeyLayout(Path.Combine(root, "gone.ini")),
                     shipped + " | True False False False");
+                // Play and the Settings page tell the player (#414): only for a picked file of the older layout that is there.
+                Same("bindings: an older version's key file is said, others are not (#414)",
+                    Settings.OldBindingsPicked(Stored("bindings", oldKeys)) + " | " + (Settings.OldBindingsPicked(Stored("bindings", mine)) == null) + " " + (Settings.OldBindingsPicked(new Store()) == null)
+                    + " " + (Settings.OldBindingsPicked(Stored("bindings", "controls.ini")) == null) + " " + (Settings.OldBindingsPicked(Stored("bindings", Path.Combine(root, "gone.ini"))) == null),
+                    oldKeys + " | True True True True");
+                string sectionOnly = Path.Combine(root, "sections.ini");
+                Touch(sectionOnly, "; 1.2\r\n  [keys]  \r\njump = SPACE\r\n", 0);
+                Same("bindings: a [section] line alone marks the older layout, as larp's parser has it (#414)",
+                    Settings.OldKeyLayout(sectionOnly) + " " + (Settings.OldBindingsPicked(Stored("bindings", sectionOnly)) == sectionOnly), "True True");
                 Same("display: borderless is told to the game itself; Windowed is not; Further switches win (#415)",
                     env["LARP_DISPLAY_MODE"] + " " + Settings.Environment_(Stored("window", "window"), opts, larp).ContainsKey("LARP_DISPLAY_MODE") + " " + Settings.Environment_(Stored("extra", "DISPLAY_MODE=windowed"), opts, larp)["LARP_DISPLAY_MODE"],
                     "borderless False windowed");
+                // The game makes itself borderless (the launcher posts no Alt+Enter since #415, so this env line is the
+                // only request): the player's LARP_DISPLAY_MODE in Further switches wins either way, with or without LARP_.
+                Store windowedButTheirs = Stored("window", "window", "extra", "LARP_DISPLAY_MODE=borderless");
+                Store borderlessButTheirs = Stored("extra", "display_mode=windowed");
+                Same("display: the player's LARP_DISPLAY_MODE wins over the Display mode row (#415)",
+                    Settings.Environment_(windowedButTheirs, opts, larp)["LARP_DISPLAY_MODE"] + " " + Settings.Environment_(borderlessButTheirs, opts, larp)["LARP_DISPLAY_MODE"],
+                    "borderless windowed");
                 Same("bindings: the Classic layout put in, the file kept", KeyBindings.Reset(shipped, true) + " " + KeyBindings.Classic(File.ReadAllText(shipped)) + " " + File.Exists(shipped + ".bak") + " " + KeyBindings.Reset(shipped, true), "True True True False");
             }
             finally { Directory.Delete(root, true); }
@@ -577,6 +593,23 @@ namespace Larp
             Same("coherent: RTX 40, 4x kept", keptRows("NVIDIA GeForce RTX 4060 Laptop GPU", Stored("framegen", "4x", "framegen_by", "skodar")), "dlss,off,4x,skodar");
             Same("coherent: RTX 30 + MFG Unlocker, nothing said", Coherent.Says(Stored("framegen", "2x", "framegen_by", "skodar", "mfg_unlocker", "on"), "NVIDIA GeForce RTX 3090"), "");
             Same("coherent: RTX 30 + MFG Unlocker off, kept", keptRows("NVIDIA GeForce RTX 3090", Stored("framegen", "2x", "framegen_by", "skodar", "mfg_unlocker", "off")), "dlss,off,2x,skodar");
+            // LARP_FG_UNLOCKER in Further switches (the player's own DLSS frame generation unlocker, third party): the rows
+            // stay as chosen, and on RTX 20/30 the Automatic and Skodar notes say Skodar is tried, FSR if Streamline refuses.
+            Same("fg unlocker: read from Further switches", Coherent.FgUnlocker(Stored("extra", "FG_UNLOCKER=auto")) + " " + Coherent.FgUnlocker(Stored("extra", "LARP_FG_UNLOCKER=1"))
+                + " " + Coherent.FgUnlocker(Stored("extra", "LARP_FG_UNLOCKER=0")) + " " + Coherent.FgUnlocker(Stored()), "True True False False");
+            Same("fg unlocker: RTX 30 Skodar kept", keptRows("NVIDIA GeForce RTX 3080", Stored("framegen", "2x", "framegen_by", "skodar", "extra", "LARP_FG_UNLOCKER=auto")), "dlss,off,2x,skodar");
+            {
+                Func<string, bool, string> fgNotes = (card, on) =>
+                {
+                    Opt[] o = Settings.Options();
+                    Coherent.Notes(o, card, 12, false, on);
+                    Opt by = Array.Find(o, x => x.Key == "framegen_by");
+                    return by.Notes[Array.IndexOf(by.Values, "default")] + " | " + by.Notes[Array.IndexOf(by.Values, "skodar")];
+                };
+                Same("fg unlocker: RTX 30 notes", fgNotes("NVIDIA GeForce RTX 3080", true), Coherent.FgUnlockerNote + " | " + Coherent.FgUnlockerNote);
+                Same("fg unlocker: RTX 30 without it, FSR", fgNotes("NVIDIA GeForce RTX 3080", false).StartsWith("FSR frame generation").ToString(), "True");
+                Same("fg unlocker: RTX 40 notes unchanged", fgNotes("NVIDIA GeForce RTX 4080", true) == fgNotes("NVIDIA GeForce RTX 4080", false) ? "same" : "changed", "same");
+            }
             // What a run is given follows the rows as chosen: DLSS on an AMD card is written as DLSS.
             Same("coherent: Push writes the row as chosen", Settings.Value(Stored("upscaler", "dlss"), Settings.Options(), "upscaler"), "dlss");
             foreach (string c in new string[] { "NVIDIA GeForce RTX 4060 Laptop GPU", "NVIDIA GeForce RTX 5090", "NVIDIA RTX 4000 Ada Generation", "NVIDIA RTX PRO 6000 Blackwell Workstation Edition" })
@@ -762,6 +795,11 @@ namespace Larp
             ControlModeTests(opts);
             // The names of Upscaler quality: the render sizes larp makes (dlss.rs render_size), also of a wide size.
             Same("quality names, 1440p", string.Join("|", Settings.QualityNames("2560x1440")), "DLAA 100% \u00B7 2560x1440|Ultra quality 77% \u00B7 1968x1104|Quality 67% \u00B7 1712x960|Balanced 58% \u00B7 1488x832|Performance 50% \u00B7 1280x720|Ultra performance 33% \u00B7 848x480");
+            // #448: past 4K's width the render share is held as larp holds it (dlss.rs most_render_scale).
+            Same("quality names, 5K DLAA capped", Settings.QualityNames("5120x2880")[0], "DLAA (capped) 75% \u00B7 3840x2160");
+            Same("quality names, 5K quality not capped", Settings.QualityNames("5120x2880")[2], "Quality 67% \u00B7 3408x1920");
+            Same("quality names, 8K ultra quality capped", Settings.QualityNames("7680x4320")[1], "Ultra quality (capped) 50% \u00B7 3840x2160");
+            Same("most render scale, 4K", Settings.MostRenderScale(3840, 2160).ToString(), "1");
             Same("quality names, 1080p", string.Join("|", Settings.QualityNames("1920x1080")), "DLAA 100% \u00B7 1920x1072|Ultra quality 77% \u00B7 1472x832|Quality 67% \u00B7 1280x720|Balanced 58% \u00B7 1120x624|Performance 50% \u00B7 960x544|Ultra performance 33% \u00B7 640x368");
             // Resolution: any size larp takes (resolution.rs fit) is kept, as larp would make it; others give the default.
             Opt res = Array.Find(opts, o => o.Key == "resolution");
@@ -1016,8 +1054,10 @@ namespace Larp
                 Settings.Pull(paced, opts, ini);
                 Opt[] pacedRows = Settings.Options();
                 Same("pacing: F10's cap pulled, the cap row offered", Settings.Value(paced, pacedRows, "pacing") + "," + Settings.Value(paced, pacedRows, "fps") + "," + (Settings.Paced(pacedRows, paced) ?? "(offered)"), "cap,30,(offered)");
+                paced.Set("pacing", "off");
+                Same("pacing: off greys the cap row out (the window's greyed-row rule)", Settings.Paced(pacedRows, paced) + "|" + HelpText.Why(Array.Find(pacedRows, o => o.Key == "fps"), paced), Settings.FpsNeedsCap + "|" + Settings.FpsNeedsCap);
                 paced.Set("pacing", "smooth");
-                Same("pacing: smooth greys the cap row out (the window's greyed-row rule)", Settings.Paced(pacedRows, paced) + "|" + HelpText.Why(Array.Find(pacedRows, o => o.Key == "fps"), paced), Settings.FpsNeedsCap + "|" + Settings.FpsNeedsCap);
+                Same("pacing: smooth offers the cap row (larp holds caps other than 60 in smooth)", Settings.Paced(pacedRows, paced) ?? "(offered)", "(offered)");
                 Settings.Push(paced, pacedRows, ini);
                 Same("pacing: smooth written, the cap kept", GameIni.Read(ini)["frame_pacing"] + "," + GameIni.Read(ini)["frame_rate"], "smooth,30");
                 Same("pacing: off by default", Settings.Value(Stored("synced", "1"), pacedRows, "pacing"), "off");
@@ -1218,7 +1258,7 @@ namespace Larp
                 string t = Vise.Target(top + "/" + e, top, out keep);
                 picked += (t == null ? "-" : t + (keep ? "+" : "")) + " ";
             }
-            Same("vise: files", picked.Trim(), @"vise_core.dll vise.ini+ - - - - - plugins\vise-menu.asi plugins\vise-mnk.asi profiles\1.0.2.1.json scripts\lib\vise_helpers.luau+ mods\stream\README.txt+ licenses\VISE.txt - - - - -");
+            Same("vise: files", picked.Trim(), @"vise_core.dll vise.ini+ - - - vise-bundle.json - plugins\vise-menu.asi plugins\vise-mnk.asi profiles\1.0.2.1.json scripts\lib\vise_helpers.luau+ mods\stream\README.txt+ licenses\VISE.txt - - - - -");
             bool k;
             Same("vise: another folder refused", (Vise.Target("other/vise_core.dll", top, out k) == null).ToString(), "True");
             // A new plugin: off in VISE's plugins\.disabled\; one the player put somewhere stays there (1.4.0's disabled\ too); a

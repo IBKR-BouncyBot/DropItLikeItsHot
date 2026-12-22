@@ -15,7 +15,9 @@ Quick start
 
 Where things live
 - This folder: the program (dilih-stable.exe, bin\, these texts, guides\) and yours: data\ (saves and
-  settings) and cache\ (shader cache, several GB).
+  settings) and cache\ (shader cache, several GB). The first start makes them.
+- Updating: use "Update & Restart" on the Play tab. If you update by hand or with another tool, keep the
+  data folder: it holds your saves. Never delete or replace it (guides\09-saves.txt).
 - Coming from an older version: the launcher offers to bring its saves, keys and cache over; nothing is
   overwritten.
 - Save backups, save sets, the launcher's settings and logs: %LOCALAPPDATA%\dilih-stable.

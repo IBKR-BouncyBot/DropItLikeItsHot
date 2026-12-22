@@ -119,6 +119,35 @@ fn refusal_line(counts: [u64; 3]) -> String {
     }
 }
 
+/// The last read of the title's data that could not be recovered (`larp_hle`'s
+/// storage reads, a damaged game file): when, and its plain line. The title
+/// does not check its reads, so a crash soon after is likely the bad data's.
+static DAMAGED: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+/// How soon after such a read a crash report names it.
+const DAMAGED_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Notes a read of the title's data that failed and could not be recovered
+/// (`line`: what the user is told), for a crash that follows within
+/// [`DAMAGED_WITHIN`].
+pub fn note_damaged_read(line: &str) {
+    *DAMAGED.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), line.to_owned()));
+}
+
+/// The crash report's line for a damaged read noted `since` before: none
+/// when longer ago than [`DAMAGED_WITHIN`]. Pure.
+fn damaged_line(since: std::time::Duration, line: &str) -> Option<String> {
+    (since <= DAMAGED_WITHIN)
+        .then(|| format!("  this follows a game data read that failed {:.1} s before: {line}", since.as_secs_f64()))
+}
+
+/// [`damaged_line`] for the last noted read; nothing if another thread
+/// holds it.
+fn damaged_recently() -> Option<String> {
+    let noted = DAMAGED.try_lock().ok()?;
+    let (when, line) = noted.as_ref()?;
+    damaged_line(when.elapsed(), line)
+}
+
 /// The kept lines, one per report line; nothing if another thread holds
 /// them (it may be the one that faulted). First the GPU layer's note
 /// (`larp_core::CRASH_NOTE`, the memory watch's summary) and the title's
@@ -789,6 +818,9 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         code as u32,
         locate(at)
     ));
+    if let Some(damaged) = damaged_recently() {
+        line(damaged);
+    }
     line(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
         context.Rax,
@@ -1164,6 +1196,18 @@ mod guard_tests {
         let line = refusal_line([3, 600 << 20, (300 << 20) + 1]);
         assert!(line.contains("OUT OF MEMORY FOR THE TITLE: 3 of its memory asks refused"), "{line}");
         assert!(line.contains("600 MB in all, the largest 301 MB"), "{line}");
+    }
+
+    /// A crash within seconds of a damaged read names it; one later does not.
+    #[test]
+    fn a_crash_soon_after_a_damaged_read_names_it() {
+        let said = "game file damaged: x.rpf at offset 16 — verify/repair your game files";
+        let line = damaged_line(std::time::Duration::from_millis(100), said).unwrap();
+        assert_eq!(line, format!("  this follows a game data read that failed 0.1 s before: {said}"));
+        assert!(damaged_line(DAMAGED_WITHIN, said).is_some());
+        assert!(damaged_line(DAMAGED_WITHIN + std::time::Duration::from_millis(1), said).is_none());
+        note_damaged_read(said);
+        assert!(damaged_recently().is_some_and(|l| l.ends_with(said)));
     }
 
     #[test]

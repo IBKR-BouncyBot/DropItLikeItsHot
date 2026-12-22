@@ -417,6 +417,40 @@ pub fn compute_root_signature_blob(cs: &HostShader) -> Result<Vec<u8>, String> {
     root_signature_blob(&[(cs, D3D12_SHADER_VISIBILITY_ALL)])
 }
 
+/// [`root_signature_blob`] of a vertex and a pixel program, as [`Host::pipeline`] makes it.
+pub fn graphics_root_signature_blob(vs: &HostShader, ps: &HostShader) -> Result<Vec<u8>, String> {
+    root_signature_blob(&[(vs, D3D12_SHADER_VISIBILITY_VERTEX), (ps, D3D12_SHADER_VISIBILITY_PIXEL)])
+}
+
+/// The pipeline state [`Host::pipeline`] makes for pixel program `ps` with its [`stub_vs`], in
+/// the text of AMD's Radeon GPU Analyzer (`--gpso`): no vertex input, triangles, and the
+/// targets the program writes (one of 8-bit colour where it writes none).
+pub fn graphics_state_text(ps: &HostShader) -> Result<String, String> {
+    let mut formats: Vec<&str> = Vec::new();
+    for o in sig(&ps.dxil, FourCC::OSG1)?.iter().filter(|o| o.kind == 16) {
+        let n = o.row.unwrap_or(0) as usize;
+        if formats.len() <= n {
+            formats.resize(n + 1, "DXGI_FORMAT_R8G8B8A8_UNORM");
+        }
+        // (as `target_format`)
+        formats[n] = match o.comp {
+            9 => "DXGI_FORMAT_R32G32B32A32_FLOAT",
+            4 => "DXGI_FORMAT_R32G32B32A32_SINT",
+            _ => "DXGI_FORMAT_R32G32B32A32_UINT",
+        };
+    }
+    if formats.is_empty() {
+        formats.push("DXGI_FORMAT_R8G8B8A8_UNORM");
+    }
+    Ok(format!(
+        "# schemaVersion\n1.0\n\n# InputLayoutNumElements\n0\n\n# InputLayout\n\n\
+         # PrimitiveTopologyType\nD3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE\n\n\
+         # NumRenderTargets\n{}\n\n# RTVFormats\n{{ {} }}\n",
+        formats.len(),
+        formats.join(", ")
+    ))
+}
+
 /// The serialized root signature (version 1.1) [`Host::root_signature_for`] makes for these
 /// stages, without a device: for offline compilers that take one beside the DXIL (`larp
 /// translate` with `LARP_EMIT_DUMP` writes it as `<name>.rs.bin`).

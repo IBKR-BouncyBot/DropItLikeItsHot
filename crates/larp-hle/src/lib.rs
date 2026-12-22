@@ -74,6 +74,7 @@ pub use larp_gpu::fence::{wait_on_address, wait_on_address_on};
 pub use larp_gpu::cardzones;
 pub use larp_gpu::dlss;
 pub use larp_gpu::dlssfg;
+pub use larp_gpu::fg_unlocker;
 pub use larp_gpu::ffx;
 pub use larp_gpu::fsr;
 pub use larp_gpu::sharpen;

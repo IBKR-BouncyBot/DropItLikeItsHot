@@ -35,6 +35,8 @@
 //!             mask, u8 attribute (v_interp `attr`), u8 default, u8 second
 //!             row (of a packed pair), u8 parameter slot, u8 flags (bit 0
 //!             flat, 1 linear, 3 fp16, 4 fp16 packed); E+0x124 u32 count
+//!     E+0x128 u32 the pixel stage word, laid out as SPI_SHADER_PGM_RSRC2_PS (bits 1-5
+//!             user SGPRs, 25 load the collision wave id, 27 user SGPRs + 32)
 //!     E+0x134 u32 SPI_PS_INPUT_ADDR, E+0x138 u32 DB_SHADER_CONTROL
 //!     E+0x148 u32 export patch size (dwords), E+0x14c 8 patches, one per
 //!             MRT: u32 code offset (dwords, -1 none), then the export code
@@ -102,6 +104,7 @@ const ENTRY_SIZE: u64 = 20;
 const MAX_SEMANTICS: u32 = 32;
 const PS_INPUTS: usize = 0x24;
 const PS_INPUT_COUNT: usize = 0x124;
+const PS_RSRC2: usize = 0x128;
 const PS_INPUT_ADDR: usize = 0x134;
 const PS_DB_SHADER_CONTROL: usize = 0x138;
 const PS_PATCH_SIZE: usize = 0x148;
@@ -177,6 +180,10 @@ impl NativeProgram {
     pub fn patched_code(&self) -> Vec<u8> {
         let mut code = self.code.clone();
         crate::emit::by_hash::replace_code(&mut code);
+        // (the operations on the program's own words, and the entry of an ordered section:
+        // `emit::ops`, `emit::ordered_entry`)
+        crate::emit::ops::in_code(&self.code, &mut code, self.wave64);
+        crate::emit::ordered_entry::in_code(self, &mut code);
         for &(at, word) in &self.postfx {
             code[at..at + 4].copy_from_slice(&word.to_le_bytes());
         }
@@ -276,6 +283,10 @@ pub enum StageIo {
         /// `DB_SHADER_CONTROL`: depth export, kill.
         db_shader_control: u32,
         patches: Vec<ExportPatch>,
+        /// The pixel stage word (`SPI_SHADER_PGM_RSRC2_PS`'s layout): the user SGPRs, and
+        /// whether the hardware loads the collision wave id of a primitive-ordered section
+        /// (`emit::ordered_entry`).
+        rsrc2: u32,
     },
     Cs(ComputeIo),
     Ms(MeshIo),
@@ -670,6 +681,7 @@ fn ps_io(data: &[u8], code_len: usize) -> Result<StageIo, ShaderError> {
         input_addr: u32_at(data, PS_INPUT_ADDR)?,
         db_shader_control: u32_at(data, PS_DB_SHADER_CONTROL)?,
         patches,
+        rsrc2: u32_at(data, PS_RSRC2)?,
     })
 }
 

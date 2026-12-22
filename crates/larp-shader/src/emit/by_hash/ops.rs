@@ -7,7 +7,7 @@
 // pair of an 8 x 8 tile; the other pixel of the pair is filled from its four neighbours). The fill
 // reads the neighbours' depths as halves from group memory, makes of each `1 - d * (1 / |n|)` (d the
 // pixel's own depth term) and takes a neighbour as a match unless `0.025 < |that|`: four
-// `v_cmp_lt_f32` at 0x2a70, 0x2a88, 0x2aa4 and 0x2ac0, each followed by the `v_cndmask_b32` that makes
+// less-than compares at 0x2a70, 0x2a88, 0x2aa4 and 0x2ac0, each followed by the select that makes
 // the weight 0 or 1. A neighbour whose depth is NaN makes the compare unordered, so false, so a match
 // with weight 1, and the NaN goes on into the fill (speckles in ray-traced local shadows). With the
 // guard an unordered compare rejects; an infinite depth rejected already (its reciprocal is 0, the
@@ -18,18 +18,18 @@
 // b1eb5db361c10621, CS_DenoiseShadowMaskPoissonDisc, and c07823591d4c66c0,
 // CS_DenoiseShadowMaskPoissonDiscPacked (the denoisers of the ray-traced local shadows' atlas: one
 // 8 x 8 tile a group, or two tiles of 4 x 8 lanes). Each stores its byte twice: the lanes that store
-// at once (`v_cvt_u32_f32` at 0x660 of v6 / at 0x644 of v5 is the value) and, at the end, every lane
-// (`v_cvt_u32_f32 v0, v0` at 0x2444 / 0x240c).
+// at once (the value is the conversion to an unsigned integer at 0x660 / 0x644) and, at the end,
+// every lane (the conversion at 0x2444 / 0x240c).
 // - With the atlas layout (`shadow_atlas.rs`) the value is the byte's high 6 bits: it is held to 63
 //   after each conversion, so that a value above 1 cannot spill past the byte (ours; in the title's
 //   layout it spilt into the class). A lane that stored at once hands its neighbours the address it
 //   stored at where they expect a value, which is how such values come about.
 // - With the lamp shadow fix (`lamp_shadow.rs`; zeldapkmn/larp-RT 60d5d4a16, GPL-3.0-or-later): the
 //   lanes that read eight neighbours two lanes away (class 0 in a busy tile) add the eight to their own
-//   value, the last add `v_add_f32 v5, v11, v0` at 0x2418 / 0x23e0, and the title stores that sum,
+//   value, the last add at 0x2418 / 0x23e0, and the title stores that sum,
 //   which reaches 9: they store its ninth, the mean. In the packed program a group is two unrelated
 //   tiles side by side, lane columns 0..3 and 4..7 (v0 is the lane's column), and the columns two away
-//   are held to 0..7 by `v_med3_i32` at 0x2228 (column - 2) and 0x2268 (column + 2): they are held to
+//   are held to 0..7 by the clamps at 0x2228 (column - 2) and 0x2268 (column + 2): they are held to
 //   the lane's own tile, `v0 & 4 ..= v0 | 3`.
 &[
     Entry {

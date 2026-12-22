@@ -47,6 +47,7 @@ namespace Larp
             LayoutTests(opts);
             ViseTests();
             SaveManagerTests();
+            NoDataTests();
             ConsolePresetTests(opts, repo);
             PlacementTests();
             Pr2FixTests();
@@ -213,8 +214,8 @@ namespace Larp
                 finally { Directory.Delete(dir, true); }
             }
             Same("greyed: HUD rows at 16:9", why("hud_scale", Stored("resolution", "2560x1440")).StartsWith("the Resolution is 16:9") + " " + why("hud_scale", Stored("resolution", "3440x1440")), "True (active)");
-            // The frame rate cap works with Cap pacing only; Off (the default since 1.4.1) and Smooth are uncapped.
-            Same("greyed: frame rate cap with Off, Smooth", why("fps", new Store()) + " " + why("fps", Stored("pacing", "smooth")) + " " + why("fps", Stored("pacing", "cap")), Settings.FpsNeedsCap + " " + Settings.FpsNeedsCap + " (active)");
+            // The frame rate cap works with Cap and Smooth pacing (Smooth: not 60, larp's rule); Off (the default since 1.4.1) is uncapped.
+            Same("greyed: frame rate cap with Off only", why("fps", new Store()) + " " + why("fps", Stored("pacing", "smooth")) + " " + why("fps", Stored("pacing", "cap")), Settings.FpsNeedsCap + " (active) (active)");
             Same("pacing: Off by default, settings.ini's frame_pacing", Settings.Value(new Store(), opts, "pacing") + " " + Array.Find(opts, o => o.Key == "pacing").Ini + " " + string.Join(",", Array.Find(opts, o => o.Key == "pacing").Values), "off frame_pacing off,smooth,cap");
             Same("rt clarity: no row (removed)", (Array.Find(opts, o => o.Key == "rt_clarity" || o.Ini == "rt_clarity") == null).ToString(), "True");
             // The help says why first; a greyed row's value still goes to the game (unlike a held one).
@@ -370,8 +371,19 @@ namespace Larp
                 // No replacement shaders is how a package is (native rules); an older version's files left in the folder are said.
                 Same("system: no shader folder", judged(new SystemChecks.Facts { Card = "AMD Radeon RX 7900 XTX", GameExe = game, Larp = larp, ShaderFiles = -1 }).Contains("Replacement shaders").ToString(), "False");
                 Same("system: old shader files", judged(new SystemChecks.Facts { Card = "AMD Radeon RX 7900 XTX", GameExe = game, Larp = larp, ShaderFiles = 306 }).Contains("Replacement shaders:Warning").ToString(), "True");
+                // A card without the ray tracing larp needs is a Problem with its own line (GTX 1660 Ti report, 12-20: white picture).
+                Same("system: a card without ray tracing", judged(new SystemChecks.Facts { Card = "NVIDIA GeForce GTX 1660 Ti", GameExe = game, Heap = "set" }), "Graphics driver:OK | Graphics card:Problem | Game files:OK | NVIDIA shader heap:OK");
+                Same("system: no ray tracing says what it needs", SystemChecks.Judge(new SystemChecks.Facts { Card = "NVIDIA GeForce GTX 1660 Ti", GameExe = game, Heap = "set" }).Find(c => c.Name == "Graphics card").Why.Contains("RTX 20 series or newer").ToString(), "True");
+                Same("system: no ray tracing is one to fix", SystemChecks.Summary(SystemChecks.Judge(new SystemChecks.Facts { Card = "NVIDIA GeForce GTX 1660 Ti", GameExe = game, Heap = "set" })), "1 to fix");
             }
             finally { Directory.Delete(root, true); }
+            Func<string, string> rt = n => SystemChecks.NoRayTracing(n) == null ? "ok" : "no";
+            Same("system: cards without ray tracing, by name", string.Join(" ", Array.ConvertAll(new string[] {
+                    "NVIDIA GeForce GTX 1660 Ti", "NVIDIA GeForce GTX 1080 Ti", "NVIDIA GeForce GT 1030", "NVIDIA GeForce MX450", "AMD Radeon RX 5700 XT", "AMD Radeon(TM) RX 580",
+                    "AMD Radeon RX Vega 64", "AMD Radeon VII", "AMD Radeon R9 390",
+                    "NVIDIA GeForce RTX 2060", "NVIDIA GeForce RTX 5080", "NVIDIA RTX A4000", "AMD Radeon RX 6700 XT", "AMD Radeon RX 6500 XT", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT",
+                    "Intel(R) Arc(TM) B580 Graphics", "AMD Radeon(TM) Graphics", "AMD Radeon Vega 8 Graphics", "Microsoft Basic Render Driver", "" }, n => rt(n))),
+                "no no no no no no no no no ok ok ok ok ok ok ok ok ok ok ok ok");
             Same("system: NVIDIA's driver version", SystemChecks.DriverName("NVIDIA GeForce RTX 4070", "32.0.15.6614") + " " + SystemChecks.DriverName("NVIDIA GeForce RTX 5080", "32.0.16.2147") + " " + SystemChecks.DriverName("AMD Radeon", "31.0.24033.1003"),
                 "566.14 621.47 31.0.24033.1003");
             Same("system: integrated", SystemChecks.Integrated("Intel(R) UHD Graphics 770") + " " + SystemChecks.Integrated("Intel(R) Arc(TM) A770 Graphics") + " " + SystemChecks.Integrated("AMD Radeon(TM) Graphics")

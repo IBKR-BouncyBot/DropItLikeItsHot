@@ -15,13 +15,16 @@ The install folder (where you unzipped dilih-stable)
   LICENSE               the GNU General Public License (dilih-stable and larp.exe)
   guides\               these guides
   data\                 your saves and the game's settings (data\7952987A\saves, data\7952987A\settings.ini,
-                        which the launcher and F10 write; the package brings the default one). Back it up
-                        now and then.
+                        which the launcher and F10 write). It is not in the download: the first start
+                        makes it, with the default settings. Keep it when you update by hand or with
+                        another tool: never delete or replace it (09-saves.txt).
   cache\                translated shaders and compiled pipelines. It grows to several GB, cleans itself
                         and is capped at 24 GB. Safe to delete (the next start prepares all shaders again,
                         which takes long), but not while the game runs.
   bin\                  larp.exe and everything it needs:
     bindings.ini          your keys (03-controls.txt)
+    defaults\             the default settings the first start copies into data\ (changing it does nothing
+                          for an install that has its settings already)
     BUILD.txt             which build this is
     SOURCE-OFFER.txt      how to get the source code
     licenses\             the licences of the files in bin\
@@ -39,8 +42,8 @@ Your user folder: %LOCALAPPDATA%\dilih-stable
 (Type %LOCALAPPDATA%\dilih-stable in Explorer's address bar. It is usually
 C:\Users\<you>\AppData\Local\dilih-stable.)
 
-  backups\    save backups: "Back up all", and one before every change on the Saves tab
-              (09-saves.txt).
+  backups\    save backups: "Back up all", one before every change on the Saves tab, one a day at
+              Play and one before each "Update & Restart" (09-saves.txt).
   save-sets\  your other save sets, when you make some (09-saves.txt).
   launcher\   the launcher's own settings (launcher.ini) and its logs (logs\).
 

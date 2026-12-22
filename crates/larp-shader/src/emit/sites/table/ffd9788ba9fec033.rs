@@ -14,7 +14,7 @@
 // under its own lanes), so those loads take the pointers of whichever walk committed.
 // Each walk counts its passes from 0 and leaves at the cap 0xffff; the code after X takes
 // a count past 0xfffe as shadowed.
-// The body's material index goes through v_readfirstlane and scalar loads (uniform on the
+// The body's material index goes through a first-lane read and scalar loads (uniform on the
 // console, where the wave's lanes in the bottom level are at one instance, its node pointer
 // and node offset in scalars: `Body::scalars`), so each body runs once per candidate
 // instance (`Range::waterfall`). The three walks of a triple form a group (`Site::group`).

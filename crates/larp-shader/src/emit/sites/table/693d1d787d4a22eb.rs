@@ -15,7 +15,7 @@
 // triple write the same committed registers; after the far walk the code reads the
 // committed instance's +52, +60 and the triangle's +48 and +52 or +56 through whichever
 // walk's pointers the lane holds, after the near walk the same but the primitive.
-// The body's material index goes through v_readfirstlane and scalar loads (uniform on the
+// The body's material index goes through a first-lane read and scalar loads (uniform on the
 // console, where the wave's lanes in the bottom level are at one instance, its node pointer
 // and node offset in scalars: `Body::scalars`), so each body runs once per candidate
 // instance (`Range::waterfall`). The three walks of a triple form a group (`Site::group`).
@@ -31,10 +31,10 @@ Entry {
     unrolled: &[],
     sites: &[
         // Site 0, triple 1: near. View at table +0x60 (s[16:19], loaded at 0x1d68); the root
-        // pointer loaded at 0x1e20. Entered at 0x1ea0 (the loop head, after the s_nop before it); leaves to 0x2d48.
+        // pointer loaded at 0x1e20. Entered at 0x1ea0 (the loop head, after the no-op before it); leaves to 0x2d48.
         // Top-level node test at 0x1ef8, bottom-level at 0x2600. Instance mask: +48 against 0xe5000000
         // (0x20f4): 0xe5. A triangle is taken at v48 <= t (0x2870) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x28f8 to J 0x2b2c (v72 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v69, triangle pointer v52.
@@ -65,10 +65,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 1, triple 1: near continuation. View at table +0x60 (s[16:19], loaded at 0x1d68); the root
-        // pointer loaded at 0x2eb0. Entered at 0x2f38 (the loop head, after the s_nop before it); leaves to 0x3dc0.
+        // pointer loaded at 0x2eb0. Entered at 0x2f38 (the loop head, after the no-op before it); leaves to 0x3dc0.
         // Top-level node test at 0x2f90, bottom-level at 0x36cc. Instance mask: +48 against 0xe5000000
         // (0x3184): 0xe5. A triangle is taken at v48 <= t (0x3930) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x3990 to J 0x3bbc (v73 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v71, triangle pointer v56.
@@ -99,7 +99,7 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 2, triple 1: far. View at table +0x20 (s[16:19], loaded at 0x3dec); the root
-        // pointer loaded at 0x3e3c. Entered at 0x3eb8 (the loop head, after the s_nop before it); leaves to 0x4d88.
+        // pointer loaded at 0x3e3c. Entered at 0x3eb8 (the loop head, after the no-op before it); leaves to 0x4d88.
         // Top-level node test at 0x3f10, bottom-level at 0x4630. Instance mask: +48 against 0xa0000000
         // (0x410c): 0xa0. A triangle is taken at v41 <= t (0x4904) and t < t max.
         // Flags per lane: v48 = 0x204 | v35 (0x3e08), v35 16 or 32 (cull back or front) | 0x80 or 0
@@ -134,10 +134,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 3, triple 2: near. View at table +0x60 (s[28:31], loaded at 0x5a74); the root
-        // pointer loaded at 0x5b24. Entered at 0x5bc0 (the loop head, after the s_nop before it); leaves to 0x6a48.
+        // pointer loaded at 0x5b24. Entered at 0x5bc0 (the loop head, after the no-op before it); leaves to 0x6a48.
         // Top-level node test at 0x5c18, bottom-level at 0x6330. Instance mask: +48 against 0xe5000000
         // (0x5e14): 0xe5. A triangle is taken at v48 <= t (0x65a0) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x6628 to J 0x6824 (v72 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v69, triangle pointer v52.
@@ -168,10 +168,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 4, triple 2: near continuation. View at table +0x60 (s[28:31], loaded at 0x5a74); the root
-        // pointer loaded at 0x6ba4. Entered at 0x6c28 (the loop head, after the s_nop before it); leaves to 0x7a88.
+        // pointer loaded at 0x6ba4. Entered at 0x6c28 (the loop head, after the no-op before it); leaves to 0x7a88.
         // Top-level node test at 0x6c80, bottom-level at 0x73bc. Instance mask: +48 against 0xe5000000
         // (0x6e74): 0xe5. A triangle is taken at v48 <= t (0x7620) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x7680 to J 0x7884 (v73 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v71, triangle pointer v56.
@@ -202,7 +202,7 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 5, triple 2: far. View at table +0x20 (s[28:31], loaded at 0x7ab4); the root
-        // pointer loaded at 0x7b04. Entered at 0x7b80 (the loop head, after the s_nop before it); leaves to 0x8a60.
+        // pointer loaded at 0x7b04. Entered at 0x7b80 (the loop head, after the no-op before it); leaves to 0x8a60.
         // Top-level node test at 0x7bd8, bottom-level at 0x833c. Instance mask: +48 against 0xa0000000
         // (0x7dcc): 0xa0. A triangle is taken at v41 <= t (0x8604) and t < t max.
         // Flags per lane: v48 = 0x204 | v35 (0x7ad0), v35 16 or 32 (cull back or front) | 0x80 or 0
@@ -237,10 +237,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 6, triple 3: near. View at table +0x60 (s[16:19], loaded at 0xd024); the root
-        // pointer loaded at 0xd0dc. Entered at 0xd158 (the loop head, after the s_nop before it); leaves to 0xe000.
+        // pointer loaded at 0xd0dc. Entered at 0xd158 (the loop head, after the no-op before it); leaves to 0xe000.
         // Top-level node test at 0xd1b0, bottom-level at 0xd8b8. Instance mask: +48 against 0xe5000000
         // (0xd3ac): 0xe5. A triangle is taken at v48 <= t (0xdb28) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0xdbb0 to J 0xdde4 (v72 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v69, triangle pointer v52.
@@ -271,10 +271,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 7, triple 3: near continuation. View at table +0x60 (s[16:19], loaded at 0xd024); the root
-        // pointer loaded at 0xe168. Entered at 0xe1f0 (the loop head, after the s_nop before it); leaves to 0xf078.
+        // pointer loaded at 0xe168. Entered at 0xe1f0 (the loop head, after the no-op before it); leaves to 0xf078.
         // Top-level node test at 0xe248, bottom-level at 0xe984. Instance mask: +48 against 0xe5000000
         // (0xe43c): 0xe5. A triangle is taken at v48 <= t (0xebe8) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0xec48 to J 0xee74 (v74 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v72, triangle pointer v56.
@@ -305,7 +305,7 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 8, triple 3: far. View at table +0x20 (s[16:19], loaded at 0xf0a4); the root
-        // pointer loaded at 0xf0f4. Entered at 0xf170 (the loop head, after the s_nop before it); leaves to 0x10040.
+        // pointer loaded at 0xf0f4. Entered at 0xf170 (the loop head, after the no-op before it); leaves to 0x10040.
         // Top-level node test at 0xf1c8, bottom-level at 0xf8e8. Instance mask: +48 against 0xa0000000
         // (0xf3c4): 0xa0. A triangle is taken at v41 <= t (0xfbbc) and t < t max.
         // Flags per lane: v48 = 0x204 | v35 (0xf0c0), v35 16 or 32 (cull back or front) | 0x80 or 0
@@ -340,10 +340,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 9, triple 4: near. View at table +0x60 (s[16:19], loaded at 0x10d24); the root
-        // pointer loaded at 0x10ddc. Entered at 0x10e58 (the loop head, after the s_nop before it); leaves to 0x11d00.
+        // pointer loaded at 0x10ddc. Entered at 0x10e58 (the loop head, after the no-op before it); leaves to 0x11d00.
         // Top-level node test at 0x10eb0, bottom-level at 0x115b8. Instance mask: +48 against 0xe5000000
         // (0x110ac): 0xe5. A triangle is taken at v48 <= t (0x11828) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x118b0 to J 0x11ae4 (v72 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v69, triangle pointer v52.
@@ -374,10 +374,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 10, triple 4: near continuation. View at table +0x60 (s[16:19], loaded at 0x10d24); the root
-        // pointer loaded at 0x11e68. Entered at 0x11ef0 (the loop head, after the s_nop before it); leaves to 0x12d78.
+        // pointer loaded at 0x11e68. Entered at 0x11ef0 (the loop head, after the no-op before it); leaves to 0x12d78.
         // Top-level node test at 0x11f48, bottom-level at 0x12684. Instance mask: +48 against 0xe5000000
         // (0x1213c): 0xe5. A triangle is taken at v48 <= t (0x128e8) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x12948 to J 0x12b74 (v74 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v72, triangle pointer v56.
@@ -408,7 +408,7 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 11, triple 4: far. View at table +0x20 (s[16:19], loaded at 0x12da4); the root
-        // pointer loaded at 0x12df4. Entered at 0x12e70 (the loop head, after the s_nop before it); leaves to 0x13d68.
+        // pointer loaded at 0x12df4. Entered at 0x12e70 (the loop head, after the no-op before it); leaves to 0x13d68.
         // Top-level node test at 0x12ec8, bottom-level at 0x1361c. Instance mask: +48 against 0xa0000000
         // (0x130bc): 0xa0. A triangle is taken at v41 <= t (0x138e4) and t < t max.
         // Flags per lane: v48 = 0x204 | v35 (0x12dc0), v35 16 or 32 (cull back or front) | 0x80 or 0
@@ -443,10 +443,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 12, triple 5: near. View at table +0x60 (s[28:31], loaded at 0x182c8); the root
-        // pointer loaded at 0x18378. Entered at 0x18408 (the loop head, after the s_nop before it); leaves to 0x19280.
+        // pointer loaded at 0x18378. Entered at 0x18408 (the loop head, after the no-op before it); leaves to 0x19280.
         // Top-level node test at 0x18460, bottom-level at 0x18b68. Instance mask: +48 against 0xe5000000
         // (0x1865c): 0xe5. A triangle is taken at v37 <= t (0x18dd8) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x18e60 to J 0x19064 (v61 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v58, triangle pointer v41.
@@ -477,10 +477,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 13, triple 5: near continuation. View at table +0x60 (s[28:31], loaded at 0x182c8); the root
-        // pointer loaded at 0x193dc. Entered at 0x19460 (the loop head, after the s_nop before it); leaves to 0x1a2c0.
+        // pointer loaded at 0x193dc. Entered at 0x19460 (the loop head, after the no-op before it); leaves to 0x1a2c0.
         // Top-level node test at 0x194b8, bottom-level at 0x19bf4. Instance mask: +48 against 0xe5000000
         // (0x196ac): 0xe5. A triangle is taken at v37 <= t (0x19e58) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x19eb8 to J 0x1a0bc (v63 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v61, triangle pointer v45.
@@ -511,7 +511,7 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 14, triple 5: far. View at table +0x20 (s[28:31], loaded at 0x1a2ec); the root
-        // pointer loaded at 0x1a33c. Entered at 0x1a3b8 (the loop head, after the s_nop before it); leaves to 0x1b288.
+        // pointer loaded at 0x1a33c. Entered at 0x1a3b8 (the loop head, after the no-op before it); leaves to 0x1b288.
         // Top-level node test at 0x1a410, bottom-level at 0x1ab64. Instance mask: +48 against 0xa0000000
         // (0x1a604): 0xa0. A triangle is taken at v30 <= t (0x1ae2c) and t < t max.
         // Flags per lane: v37 = 0x204 | v24 (0x1a308), v24 16 or 32 (cull back or front) | 0x80 or 0
@@ -546,10 +546,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 15, triple 6: near. View at table +0x60 (s[28:31], loaded at 0x1bf5c); the root
-        // pointer loaded at 0x1c00c. Entered at 0x1c0a8 (the loop head, after the s_nop before it); leaves to 0x1cf18.
+        // pointer loaded at 0x1c00c. Entered at 0x1c0a8 (the loop head, after the no-op before it); leaves to 0x1cf18.
         // Top-level node test at 0x1c100, bottom-level at 0x1c808. Instance mask: +48 against 0xe5000000
         // (0x1c2fc): 0xe5. A triangle is taken at v37 <= t (0x1ca78) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x1cb00 to J 0x1ccfc (v61 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v58, triangle pointer v41.
@@ -580,10 +580,10 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 16, triple 6: near continuation. View at table +0x60 (s[28:31], loaded at 0x1bf5c); the root
-        // pointer loaded at 0x1d074. Entered at 0x1d0f8 (the loop head, after the s_nop before it); leaves to 0x1df58.
+        // pointer loaded at 0x1d074. Entered at 0x1d0f8 (the loop head, after the no-op before it); leaves to 0x1df58.
         // Top-level node test at 0x1d150, bottom-level at 0x1d88c. Instance mask: +48 against 0xe5000000
         // (0x1d344): 0xe5. A triangle is taken at v37 <= t (0x1daf0) and t < t max.
-        // The cull multiplier is the constant 0 (v_mul_i32_i24 by 0): no culling.
+        // The cull multiplier is the constant 0 (a multiply by 0): no culling.
         // Opacity from the instance's flags and the triangle's bit 0: no opacity flag. The body
         // runs from 0x1db50 to J 0x1dd54 (v63 all ones commits; a commit ends the walk: accept first).
         // The candidate: t v61, triangle pointer v45.
@@ -614,7 +614,7 @@ Entry {
             cap: Cap::Stop(0xffff),
         },
         // Site 17, triple 6: far. View at table +0x20 (s[28:31], loaded at 0x1df84); the root
-        // pointer loaded at 0x1dfd4. Entered at 0x1e050 (the loop head, after the s_nop before it); leaves to 0x1eef8.
+        // pointer loaded at 0x1dfd4. Entered at 0x1e050 (the loop head, after the no-op before it); leaves to 0x1eef8.
         // Top-level node test at 0x1e0a8, bottom-level at 0x1e7c8. Instance mask: +48 against 0xa0000000
         // (0x1e2a4): 0xa0. A triangle is taken at v30 <= t (0x1ea9c) and t < t max.
         // Flags per lane: v37 = 0x204 | v24 (0x1dfa0), v24 16 or 32 (cull back or front) | 0x80 or 0

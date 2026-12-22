@@ -461,9 +461,11 @@ fn ui_viewport(mut vp: D3D12_VIEWPORT, size: [u32; 2]) -> D3D12_VIEWPORT {
 /// `LARP_WIDE_BARS` (on unless `0`): on a native output wider than 16:9 the black the
 /// interface plane has across its whole stage (a cutscene's bars, a fade, a menu's dimming)
 /// goes on to the screen's edges ([`wide_bars`]). `0`: it ends at the 16:9 stage, as before.
+/// Never with a UI plane of the output's shape (`LARP_UI_PLANE=output`): the title draws
+/// its bars across that plane itself.
 fn wide_bars_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
+    larp_core::ui_plane::chosen().is_none() && *ON.get_or_init(|| {
         let on = dilih_core::switch::on("LARP_WIDE_BARS");
         if !on {
             tracing::info!("present planes: the interface's black bars end at its 16:9 stage on a wider output (LARP_WIDE_BARS=0)");
@@ -521,19 +523,30 @@ pub(crate) fn record(
 ) -> bool {
     // The interface plane on a native output of another shape: its own 16:9 place, or
     // (wider outputs, `LARP_WIDE_BARS`) all of the output with its black rows carried on.
+    // A UI plane of the output's shape (`LARP_UI_PLANE=output`) goes over all of it.
     let mut place = Place::Whole;
     if blend && larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) {
-        let hud_layout = crate::hud_layout::active();
         // SAFETY: a plain query of a live texture.
         let source = unsafe { plane.GetDesc() };
         let of = [source.Width, u64::from(source.Height)];
-        place = match wide_bars(size, of, hud_layout).filter(|_| wide_bars_on()) {
-            Some((map_u, stage_half)) => Place::Bars { map_u, stage_half },
-            None if !hud_layout && of[1] > 0 && of[0] * 9 == of[1] * 16 => Place::Stage,
-            None => Place::Whole,
-        };
+        place = place_for(size, of, crate::hud_layout::active(), wide_bars_on(), larp_core::ui_plane::chosen().is_some());
     }
     draw(&host.device, list, host.rtv(0, Some(back), None), size, format, plane, viewed, blend, place)
+}
+
+/// Where an interface plane of `of` goes on a native output of `size`: `shaped`, a UI
+/// plane of the output's shape, over all of it; else a 16:9 plane in its own 16:9 place
+/// or, wider than 16:9 with `bars` (`LARP_WIDE_BARS`), over all of it with its black
+/// rows carried on; any other plane over all of it.
+fn place_for(size: [u32; 2], of: [u64; 2], hud_layout: bool, bars: bool, shaped: bool) -> Place {
+    if shaped {
+        return Place::Whole;
+    }
+    match wide_bars(size, of, hud_layout).filter(|_| bars) {
+        Some((map_u, stage_half)) => Place::Bars { map_u, stage_half },
+        None if !hud_layout && of[1] > 0 && of[0] * 9 == of[1] * 16 => Place::Stage,
+        None => Place::Whole,
+    }
 }
 
 /// Where a plane goes in the picture ([`draw`]).
@@ -646,7 +659,8 @@ pub(crate) fn fused(
     }
     // SAFETY: a plain query of a live texture.
     let source = unsafe { plane.0.GetDesc() };
-    let native = larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1]));
+    // A UI plane of the output's shape (`LARP_UI_PLANE=output`) is drawn over all of it.
+    let native = larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) && larp_core::ui_plane::chosen().is_none();
     let own_place = !crate::hud_layout::active()
         && native
         && source.Height > 0
@@ -772,6 +786,31 @@ mod tests {
             assert_eq!(map_u, 1.0);
             assert!(((0.5 - half) * 3840.0 - 1920.0 * (1.0 - ratio)).abs() < 0.01, "{w}x{h}");
             assert!((2.0 * half * 3840.0 - 3840.0 * ratio).abs() < 0.01, "{w}x{h}");
+        }
+    }
+
+    /// `LARP_UI_PLANE=output`: a plane of the output's shape goes over all of the output,
+    /// never into the 16:9 place or the bars' mapping; with it off the places are as before.
+    #[test]
+    fn a_plane_of_the_outputs_shape_goes_over_the_whole_output() {
+        let stage = [3840u64, 2160];
+        for size in [[3440u32, 1440], [5120, 1440], [2560, 1600], [2560, 1080], [1920, 1200]] {
+            let (w, h) = larp_core::ui_plane::size_for((size[0], size[1])).unwrap();
+            let shaped = [u64::from(w), u64::from(h)];
+            for (hud, bars) in [(false, false), (false, true), (true, false), (true, true)] {
+                assert_eq!(place_for(size, shaped, hud, bars, true), Place::Whole, "{size:?}");
+                // Even a 16:9 plane: the switch's plane is never put in the 16:9 place.
+                assert_eq!(place_for(size, stage, hud, bars, true), Place::Whole, "{size:?}");
+            }
+            // Not 16:9, so no 16:9 place or bars with the switch off either.
+            assert_eq!(place_for(size, shaped, false, true, false), Place::Whole, "{size:?}");
+            // The fixed 4K plane with the switch off: as before.
+            let before = match wide_bars(size, stage, false) {
+                Some((map_u, stage_half)) => Place::Bars { map_u, stage_half },
+                None => Place::Stage,
+            };
+            assert_eq!(place_for(size, stage, false, true, false), before, "{size:?}");
+            assert_eq!(place_for(size, stage, false, false, false), Place::Stage, "{size:?}");
         }
     }
 

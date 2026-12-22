@@ -31,7 +31,7 @@ using System.Windows.Forms;
 [assembly: AssemblyFileVersion("1.5.0.0")]
 // The release's label as players read it (the Play page, F10's header through larp.exe, the package's name and
 // BUILD.txt): the version and, for a playtest, its RC. scripts\package-testers.ps1 reads it and builds it into larp.exe.
-[assembly: AssemblyInformationalVersion("1.5 RC7")]
+[assembly: AssemblyInformationalVersion("1.5 RC8")]
 
 namespace Larp
 {
@@ -40,7 +40,6 @@ namespace Larp
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
-        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint message, IntPtr wparam, IntPtr lparam);
     }
 
     // The main display's modes (EnumDisplaySettings), for the Resolution list.
@@ -526,19 +525,37 @@ namespace Larp
     {
         // Upscaler quality's names for an output size: the share, and the render size larp makes of it
         // (crates\larp-gpu\src\dlss.rs render_size: each side to the nearest 16 pixels, not above the output).
+        // A share past MostRenderScale is held there, as larp holds it, and named "(capped)" (#448).
         public static string[] QualityNames(string resolution)
         {
             resolution = Resolved(resolution);
             string[] names = { "DLAA", "Ultra quality", "Quality", "Balanced", "Performance", "Ultra performance" };
             double[] scales = { 1, 0.77, 2.0 / 3, 0.58, 0.5, 1.0 / 3 };
+            string[] side = resolution.Split('x');
+            int width = int.Parse(side[0]), height = int.Parse(side[1]);
+            double most = MostRenderScale(width, height);
             for (int n = 0; n < names.Length; n++)
             {
+                bool capped = scales[n] > most + 1e-9;
+                double scale = capped ? most : scales[n];
                 List<string> sides = new List<string>();
-                foreach (string side in resolution.Split('x'))
-                    sides.Add((Math.Max(1, Math.Min((int)Math.Floor(int.Parse(side) * scales[n] / 16 + 0.5), int.Parse(side) / 16)) * 16).ToString());
-                names[n] += string.Format(" {0:0}% · {1}", scales[n] * 100, string.Join("x", sides.ToArray()));
+                foreach (string s in side)
+                    sides.Add((Math.Max(1, Math.Min((int)Math.Floor(int.Parse(s) * scale / 16 + 0.5), int.Parse(s) / 16)) * 16).ToString());
+                names[n] += string.Format("{0} {1:0}% · {2}", capped ? " (capped)" : "", scale * 100, string.Join("x", sides.ToArray()));
             }
             return names;
+        }
+
+        // The largest render share larp uses for an output (crates\larp-gpu\src\dlss.rs most_render_scale, #228):
+        // the render size at most 3840 wide and at most 32,767 tiles of 16x16 (4K's width and pixels), so
+        // 5120x2880 and 5120x2160 at 75%, 7680x4320 at 50%; 1.0 up to 4K.
+        public static double MostRenderScale(int width, int height)
+        {
+            const double MostWidth = 3840, Grid = 16, MostTiles = 4.0 * 65535 / 8;
+            double scale = Math.Min(1.0, MostWidth / Math.Max(1, width));
+            while (scale > 0.1 && Math.Ceiling(width * scale / Grid) * Math.Ceiling(height * scale / Grid) > MostTiles)
+                scale -= 0.005;
+            return scale;
         }
 
         // "16:10", "21:9", "32:10", "32:9" or "48:9" for a size not 16:9, null for 16:9.
@@ -677,7 +694,7 @@ namespace Larp
             list.Add(new Opt(Group.Display, "window", "Display mode", "borderless",
                 new string[] { "borderless", "window" },
                 new string[] { "Borderless fullscreen", "Windowed" },
-                "Borderless fullscreen: the game makes its window borderless over its display as it starts (the launcher also gives it Alt+Enter about 3 seconds after the window appears, for a window moved to another display). Alt+Enter in the game switches back and forth at any time. larp has no exclusive fullscreen."));
+                "Borderless fullscreen: the game makes its window borderless over its display as it starts. Alt+Enter in the game switches back and forth at any time. larp has no exclusive fullscreen."));
             // Only with a second display: once the game's window appears, it is moved there.
             if (all.Length > 1)
                 list.Add(new Opt(Group.Display, "display", "Display", Screen.PrimaryScreen.DeviceName, screens.ToArray(), screenNames.ToArray(),
@@ -730,16 +747,17 @@ namespace Larp
                 Settings.FrameGenHint + f10)
                 { Ini = "frame_generation", Kind = Kind.Segments });
             // 1.4 (owner): "smooth shouldn't be fps limited and cap should be". Frame rate cap below is used only with Cap
-            // (Opt.Idle greys it out with Off or Smooth, Settings.FpsNeedsCap says why). Off is the default since 1.4.1 (owner).
+            // (Opt.Idle greys it out with Off, Settings.FpsNeedsCap says why; Smooth holds it too since the 1.5 pacing rework, but not 60:
+            // larp's LARP_SMOOTH_CAP). Off is the default since 1.4.1 (owner).
             list.Add(new Opt(Group.FrameGen, "pacing", "Frame pacing", "off",
                 new string[] { "off", "smooth", "cap" },
                 new string[] { "Off", "Smooth", "Cap" },
-                "Off (the default): no frame-rate cap and no smoothing, the game runs as fast as it can and each frame shows as soon as it's ready. Smooth: no frame-rate cap either; a frame that comes out clearly quicker than the last few is held a little (a tenth of a frame at most), so frame times stay even. Cap: the game's frames are held to the Frame rate cap below, at even steps." + f10)
-                { Ini = "frame_pacing", Notes = new string[] { "No frame-rate cap and no smoothing; frames show as soon as they're ready.", "No frame-rate cap; frame times evened out.", "Held to the Frame rate cap." } });
+                "Off (the default): no frame-rate cap and no smoothing, the game runs as fast as it can and each frame shows as soon as it's ready. Smooth: a frame that comes out clearly quicker than the last few is held a little (a tenth of a frame at most), so frame times stay even; the Frame rate cap below holds too, except 60 (use Cap for a 60 cap). Cap: the game's frames are held to the Frame rate cap below, at even steps." + f10)
+                { Ini = "frame_pacing", Notes = new string[] { "No frame-rate cap and no smoothing; frames show as soon as they're ready.", "Frame times evened out; held to the Frame rate cap unless it is 60.", "Held to the Frame rate cap." } });
             list.Add(new Opt(Group.FrameGen, "fps", "Frame rate cap", "60",
                 new string[] { "30", "40", "60", "72", "90", "100", "120", "144", "165", "180", "240", "300" },
                 new string[] { "30 fps", "40 fps", "60 fps", "72 fps", "90 fps", "100 fps", "120 fps", "144 fps", "165 fps", "180 fps", "240 fps", "300 fps" },
-                "Only with Frame pacing at Cap: the frames a second the game is held to, its frame interval and the least step of its game clock. The console's are 30, 40 and 60; above 60 larp's clock runs at the cap. 30 and 40 hold the game's real frames there however fast the card is: frame generation multiplies the pictures you see, not how the game responds. With pacing Off (the default) or Smooth there is no cap and this value is kept for Cap." + f10)
+                "With Frame pacing at Cap or Smooth: the frames a second the game is held to, its frame interval and the least step of its game clock. The console's are 30, 40 and 60; above 60 larp's clock runs at the cap. 30 and 40 hold the game's real frames there however fast the card is: frame generation multiplies the pictures you see, not how the game responds. In Smooth, caps other than 60 are kept; use Cap for a 60 cap. With pacing Off (the default) there is no cap and this value is kept for Cap and Smooth." + f10)
                 { Ini = "frame_rate" });
             list.Add(new Opt(Group.Picture, "raytracing", "Ray tracing", "auto",
                 new string[] { "auto", "ultra", "high", "medium", "low", "custom" },
@@ -936,7 +954,7 @@ namespace Larp
             list.Add(new Opt(Group.FrameGen, "framegen_by", "Frame generator", "default",
                 new string[] { "default", "dlss", "fsr", "mvfg", "ditto", "skodar" },
                 new string[] { "Automatic", "DLSS", "AMD FSR", "MVFG", "Ditto", "Skodar" },
-                "What generates the pictures of Frame generation. Skodar: NVIDIA's DLSS frame generation through Streamline, which shows and paces the frames; the Automatic choice where it runs (RTX 40 and 50). DLSS: NVIDIA's DLSS frame generation shown and paced by larp (or through Streamline with the backend below); RTX 40 and 50 cards, and RTX 20/30 with the MFG Unlocker (the game asks NVIDIA's driver). Skodar or DLSS where it is not there gives Automatic's (FSR on cards without DLSS frame generation). Each works with either upscaler." + f10)
+                "What generates the pictures of Frame generation. Skodar: NVIDIA's DLSS frame generation through Streamline, which shows and paces the frames; the Automatic choice where it runs (RTX 40 and 50). DLSS: NVIDIA's DLSS frame generation shown and paced by larp (or through Streamline with the backend below); RTX 40 and 50 cards, and RTX 20/30 with the MFG Unlocker (the game asks NVIDIA's driver). Skodar or DLSS where it is not there gives Automatic's (FSR on cards without DLSS frame generation). Each works with either upscaler. RTX 20/30 with a DLSS frame generation unlocker you installed yourself (third party, unsupported, single-player only): LARP_FG_UNLOCKER=auto in Further switches lets Automatic and Skodar try it, FSR if Streamline still refuses the card (docs\\vendor-support.md)." + f10)
                 { Ini = "frame_generator", Notes = new string[] { Coherent.AutoNote, Coherent.DlssNote, "Any card; 2x.", "larp's own, from the game's motion vectors: any card, up to 4x.", null, Coherent.SkodarNote } });
             list.Add(new Opt(Group.FrameGen, "fg_backend", "Frame gen. backend", "native",
                 new string[] { "native", "streamline" },
@@ -1125,10 +1143,10 @@ namespace Larp
         // Frame generation's help, before the line about this card (Coherent.Notes) and F10's.
         public const string FrameGenHint = "Pictures generated between the game's frames: smoother, not more responsive. Works with DLSS, FSR or Upscaler off (then from the game's own anti-aliasing, TAA). As many as the generator makes on the card: DLSS 4x on RTX 50; 2x on RTX 40, 4x with the MFG Unlocker; 2x on RTX 20/30 with the MFG Unlocker; FSR 2x and MVFG 4x on any card. A larger request gives what it can. On a base of about 30 fps the pictures come unevenly: Frame pacing at Smooth evens them out. The generator and its backend are below.";
 
-        // The Frame rate cap row is used only with Frame pacing at Cap (1.4): its why while it is greyed out.
-        public const string FpsNeedsCap = "Only with Frame pacing at Cap: Off (the default) and Smooth have no frame-rate cap, the game runs as fast as it can. The value is kept for Cap.";
+        // The Frame rate cap row is used with Frame pacing at Cap, and at Smooth for caps other than 60 (1.5): its why while it is greyed out.
+        public const string FpsNeedsCap = "Only with Frame pacing at Cap or Smooth: Off (the default) has no frame-rate cap, the game runs as fast as it can. The value is kept for Cap and Smooth. In Smooth, caps other than 60 are kept; use Cap for a 60 cap.";
 
-        // The Frame rate cap row greyed out while Frame pacing is Off or Smooth (Opt.Idle, Idle.NeedsCap: the window's one rule
+        // The Frame rate cap row greyed out while Frame pacing is Off (Opt.Idle, Idle.NeedsCap: the window's one rule
         // for rows that do nothing), offered with Cap. settings.ini still gets its value (larp uses it only with
         // frame_pacing = cap).
         public static string Paced(Opt[] opts, Store s)
@@ -1153,7 +1171,7 @@ namespace Larp
         }
 
         // The install's folder: the folder above larp.exe's bin folder, else larp.exe's own folder. Its data\ (saves and
-        // settings.ini; the package's default settings.ini comes in it) and cache\ are the default folders again (owner
+        // settings.ini; made at the first start, never in the package) and cache\ are the default folders again (owner
         // 12-12: "data folder back in the install folder"; 1.4.0 kept them in UserDir).
         public static string Root(string larp)
         {
@@ -1184,6 +1202,17 @@ namespace Larp
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             return false;
+        }
+
+        // What the player is told when the picked Mouse and keys file is of an older version's layout (#414): larp would
+        // turn mouse and keyboard off for it, so a run is given the default bindings.ini beside larp.exe instead.
+        public const string OldBindingsSaid = "Your mouse and keys file is from an older version; using the default. Settings > Game & Folders > Mouse and keys to pick another.";
+
+        // The stored "bindings" choice when it is an older version's key file that is there, else null.
+        public static string OldBindingsPicked(Store s)
+        {
+            string set = s.Get("bindings", "");
+            return OwnBindings(set) && File.Exists(set) && OldKeyLayout(set) ? set : null;
         }
 
         // A picked bindings.ini a run can be given: it is there and not of an older layout.
@@ -1482,7 +1511,8 @@ namespace Larp
             // resolutions' switch is the one carried over, so F10 offers the sizes the launcher's rows do.
             if (WordOn(Environment.GetEnvironmentVariable(ExtraResolutionsSwitch))) env[ExtraResolutionsSwitch] = "1";
             // Borderless fullscreen: larp makes its own window borderless at its start (the launcher's Alt+Enter, Shell.cs,
-            // missed a window that came late or without the focus, #415). Further switches below can still say otherwise.
+            // missed a window that came late or without the focus, #415; it is no longer sent). Further switches below
+            // can still say otherwise: the player's LARP_DISPLAY_MODE wins.
             if (Value(s, opts, "window") == "borderless") env["LARP_DISPLAY_MODE"] = "borderless";
             foreach (string item in ExtraItems(s.Get("extra", "")))
             {
@@ -1604,10 +1634,23 @@ namespace Larp
         // 3x and 4x on a card under 10 GB: chosen freely, with this note.
         public const string SmallCardNote = "On a card under 10 GB this can fill the card's memory until the driver resets it; 2x is the safe choice.";
 
+        // Skodar on RTX 20/30 through the player's own DLSS frame generation unlocker (LARP_FG_UNLOCKER in Further
+        // switches; third party, not shipped): larp.exe tries it there and falls back to FSR where Streamline refuses.
+        public const string FgUnlockerNote = "Skodar through your own DLSS frame generation unlocker (LARP_FG_UNLOCKER; third party, unsupported); FSR if Streamline still refuses the card.";
+
+        // Whether Further switches ask for the player's DLSS frame generation unlocker (LARP_FG_UNLOCKER: 1, auto or a
+        // file; any value that is on).
+        public static bool FgUnlocker(Store s)
+        {
+            return Settings.FurtherOn(s, "LARP_FG_UNLOCKER") == true;
+        }
+
         // The open lists' notes and frame generation's help for this card (`card`, `vram` GB; null, 0: not known) with
-        // the MFG Unlocker on and installed (`unlocker`): what it cannot run says so, Automatic says what it gives, and
-        // a value that needs the unlocker says so in one line. Called again when the unlocker changes.
-        public static void Notes(Opt[] opts, string card, double vram, bool unlocker)
+        // the MFG Unlocker on and installed (`unlocker`), and LARP_FG_UNLOCKER in Further switches (`fgUnlocker`): what
+        // it cannot run says so, Automatic says what it gives, and a value that needs the unlocker says so in one line.
+        // Called again when the unlocker changes. No row is changed (owner 12-15): with LARP_FG_UNLOCKER on an RTX 20/30
+        // card the Frame generator stays as chosen and its notes say Skodar is tried there.
+        public static void Notes(Opt[] opts, string card, double vram, bool unlocker, bool fgUnlocker = false)
         {
             Opt up = Array.Find(opts, o => o.Key == "upscaler"), rr = Array.Find(opts, o => o.Key == "rr"), by = Array.Find(opts, o => o.Key == "framegen_by");
             Opt fg = Array.Find(opts, o => o.Key == "framegen"), mfg = Array.Find(opts, o => o.Key == "mfg_unlocker");
@@ -1640,6 +1683,12 @@ namespace Larp
                 skodar = "Streamline checks the card itself and refuses RTX 20/30, with the MFG Unlocker too (#247): " + (unlocker ? "DLSS through the unlocker runs instead." : "FSR frame generation runs instead.");
                 here = unlocker ? "DLSS 2x through the MFG Unlocker; 3x and 4x from MVFG." : "DLSS frame generation needs the MFG Unlocker on this card (2x); FSR 2x and MVFG up to 4x without it.";
                 needs = "Unlocks DLSS frame generation (2x) on this card.";
+                if (fgUnlocker)
+                {
+                    auto = FgUnlockerNote;
+                    skodar = FgUnlockerNote;
+                    here = "Skodar through your own unlocker (LARP_FG_UNLOCKER; third party, unsupported); FSR 2x if Streamline still refuses the card; MVFG up to 4x.";
+                }
             }
             else if (family == "")
             {

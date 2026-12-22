@@ -1,7 +1,7 @@
 ﻿// The VISE button (owner 2026-12-08: "look into adding this to our game natively"; 12-12: not in the package after all,
 // downloaded only when the player presses Install). Downloads the newest Windows runner
 // bundle of github.com/letilav0/VISE (MIT; someone else's script extender), checks it
-// against the release's SHA256SUMS.txt and unpacks only VISE's own files into bin\vise\, where larp.exe starts it
+// against the release's SHA256SUMS.txt and unpacks only VISE's own files (vise-bundle.json too, #435) into bin\vise\, where larp.exe starts it
 // (apps/larp/src/mods.rs, load_vise). Left out: its xinput1_4.dll (larp starts the core itself), its installer, tools
 // and SDK; nothing from the zip is run. The player's vise.ini, scripts and mods are kept, and each plugin stays where the
 // player put it (plugins\ or plugins\.disabled\, VISE's own off folder; 1.4.0's plugins\disabled\ counts too); a new
@@ -60,7 +60,9 @@ namespace Larp
             if (parts.Length == 1)
             {
                 keep = name.Equals("vise.ini", StringComparison.OrdinalIgnoreCase);
-                ok = keep || name.Equals("vise_core.dll", StringComparison.OrdinalIgnoreCase);
+                // vise-bundle.json: the bundle's notes, where mod installers read VISE's version (#435); VISE's own,
+                // replaced on every install like vise_core.dll.
+                ok = keep || name.Equals("vise_core.dll", StringComparison.OrdinalIgnoreCase) || name.Equals("vise-bundle.json", StringComparison.OrdinalIgnoreCase);
             }
             else switch (parts[0].ToLowerInvariant())
             {

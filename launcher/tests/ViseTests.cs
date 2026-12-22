@@ -10,14 +10,15 @@ namespace Larp
     {
         static void ViseTests()
         {
-            // The 0.4.0 bundle's entries: VISE's own files in, never its xinput1_4.dll, installer, tools, SDK or bundle notes.
+            // The 0.4.0 bundle's entries: VISE's own files in, never its xinput1_4.dll, installer, tools or SDK;
+            // vise-bundle.json (the bundle notes) in too: mod installers read VISE's version there (#435).
             string top = "VISE-Runner-Bundle-0.4.0-windows-x64";
             Func<string, string> target = e => { bool keep; string t = Vise.Target(top + "/" + e, top, out keep); return t == null ? "-" : t + (keep ? "(keep)" : ""); };
             Same("vise: bundle files taken", string.Join(" ", new string[] {
                     target("vise_core.dll"), target("vise.ini"), target("profiles/1.0.2.1.json"), target("plugins/vise-luau.asi"), target("plugins/.disabled/hello.asi"),
                     target("licenses/VISE.txt"), target("scripts/examples/freecam.luau"), target("mods/README.txt"), target("xinput1_4.dll"), target("Install-VISE.cmd"),
                     target("tools/vise-manage.py"), target("sdk/luau/vise.d.luau"), target("vise-bundle.json"), target("README.md"), target("scripts/lib/ui_kit_atlas.png") }),
-                @"vise_core.dll vise.ini(keep) profiles\1.0.2.1.json plugins\vise-luau.asi - licenses\VISE.txt scripts\examples\freecam.luau(keep) mods\README.txt(keep) - - - - - - -");
+                @"vise_core.dll vise.ini(keep) profiles\1.0.2.1.json plugins\vise-luau.asi - licenses\VISE.txt scripts\examples\freecam.luau(keep) mods\README.txt(keep) - - - - vise-bundle.json - -");
             Same("vise: the bundle's version", Vise.Version("VISE-Runner-Bundle-0.4.0-windows-x64.zip"), "0.4.0");
 
             // An update of dilih-stable: VISE's program files are replaced, the player's vise.ini, mods and scripts kept.

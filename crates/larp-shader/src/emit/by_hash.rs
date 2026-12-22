@@ -6,8 +6,9 @@
 //! Three kinds of rule, each with the key available where it is consulted (a fourth, the
 //! operations on single places of a program, is `super::ops`, keyed as the first):
 //!
-//! - Replaced code ([`CODE`]): a stretch of the program's GFX10 code is swapped for other
-//!   GFX10 code before the program is decoded (a program may have several such stretches),
+//! - Replaced code ([`OWN_CODE`] and the switched sets): a stretch of
+//!   the program's GFX10 code is swapped for words of ours before the program is decoded (a
+//!   program may have several such stretches),
 //!   on a host of 32-lane waves or on every host as the rule says ([`replace_code`],
 //!   consulted from [`crate::native::NativeProgram::patched_code`], which every translation
 //!   path builds its IR from). What follows – IR, structurisation, lowering – then treats the
@@ -50,8 +51,10 @@ pub(crate) struct Code {
     pub every_host: bool,
 }
 
-/// The table.
-pub(crate) const CODE: &[Code] = include!("by_hash/code.rs");
+/// The code swaps of every run whose words are all ours (moves of constants, or none: the
+/// stretch becomes `s_nop`); what each does: with the entries. Fixes that need more than the
+/// stretch's room, or a check of the place, are operations (`super::ops`).
+pub(crate) const OWN_CODE: &[Code] = include!("by_hash/own_code.rs");
 
 /// `LARP_NATIVE_RULES`: which programs take their rules by hash (this module's tables and
 /// [`super::sites`]' table; `docs/dev/NATIVE-RULES.md`).
@@ -139,24 +142,60 @@ pub(super) fn native(h: u64) -> bool {
     NATIVE_RULES.with_borrow(|over| over.as_ref().unwrap_or(&native_rules().0).takes(h))
 }
 
-/// The replacement of CS_DefragHeap_ComputeRelocations' scan (0xcc..0x5dc), for the two builds
-/// of the program in [`CODE`]: see the comment of the first.
-const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
+/// The hashes of the two builds of a heap relocation pass (128 threads a group: two console
+/// waves that share LDS) that a host of 32-lane waves translates in lane pairs
+/// ([`Rule::LanePairs`] with its group memory, by `LARP_DEFRAG_SCAN`, [`defrag_scan`]): each
+/// console wave's 64 lanes then stay one host wave's pairs of lanes, so the group barriers the
+/// two console waves meet at stay as the console has them.
+const DEFRAG_PROGRAMS: [u64; 2] = [0x0238_4a60_fda6_f2d0, 0x2233_8086_ea4c_5364];
+
+/// `LARP_DEFRAG_SCAN`: how a host of 32-lane waves translates [`DEFRAG_PROGRAMS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefragScan {
+    /// In lane pairs with their group memory ([`Rule::LanePairs`], `LARP_LANE_PAIRS_LDS`;
+    /// unset, `1`, anything but the words below).
+    Pairs,
+    /// No rule (`0`, `off`, `false`, `no`; test runs only): the host refuses both programs,
+    /// so their work is not done.
+    Off,
+}
+
+fn defrag_scan() -> DefragScan {
+    static MODE: std::sync::OnceLock<DefragScan> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = defrag_scan_of(dilih_core::env::var("LARP_DEFRAG_SCAN").ok().as_deref());
+        if mode == DefragScan::Off {
+            eprintln!(
+                "LARP_DEFRAG_SCAN=off (test only): on a 32-lane host the heap relocation pass's two programs ({:016x}, {:016x}) are refused and their work is dropped",
+                DEFRAG_PROGRAMS[0], DEFRAG_PROGRAMS[1]
+            );
+        }
+        mode
+    })
+}
+
+/// [`defrag_scan`] from the switch's value.
+fn defrag_scan_of(value: Option<&str>) -> DefragScan {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false" | "no") => DefragScan::Off,
+        _ => DefragScan::Pairs,
+    }
+}
 
 const S_NOP: u32 = 0xBF80_0000;
 
-/// `LARP_NO_VIGNETTE=1`: entries of [`CODE`]'s kind that leave out the title's vignette (the
+/// `LARP_NO_VIGNETTE=1`: entries of [`Code`]'s kind that leave out the title's vignette (the
 /// darkening toward the screen's edges); see the file, and `super::postfx` for the rest of
 /// what the switch takes out. Off, they apply to no program, so no
 /// translation and no cache key changes ([`rules_for`] digests what [`code_rules`] gives).
 const NO_VIGNETTE: &[Code] = include!("by_hash/no_vignette.rs");
 
-/// `LARP_NO_SCREEN_GRADIENT=1`: entries of [`CODE`]'s kind that leave out the screen gradient
+/// `LARP_NO_SCREEN_GRADIENT=1`: entries of [`Code`]'s kind that leave out the screen gradient
 /// of the six composites `super::postfx` does not find it in; see the file. Off, as
 /// [`NO_VIGNETTE`].
 const NO_SCREEN_GRADIENT_DM: &[Code] = include!("by_hash/no_screen_gradient_dm.rs");
 
-/// `LARP_NO_LENS_FLARE=1`: entries of [`CODE`]'s kind that leave out the title's lens flares
+/// `LARP_NO_LENS_FLARE=1`: entries of [`Code`]'s kind that leave out the title's lens flares
 /// (the ghosts and halos, and the star streaks of bright points); see the file. Off, as
 /// [`NO_VIGNETTE`].
 const NO_LENS_FLARE: &[Code] = include!("by_hash/no_lens_flare.rs");
@@ -166,12 +205,17 @@ fn no_lens_flare() -> bool {
     *ON.get_or_init(|| dilih_core::switch::on("LARP_NO_LENS_FLARE"))
 }
 
-/// `LARP_SHADOW_ATLAS_LAYOUT=1`: entries of [`CODE`]'s kind that make the nine programs of the
-/// ray-traced local shadows' atlas (two screen-space writers, five trace programs, two denoisers)
-/// store and read its byte as `round(63 sqrt(v)) << 2 | class` (see the file; the denoisers'
-/// 6-bit hold is `super::ops`'). A research folder's `.atlas` files go by the same switch
-/// (`larp_gpu::shader_replace`). Off, as [`NO_VIGNETTE`].
-const SHADOW_ATLAS: &[Code] = include!("by_hash/shadow_atlas.rs");
+/// `LARP_SHADOW_ATLAS_LAYOUT=1`: entries of [`Code`]'s kind that make the seven trace and
+/// denoiser programs of the ray-traced local shadows' atlas store and read its byte as
+/// `round(63 sqrt(v)) << 2 | class` (see the file; the denoisers' 6-bit hold and the two
+/// screen-space writers are `super::ops`', `by_hash/fixes.rs`). A research folder's `.atlas` files go
+/// by the same switch (`larp_gpu::shader_replace`). Off, as [`NO_VIGNETTE`].
+static SHADOW_ATLAS: &[Code] = include!("by_hash/shadow_atlas.rs");
+
+/// The two screen-space writers of the atlas (code length and FNV-1a), whose layout is
+/// `super::ops`' entries (`by_hash/fixes.rs`, `When::AtlasLayout`), not [`SHADOW_ATLAS`]'.
+#[cfg(test)]
+const ATLAS_BY_OPS: [(usize, u64); 2] = [(29632, 0x40c3_10aa_bce1_82f4), (32896, 0x342a_9848_c7dc_1377)];
 
 /// Whether the shadow atlas layout is on (by default; `LARP_SHADOW_ATLAS_LAYOUT=0` turns it off):
 /// [`SHADOW_ATLAS`], and a research folder's `.atlas` files.
@@ -180,7 +224,7 @@ pub fn shadow_atlas_layout() -> bool {
     *ON.get_or_init(|| dilih_core::switch::on("LARP_SHADOW_ATLAS_LAYOUT"))
 }
 
-/// `LARP_LAMP_SHADOW_FIX` (on unless `=0`; only with [`shadow_atlas_layout`]): entries of [`CODE`]'s
+/// `LARP_LAMP_SHADOW_FIX` (on unless `=0`; only with [`shadow_atlas_layout`]): entries of [`Code`]'s
 /// kind that make the same nine programs keep the visibility itself in the atlas byte, where the
 /// title keeps its square root (see the file; the denoisers' mean of nine and the packed
 /// denoiser's columns are `super::ops`'). Off, as [`NO_VIGNETTE`].
@@ -194,35 +238,32 @@ pub fn lamp_shadow_fix() -> bool {
     *ON.get_or_init(|| shadow_atlas_layout() && dilih_core::switch::on("LARP_LAMP_SHADOW_FIX"))
 }
 
-/// `LARP_FOG_TILE_BOUNDS` (on unless `=0`): entries of [`CODE`]'s kind that keep the padding lanes
-/// of the fog reconstruction's tile classifier out of its work lists (sky-coloured rectangles left
-/// on foreground objects while panning past a bright sky); see the file. larpcity/larp PR #2998.
-const FOG_TILE_BOUNDS: &[Code] = include!("by_hash/fog_tile_bounds.rs");
-const FOG_TILE_GUARD: &[u32] = include!("by_hash/fog_tile_guard.rs");
-
-fn fog_tile_bounds() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| dilih_core::switch::on("LARP_FOG_TILE_BOUNDS"))
-}
-
-/// `LARP_GI_ULTRA_REFLECT_FIX` (on unless `=0`): entries of [`CODE`]'s kind for GI Ultra's reflections (see the file):
-/// the two temporal resolves' cache of reflection texels made to hold what a group reads at the screen's
-/// resolution (with [`LDS_BYTES`]), and the two spatial filters' stores and tiles at that resolution.
-/// zeldapkmn/larp-RT (60d5d4a16, GPL-3.0-or-later). On since 1.4, as [`FOG_TILE_BOUNDS`].
-const GI_ULTRA_REFLECT: &[Code] = include!("by_hash/gi_ultra_reflect.rs");
-
-/// Whether [`GI_ULTRA_REFLECT`] and [`LDS_BYTES`] apply: on since 1.4; `LARP_GI_ULTRA_REFLECT_FIX=0`
-/// turns it off.
+/// Whether GI Ultra's reflection fixes apply (`LARP_GI_ULTRA_REFLECT_FIX`, on since 1.4; `=0` turns
+/// them off): `super::ops`' entries of `When::GiUltraReflect` (`by_hash/reflections.rs`: the two
+/// temporal resolves' cache of reflection texels made to hold what a group reads at the screen's
+/// resolution, with [`LDS_BYTES`], and the two spatial filters' stores at that resolution). The
+/// filters' tiles at the screen's resolution are not covered: said once, on.
 pub fn gi_ultra_reflect_fix() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| dilih_core::switch::on("LARP_GI_ULTRA_REFLECT_FIX"))
+    *ON.get_or_init(|| {
+        let on = dilih_core::switch::on("LARP_GI_ULTRA_REFLECT_FIX");
+        if on {
+            // (this crate has no log; the layer's stderr goes to it)
+            eprintln!(
+                "NATIVE-OPS LARP_GI_ULTRA_REFLECT_FIX: the reflection resolves' texel cache and the spatial filters' \
+                 stores at the screen's resolution are fixed; the spatial filters' tile passes at Ultra are not \
+                 covered (three quarters of their tiles stay unfiltered there)"
+            );
+        }
+        on
+    })
 }
 
 /// Compute programs that get more LDS than their header allocates
 /// (`native::ComputeIo::lds_bytes`), with [`gi_ultra_reflect_fix`]: (the length and the FNV-1a of the
 /// program's code as stored, the bytes of thread-group shared memory the program has on the host). For
-/// code that [`GI_ULTRA_REFLECT`] changes, on every host, to keep more in LDS than the title's build of
-/// the program does, and keyed as those rules are so that the two cannot part: the lowering takes an
+/// code that `super::ops`' entries change, on every host, to keep more in LDS than the title's build of
+/// the program does, and keyed as those entries are so that the two cannot part: the lowering takes an
 /// LDS address to be inside the program's LDS (the shortcut at `lower`'s `ds_*` instructions). What
 /// each program keeps there: with the entries.
 const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
@@ -247,25 +288,23 @@ pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
     lds_rule(code).unwrap_or_else(|| cs.lds_bytes())
 }
 
-/// The rules of [`CODE`] (and, switched on, [`NO_VIGNETTE`], [`NO_SCREEN_GRADIENT_DM`],
-/// [`NO_LENS_FLARE`], [`SHADOW_ATLAS`], [`LAMP_SHADOW`], [`FOG_TILE_BOUNDS`] and [`GI_ULTRA_REFLECT`]) for a program's
-/// GFX10 code as stored, on this host, in the table's order: a program may have several, each a
-/// stretch of its own.
+/// The rules of [`OWN_CODE`] (and, switched on, [`NO_VIGNETTE`],
+/// [`NO_SCREEN_GRADIENT_DM`], [`NO_LENS_FLARE`], [`SHADOW_ATLAS`] and [`LAMP_SHADOW`]) for a program's GFX10 code as stored, on this host, in the table's order:
+/// a program may have several, each a stretch of its own.
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
     let asked = super::postfx::asked();
-    let opt_in = [
+    let opt_in: [(bool, &'static [Code]); 5] = [
         (super::postfx::vignette() != super::postfx::Vignette::Game, NO_VIGNETTE),
         (asked.gradient, NO_SCREEN_GRADIENT_DM),
         (no_lens_flare(), NO_LENS_FLARE),
         (shadow_atlas_layout(), SHADOW_ATLAS),
         (lamp_shadow_fix(), LAMP_SHADOW),
-        (fog_tile_bounds(), FOG_TILE_BOUNDS),
-        (gi_ultra_reflect_fix(), GI_ULTRA_REFLECT),
     ];
     // (`LARP_NATIVE_RULES`, by the hash of the program being translated on this thread)
     let native = native(current_hash());
-    CODE.iter()
+    OWN_CODE
+        .iter()
         .chain(opt_in.into_iter().filter(|&(on, _)| on).flat_map(|(_, entries)| entries))
         .filter(|r| r.every_host || super::host_uses_wave32())
         .filter(move |r| r.len == len && r.fnv == fnv)
@@ -273,7 +312,7 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
         .filter(move |_| native)
 }
 
-/// `code` (a program's GFX10 code as stored) with what [`CODE`] replaces in that program on
+/// `code` (a program's GFX10 code as stored) with what [`code_rules`] replace in that program on
 /// this host.
 pub(crate) fn replace_code(code: &mut [u8]) {
     let rules: Vec<&Code> = code_rules(code).collect();
@@ -656,6 +695,12 @@ pub(super) struct Lowering {
     pub uint_buffer: Option<(u8, u32)>,
 }
 
+/// Whether the program with hash `h` takes its rules and is one of [`ORDERED_VIEWS`]
+/// (`super::ordered_entry`).
+pub(super) fn ordered_views_of(h: u64) -> bool {
+    native(h) && ORDERED_VIEWS.contains(&h)
+}
+
 /// The lowering details of the program in `c`.
 pub(super) fn lowering(c: &Container) -> Lowering {
     lowering_of(hash(c))
@@ -882,10 +927,28 @@ thread_local! {
 }
 
 /// Whether the program with hash `h` takes lane pairs by a switch (`LARP_HAIR_SHADOWS=pairs`,
-/// `LARP_TILED_SHADOWS`, on unless `0`) instead of its stripped form.
+/// `LARP_TILED_SHADOWS`, on unless `0`; `LARP_DEFRAG_SCAN`, on unless `0`) instead of its
+/// stripped form.
 fn pairs_of(h: u64) -> bool {
     (hair_shadows() == HairShadows::Pairs && HAIR_SHADOWS.contains(&h))
         || (tiled_pairs() && TILED_PAIRS.contains(&h))
+        || (defrag_scan() == DefragScan::Pairs && DEFRAG_PROGRAMS.contains(&h) && native(h))
+}
+
+/// The water tile-list program of [`WHOLE`] whose [`Rule::LocalWaves`] is switched by
+/// `LARP_WATER_TILES_LOCAL` ([`water_tiles_local`]). One lane a water tile; it reserves each
+/// tile's slot in one of two lists with the allocation idiom (the first lane adds the count of
+/// the lanes to the list's counter, each lane takes the returned base plus its place among
+/// them). Each host wave as a wave of its own reserves its own lanes' slots.
+const WATER_TILE_LISTS: u64 = 0x1aa2_47ed_3653_b616;
+
+/// `LARP_WATER_TILES_LOCAL` (on unless `0`): [`WATER_TILE_LISTS`] takes its [`WHOLE`] rule.
+/// Off, the program is translated in the form it had before the rule, whose two host waves
+/// exchange the lane masks and the base through group memory (dark tile blocks on water under
+/// lamps on a 32-lane card): the control arm of a test run of the rule alone.
+fn water_tiles_local() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_WATER_TILES_LOCAL"))
 }
 
 /// `LARP_HAIR_SHADOWS` (read once): `stripped` (default), `guarded` or `pairs`.
@@ -1207,6 +1270,9 @@ fn rule_of(h: u64) -> Option<Rule> {
     if h == RESOLVE_VOLUMETRICS && resolve_volumetrics_whole() {
         return Some(Rule::WaveWide);
     }
+    if h == WATER_TILE_LISTS && !water_tiles_local() {
+        return None;
+    }
     WHOLE.iter().find(|e| e.0 == h && native(h)).map(|e| e.1)
 }
 
@@ -1314,8 +1380,8 @@ fn lds_wave_fence_list(value: Option<&str>) -> Vec<u64> {
 
 /// CS_ResolveVolumetrics (8 x 8 x 1, one console wave a tile): the volumetrics (fog, sky haze)
 /// resolved to the screen. 0x2280-0x22d0 OR the lanes' 3D fog-volume mask words over the wave
-/// (`s_or_saveexec_b64 .., -1`, DPP `v_or_b32` rows, `v_permlanex16_b32`, `v_readlane_b32` of
-/// lanes 32 and 0) and 0x22f8-0x25b4 walk the OR's bits (`s_ff1_i32_b32`) with every lane in
+/// (a whole-wave reduction across rows, half-waves and lanes 32 and 0) and 0x22f8-0x25b4 walk
+/// the OR's bits, lowest first, with every lane in
 /// EXEC blending each volume, two words (0x2260-0x25c0). The only program of the sky's and
 /// atmosphere's that a host of 32-lane waves takes in an approximate form (each 8 x 4 half of a
 /// tile with its own OR; the lanes weigh each volume by their own position, so it should show
@@ -1616,7 +1682,7 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
     let _hash = enter_hash(h);
     let mut f = Feed(blake3::Hasher::new());
     let mut any = false;
-    // [`CODE`], by the code of the program `translate` builds from
+    // [`code_rules`], by the code of the program `translate` builds from
     // (`NativeProgram::patched_code`), on this host
     for rule in program.into_iter().flat_map(|p| code_rules(&p.code)) {
         let Code { len, fnv, from, to, words, every_host } = rule;
@@ -1632,6 +1698,13 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
     // the operations on places of the program (`super::ops`), by the same code
     if let Some(p) = program {
         any |= super::ops::feed(&p.code, &mut f);
+    }
+    // the entry into a primitive-ordered section (`super::ordered_entry`), by the program's stage
+    // data and [`ORDERED_VIEWS`]
+    if let Some(s) = program.and_then(super::ordered_entry::sgpr) {
+        f.u64(0x4f52_4445_5245_4e54); // "ORDERENT"
+        f.u8(s);
+        any = true;
     }
     // the pattern rules of the program (`super::patterns`), by its hash
     any |= super::patterns::feed(h, &mut f);
@@ -1825,6 +1898,75 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The code swaps of the fixes of every run: [`OWN_CODE`].
+    fn own_code() -> impl Iterator<Item = &'static Code> {
+        OWN_CODE.iter()
+    }
+
+    /// The decoded text of `words` (then `s_endpgm`), one instruction a line.
+    fn texts_of(words: &[u32]) -> Vec<String> {
+        let code: Vec<u8> = words.iter().chain(&[0xBF81_0000]).flat_map(|w| w.to_le_bytes()).collect();
+        let list = crate::gfx10::decode(&code).expect("decodes");
+        list[..list.len() - 1].iter().map(|i| i.text(false)).collect()
+    }
+
+    /// [`OWN_CODE`]: each stretch inside its program's code and apart from every other stretch
+    /// of it; no more words than room; the words ours as the entries say (the mesh record's two
+    /// moves of 1, or nothing for the LDS identities' compares); no other code table or
+    /// operation of `super::ops` at the same program's places.
+    #[test]
+    fn own_code_is_our_words_alone() {
+        for (i, a) in OWN_CODE.iter().enumerate() {
+            assert!(a.from < a.to && a.to <= a.len && a.from % 4 == 0 && a.to % 4 == 0 && a.every_host, "{:#018x} at {:#x}", a.fnv, a.from);
+            assert!(a.words.len() * 4 <= a.to - a.from, "{:#018x} at {:#x}: too many words", a.fnv, a.from);
+            for b in &OWN_CODE[i + 1..] {
+                assert!(a.fnv != b.fnv || a.to <= b.from || b.to <= a.from, "{:#018x}: {:#x} and {:#x} overlap", a.fnv, a.from, b.from);
+            }
+            for at in crate::emit::ops::places(a.len, a.fnv) {
+                assert!(at < a.from || a.to <= at, "{:#018x}: an operation at {at:#x} inside the stretch at {:#x}", a.fnv, a.from);
+            }
+            let mut others = NO_VIGNETTE.iter().chain(NO_SCREEN_GRADIENT_DM).chain(NO_LENS_FLARE).chain(SHADOW_ATLAS).chain(LAMP_SHADOW);
+            assert!(!others.any(|c| (c.len, c.fnv) == (a.len, a.fnv)));
+        }
+        let mesh: Vec<&Code> = OWN_CODE.iter().filter(|c| !c.words.is_empty()).collect();
+        assert_eq!(mesh.len(), 1);
+        assert_eq!(texts_of(mesh[0].words), ["v_mov_b32 v5, 1", "v_mov_b32 v6, 1"]);
+        assert_eq!(mesh[0].to - mesh[0].from, 8);
+        let nops: Vec<&Code> = OWN_CODE.iter().filter(|c| c.words.is_empty()).collect();
+        assert_eq!(nops.len(), 6);
+        assert!(nops.iter().all(|c| c.to - c.from == 4));
+        // a stretch of ours over a program of our own words: the moves, or `s_nop`
+        let mut code: Vec<u8> = [0x7E0A_0280u32, 0x7E0C_0280, 0xBF81_0000].iter().flat_map(|w| w.to_le_bytes()).collect();
+        apply(&mut code, &Code { len: 12, fnv: 0, from: 0, to: 8, ..*mesh[0] });
+        let list = crate::gfx10::decode(&code).unwrap();
+        assert_eq!(list.iter().map(|i| i.text(false)).collect::<Vec<_>>(), ["v_mov_b32 v5, 1", "v_mov_b32 v6, 1", "s_endpgm"]);
+        apply(&mut code, &Code { len: 12, fnv: 0, from: 4, to: 8, ..*nops[0] });
+        assert_eq!(code[4..8], S_NOP.to_le_bytes());
+    }
+
+    /// `LARP_DEFRAG_SCAN`: lane pairs unless `0`, `off`, `false` or `no` (trimmed, any case).
+    #[test]
+    fn defrag_scan_reads_its_switch() {
+        for on in [None, Some("1"), Some("x"), Some(" Pairs")] {
+            assert_eq!(defrag_scan_of(on), DefragScan::Pairs, "{on:?}");
+        }
+        for off in ["0", "off", " OFF ", "false", "no"] {
+            assert_eq!(defrag_scan_of(Some(off)), DefragScan::Off, "{off}");
+        }
+        assert_ne!(DEFRAG_PROGRAMS[0], DEFRAG_PROGRAMS[1]);
+        // Unset in the tests' environment: both programs in lane pairs where rules by hash take.
+        assert_eq!(defrag_scan(), DefragScan::Pairs);
+        assert!(DEFRAG_PROGRAMS.iter().all(|&h| pairs_of(h) == native(h)));
+    }
+
+    /// `LARP_WATER_TILES_LOCAL` unset: the water tile lists' program keeps its [`WHOLE`] rule.
+    #[test]
+    fn the_water_tile_lists_keep_local_waves() {
+        assert!(water_tiles_local());
+        assert_eq!(WHOLE.iter().find(|e| e.0 == WATER_TILE_LISTS).map(|e| e.1), Some(Rule::LocalWaves));
+        assert_eq!(rule_of(WATER_TILE_LISTS), Some(Rule::LocalWaves));
+    }
 
     /// `LARP_LDS_WAVE_FENCE` reads as its entry says: the three programs unset, for an on word
     /// and for `default`; none for an off word or empty; else the hashes named.
@@ -2213,8 +2355,8 @@ mod tests {
         assert!(!rt_spatial_filter_bypass_of(RT_OPAQUE_SPATIAL_FILTER));
     }
 
-    /// Each [`NO_VIGNETTE`] entry turns one `s_cmp_eq_u32 s11, 0` into `s_cmp_eq_u32 0, 0`, a
-    /// compare that always sets SCC, in a program no [`CODE`] entry touches.
+    /// Each [`NO_VIGNETTE`] entry turns the vignette's strength test into our `s_cmp_eq_u32 0, 0`,
+    /// a compare that always sets SCC, in a program no [`OWN_CODE`] entry touches.
     #[test]
     fn no_vignette_only_makes_the_strength_test_pass() {
         // (An `s_endpgm` after it, as a program ends.)
@@ -2222,7 +2364,7 @@ mod tests {
             let code: Vec<u8> = [w, 0xBF81_0000].iter().flat_map(|w| w.to_le_bytes()).collect();
             crate::gfx10::decode(&code).expect("decodes").remove(0)
         };
-        let title = decode(0xBF06_800B); // s_cmp_eq_u32 s11, 0
+        let title = decode(0xBF06_800B); // a compare of a scalar with 0
         assert_eq!(title.name(), Some("s_cmp_eq_u32"));
         for (i, r) in NO_VIGNETTE.iter().enumerate() {
             assert_eq!((r.to - r.from, r.words.len()), (4, 1));
@@ -2231,7 +2373,7 @@ mod tests {
             let ours = decode(r.words[0]);
             assert_eq!((ours.encoding, ours.opcode), (title.encoding, title.opcode));
             assert_eq!(r.words[0] & 0xFFFF, 0x8080, "both operands the inline constant 0");
-            assert!(!CODE.iter().any(|c| (c.len, c.fnv) == (r.len, r.fnv)));
+            assert!(!own_code().any(|c| (c.len, c.fnv) == (r.len, r.fnv)));
             assert!(!NO_VIGNETTE[..i].iter().any(|c| (c.len, c.fnv) == (r.len, r.fnv)));
         }
         assert_eq!(NO_VIGNETTE.len(), 12);
@@ -2239,8 +2381,7 @@ mod tests {
 
     /// [`NO_SCREEN_GRADIENT_DM`]: six multiplies made multiplies by 1.0 in each of the six
     /// displacement-map builds of the vignette's programs, apart from the vignette's own
-    /// stretches; on the title's first: `v_mul_legacy_f32 v6, v6, v16` becomes
-    /// `v_mul_legacy_f32 v6, 1.0, v16`.
+    /// stretches: each entry's word is our multiply of the other operand by 1.0.
     #[test]
     fn no_screen_gradient_dm_multiplies_by_one() {
         let decode = |w: u32| {
@@ -2257,7 +2398,7 @@ mod tests {
         for r in NO_SCREEN_GRADIENT_DM {
             assert_eq!((r.to - r.from, r.words.len(), r.from % 4), (4, 1, 0));
             assert!(r.to <= r.len);
-            assert!(!CODE.iter().any(|c| (c.len, c.fnv) == (r.len, r.fnv)));
+            assert!(!own_code().any(|c| (c.len, c.fnv) == (r.len, r.fnv)));
             let same = |v: &&Code| (v.len, v.fnv) == (r.len, r.fnv);
             assert!(NO_VIGNETTE.iter().filter(same).all(|v| v.to <= r.from || r.to <= v.from));
             assert_eq!(decode(r.words[0]).name(), Some("v_mul_legacy_f32"));
@@ -2286,7 +2427,7 @@ mod tests {
         for r in NO_LENS_FLARE {
             assert_eq!((r.to - r.from, r.words.len(), r.from % 4), (8, 1, 0));
             assert!(r.to <= r.len);
-            assert!(!CODE.iter().chain(NO_VIGNETTE).chain(NO_SCREEN_GRADIENT_DM).any(|c| (c.len, c.fnv) == (r.len, r.fnv)));
+            assert!(!own_code().chain(NO_VIGNETTE).chain(NO_SCREEN_GRADIENT_DM).any(|c| (c.len, c.fnv) == (r.len, r.fnv)));
             let t = texts(r.words, None);
             assert!(t[0].starts_with("s_mov_b") && t[0].ends_with(", 0"), "{}", t[0]);
         }
@@ -2317,7 +2458,7 @@ mod tests {
 
     /// Each program once per table: of a hash [`TABLE`], [`WHOLE`] or [`OWN_BARRIERS`] names
     /// twice only the first entry would be read, and a list that names one twice holds a copy
-    /// meant for another program. ([`CODE`] may hold several stretches of one program's code.)
+    /// meant for another program. ([`OWN_CODE`] may hold several stretches of one program's code.)
     /// The tables are grouped by program family, not sorted; lookups and [`rules_for`] do not
     /// depend on the order.
     #[test]
@@ -2352,67 +2493,50 @@ mod tests {
         }
     }
 
-    /// An entry of [`LDS_BYTES`] goes with code [`GI_ULTRA_REFLECT`] replaces on every host (the
-    /// header's LDS is right for the title's own code), in a header's 512-byte steps and inside the
-    /// 32 KiB a host group may have; it applies only with the switch, and no other table replaces
-    /// code in those programs.
+    /// An entry of [`LDS_BYTES`] goes with operations of the same switch on the same code
+    /// (`super::ops`, `When::GiUltraReflect`; the header's LDS is right for the title's own code),
+    /// in a header's 512-byte steps and inside the 32 KiB a host group may have; it applies only
+    /// with the switch, and no code table replaces code in those programs.
     #[test]
-    fn gi_ultra_lds_bytes_go_with_its_replaced_code() {
+    fn gi_ultra_lds_bytes_go_with_its_operations() {
+        use crate::emit::ops::{When, has_entry};
         for &(len, fnv, bytes) in LDS_BYTES {
-            assert!(
-                GI_ULTRA_REFLECT.iter().any(|r| r.len == len && r.fnv == fnv && r.every_host),
-                "{len} bytes, {fnv:#018x}: LDS for code no rule of GI_ULTRA_REFLECT replaces on every host"
-            );
+            assert!(has_entry(len, fnv, When::GiUltraReflect), "{len} bytes, {fnv:#018x}: LDS for code no operation of the switch changes");
             assert!(bytes.is_multiple_of(512) && bytes <= 32 * 1024, "{fnv:#018x}: {bytes} bytes of LDS");
             assert_eq!(LDS_BYTES.iter().filter(|e| e.0 == len && e.1 == fnv).count(), 1);
         }
-        let others = CODE
-            .iter()
-            .chain(NO_VIGNETTE)
-            .chain(NO_SCREEN_GRADIENT_DM)
-            .chain(NO_LENS_FLARE)
-            .chain(SHADOW_ATLAS)
-            .chain(FOG_TILE_BOUNDS);
-        for r in others {
-            assert!(
-                !GI_ULTRA_REFLECT.iter().any(|g| g.len == r.len && g.fnv == r.fnv),
-                "{:#018x}: another table replaces code in a GI Ultra program",
-                r.fnv
-            );
-        }
-        // Each stretch of the switch's rules inside its program's code and apart from the others.
-        for (i, a) in GI_ULTRA_REFLECT.iter().enumerate() {
-            assert!(a.from < a.to && a.to <= a.len && a.from % 4 == 0 && a.to % 4 == 0, "{:#x}", a.from);
-            assert!(a.words.len() * 4 <= a.to - a.from, "{:#018x} at {:#x}: too many words", a.fnv, a.from);
-            for b in &GI_ULTRA_REFLECT[i + 1..] {
-                assert!(
-                    a.fnv != b.fnv || a.to <= b.from || b.to <= a.from,
-                    "{:#018x}: {:#x} and {:#x} overlap",
-                    a.fnv,
-                    a.from,
-                    b.from
-                );
-            }
+        let all = own_code().chain(NO_VIGNETTE).chain(NO_SCREEN_GRADIENT_DM).chain(NO_LENS_FLARE).chain(SHADOW_ATLAS).chain(LAMP_SHADOW);
+        for r in all {
+            assert!(!has_entry(r.len, r.fnv, When::GiUltraReflect), "{:#018x}: a code table replaces code in a GI Ultra program", r.fnv);
         }
         let code = vec![0u8; 8512];
         assert_eq!(lds_rule_in(&code, true), None, "an unlisted program of a listed length");
         assert_eq!(lds_rule_in(&code, false), None);
     }
 
-    /// The local shadows' atlas: [`SHADOW_ATLAS`] and [`LAMP_SHADOW`] change the same nine programs
-    /// and no other table's; each stretch is inside its program's code, as long as its words or
-    /// longer, and apart from every other stretch of the two tables (they apply together); and
-    /// `super::ops`' places in those programs are in none of the stretches.
+    /// The local shadows' atlas: [`SHADOW_ATLAS`] (none of it for [`ATLAS_BY_OPS`]) and the operations of the switch (the two screen-space writers) change the nine
+    /// programs [`LAMP_SHADOW`] changes, and no other table's; each stretch applied is inside its
+    /// program's code, as long as its words or longer, and apart from every other stretch of the
+    /// two tables (they apply together); and `super::ops`' places in those programs are in none of
+    /// the stretches.
     #[test]
     fn atlas_and_lamp_rules_keep_apart() {
-        let programs = |t: &[Code]| t.iter().map(|r| (r.len, r.fnv)).collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(programs(SHADOW_ATLAS), programs(LAMP_SHADOW));
-        assert_eq!(programs(SHADOW_ATLAS).len(), 9);
-        let others = CODE.iter().chain(NO_VIGNETTE).chain(NO_SCREEN_GRADIENT_DM).chain(NO_LENS_FLARE).chain(FOG_TILE_BOUNDS).chain(GI_ULTRA_REFLECT);
-        for r in others {
-            assert!(!programs(SHADOW_ATLAS).contains(&(r.len, r.fnv)), "{:#018x}: another table replaces code in an atlas program", r.fnv);
+        use crate::emit::ops::{When, has_entry};
+        type Set = std::collections::BTreeSet<(usize, u64)>;
+        fn programs<'a>(t: impl Iterator<Item = &'a Code>) -> Set {
+            t.map(|r| (r.len, r.fnv)).collect()
         }
-        let all: Vec<&Code> = SHADOW_ATLAS.iter().chain(LAMP_SHADOW).collect();
+        let atlas = || SHADOW_ATLAS.iter();
+        let by_ops: Set = ATLAS_BY_OPS.into_iter().collect();
+        assert!(by_ops.iter().all(|&(len, fnv)| has_entry(len, fnv, When::AtlasLayout)));
+        assert!(programs(atlas()).is_disjoint(&by_ops));
+        assert_eq!(programs(atlas()).union(&by_ops).copied().collect::<Set>(), programs(LAMP_SHADOW.iter()));
+        assert_eq!(programs(atlas()).len(), 7);
+        let others = own_code().chain(NO_VIGNETTE).chain(NO_SCREEN_GRADIENT_DM).chain(NO_LENS_FLARE);
+        for r in others {
+            assert!(!programs(LAMP_SHADOW.iter()).contains(&(r.len, r.fnv)), "{:#018x}: another table replaces code in an atlas program", r.fnv);
+        }
+        let all: Vec<&Code> = atlas().chain(LAMP_SHADOW).collect();
         for (i, a) in all.iter().enumerate() {
             assert!(a.from < a.to && a.to <= a.len && a.from % 4 == 0 && a.to % 4 == 0 && a.every_host, "{:#018x} at {:#x}", a.fnv, a.from);
             assert!(a.words.len() * 4 <= a.to - a.from, "{:#018x} at {:#x}: too many words", a.fnv, a.from);
@@ -2427,8 +2551,8 @@ mod tests {
 
     /// What the atlas and lamp entries of the seven programs that had replacement files put in
     /// place of the title's instructions: a read's value and class, a store's byte, and plain
-    /// copies for the square root and the square. (The two screen-space writers' atlas entries
-    /// are read by `tests/shadow_atlas.rs`.)
+    /// copies for the square root and the square. (The two screen-space writers' are operations,
+    /// `super::ops`' tests.)
     #[test]
     fn atlas_and_lamp_words_are_the_layouts() {
         let text = |words: &[u32]| -> Vec<String> {
@@ -2438,7 +2562,7 @@ mod tests {
             insts[..insts.len() - 1].iter().map(|i| i.text(false)).collect()
         };
         let reg = |operand: &str| operand.trim().strip_prefix('v').and_then(|n| n.parse::<u8>().ok());
-        let screen_space = [0x40c3_10aa_bce1_82f4, 0x342a_9848_c7dc_1377];
+        let screen_space = ATLAS_BY_OPS.map(|(_, fnv)| fnv);
         let (mut reads, mut stores) = (0, 0);
         for r in SHADOW_ATLAS.iter().filter(|r| !screen_space.contains(&r.fnv)) {
             let t = text(r.words);

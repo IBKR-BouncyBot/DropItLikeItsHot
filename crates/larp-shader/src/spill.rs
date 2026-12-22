@@ -30,8 +30,10 @@ pub fn build(native: &NativeProgram) -> Result<Program, ShaderError> {
     let _zone = larp_tracy::zone!("shader: build IR");
     let mut p = ir::build(&native.patched_code(), native.wave64, native.vgprs)?;
     user_data(&mut p, native);
-    // (the operations on single places of the program, `emit::ops`)
-    Ok(crate::emit::ops::applied(&native.code, p))
+    // (the operations on single places of the program, `emit::ops`, and the entry into a
+    // primitive-ordered section, `emit::ordered_entry`)
+    let p = crate::emit::ops::applied(&native.code, p);
+    Ok(crate::emit::ordered_entry::planted(native, p))
 }
 
 /// Whether `native` is a compute program that keeps its root parameters in

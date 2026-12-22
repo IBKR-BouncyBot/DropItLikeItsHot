@@ -5,8 +5,8 @@
 //! ReVIctory by ReTerryDavis (github.com/ReTerryDavis/ReVIctory, GPL-3.0,
 //! `crates/victory-loader/src/graphics_menu.rs`, commits 36463abfb and 32ee28981, 2026-12-05).
 //!
-//! What it does in `game_scarlett_master.exe` 1.0.2.1 (image offsets; every site's bytes are
-//! compared before anything is placed, so another build is left alone):
+//! What it does in `game_scarlett_master.exe` 1.0.2.1 (image offsets; every site is checked against a
+//! hash of the bytes expected there before anything is placed, so another build is left alone):
 //!
 //! 1. **Graphics and Dev settings tabs**: the tab list (+0x23a5590) registers Display but never
 //!    Graphics (`0x7a62ca2d`) or Dev (`0xea7b6536`: Sharpness, Autosave, ...). The Display call
@@ -1045,139 +1045,93 @@ unsafe extern "system" fn fps_update(mgr: usize, b: usize, c: usize, d: usize) -
     }
 }
 
-/// A call site: the bytes from `at` (whole instructions), the call at `call` in them, its target.
+/// FNV-1a (64-bit) of `bytes`: how a site's expected bytes are kept and compared.
+const fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < bytes.len() {
+        h = (h ^ bytes[i] as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    h
+}
+
+/// Whether the `len` bytes of the image of `size` bytes at `base` from `at` have the hash `fnv`.
+fn site_is(base: usize, size: usize, at: usize, len: usize, fnv: u64) -> bool {
+    if at.checked_add(len).is_none_or(|end| end > size) {
+        return false;
+    }
+    // SAFETY: inside the mapped image (checked against its size).
+    fnv1a(unsafe { std::slice::from_raw_parts((base + at) as *const u8, len) }) == fnv
+}
+
+/// A call site: `len` bytes from `at` (whole instructions) whose hash is `fnv`, with a direct call
+/// (`E8` and a 32-bit displacement) at `call` in them to `target`.
 struct CallSite {
     at: usize,
-    bytes: &'static [u8],
+    len: usize,
+    fnv: u64,
     call: usize,
     target: usize,
 }
 
 impl CallSite {
+    /// The call's five bytes, as the title has them: `E8`, then the target's distance from the
+    /// end of the call.
     fn call_bytes(&self) -> [u8; 5] {
-        self.bytes[self.call..self.call + 5].try_into().expect("five bytes")
+        let end = self.at + self.call + 5;
+        let rel = (self.target as i64 - end as i64) as i32;
+        let mut b = [0xE8; 5];
+        b[1..].copy_from_slice(&rel.to_le_bytes());
+        b
     }
 
     fn consistent(&self) -> bool {
-        larp_loader::callhook::is_call_to(&self.bytes[self.call..], self.at + self.call, self.target)
+        self.call + 5 <= self.len && larp_loader::callhook::is_call_to(&self.call_bytes(), self.at + self.call, self.target)
     }
 }
 
-/// A function entry: its first bytes as compared (`head`), the first `displaced` of them moved.
+/// A function entry: `len` bytes from `at` whose hash is `fnv`, the first `displaced` of them (whole
+/// instructions) moved by the detour.
 struct Entry {
     at: usize,
-    head: &'static [u8],
+    len: usize,
+    fnv: u64,
     displaced: usize,
 }
 
-/// 1423a5647: lea rdx,[rsp+44h]; mov rcx,rsi; mov r8d,..; mov r9d,..; mov [rsp+20h],edi;
-/// mov dword [rdx],..; call +0x23a5790 (Display).
-const DISPLAY: CallSite = CallSite {
-    at: 0x23a_5647,
-    bytes: &[
-        0x48, 0x8d, 0x54, 0x24, 0x44, 0x48, 0x89, 0xf1, 0x41, 0xb8, 0x47, 0x2a, 0xd8, 0x17, 0x41, 0xb9, 0x17, 0xa7, 0x99, 0xc3,
-        0x89, 0x7c, 0x24, 0x20, 0xc7, 0x02, 0xf1, 0x18, 0xb1, 0x8c, 0xe8, 0x26, 0x01, 0x00, 0x00,
-    ],
-    call: 30,
-    target: at::RVAS[at::REGISTER_TAB],
-};
-/// 14239d627: lea rdx,[rsp+34h]; mov rcx,rsi; mov [rdx],ebp; call +0x239e0a0.
-const DEV_COUNT: CallSite = CallSite {
-    at: 0x239_d627,
-    bytes: &[0x48, 0x8d, 0x54, 0x24, 0x34, 0x48, 0x89, 0xf1, 0x89, 0x2a, 0xe8, 0x6a, 0x0a, 0x00, 0x00],
-    call: 10,
-    target: at::RVAS[at::COUNT_SECTIONS],
-};
-/// 1442242c6: mov r8d,0x5596a781; mov edi,[rax+e94h]; mov rbx,[rax+e98h]; mov ecx,edi;
-/// mov rdx,rbx; call +0x14c9a0.
-const FP_INPUT: CallSite = CallSite {
-    at: 0x422_42c6,
-    bytes: &[
-        0x41, 0xb8, 0x81, 0xa7, 0x96, 0x55, 0x8b, 0xb8, 0x94, 0x0e, 0x00, 0x00, 0x48, 0x8b, 0x98, 0x98, 0x0e, 0x00, 0x00, 0x89,
-        0xf9, 0x48, 0x89, 0xda, 0xe8, 0xbd, 0x86, 0xf2, 0xfb,
-    ],
-    call: 24,
-    target: at::RVAS[at::HAS_INPUT_ACTION],
-};
-/// 1442243cd: cmp dword [rsi+98h],0; jnz +0fh; mov rcx,rsi; call +0x42245c0; mov byte [rsi+d4h],0.
-const FP_CYCLE: CallSite = CallSite {
-    at: 0x422_43cd,
-    bytes: &[
-        0x83, 0xbe, 0x98, 0x00, 0x00, 0x00, 0x00, 0x75, 0x0f, 0x48, 0x89, 0xf1, 0xe8, 0xe2, 0x01, 0x00, 0x00, 0xc6, 0x86, 0xd4,
-        0x00, 0x00, 0x00, 0x00,
-    ],
-    call: 12,
-    target: at::RVAS[at::CYCLE_VIEW_MODE],
-};
-/// 14422445c: mov rcx,rsi; call +0x20b96e0; mov rcx,rsi; call +0x4224620; mov rcx,rsi; call +0xae2580.
-const FP_ENFORCE: CallSite = CallSite {
-    at: 0x422_445c,
-    bytes: &[
-        0x48, 0x89, 0xf1, 0xe8, 0x7c, 0x52, 0xe9, 0xfd, 0x48, 0x89, 0xf1, 0xe8, 0xb4, 0x01, 0x00, 0x00, 0x48, 0x89, 0xf1, 0xe8,
-        0x0c, 0xe1, 0x8b, 0xfc,
-    ],
-    call: 11,
-    target: at::RVAS[at::ENFORCE_FP],
-};
-/// 1437580d0: push r15; push r14; push r13; push r12; push rsi/rdi/rbp/rbx; sub rsp,78h; vmovdqa [rsp+60h],xmm6.
-const TEXT: Entry = Entry {
-    at: 0x375_80d0,
-    head: &[
-        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x78, 0xc5, 0xf9, 0x7f, 0x74,
-        0x24, 0x60,
-    ],
-    displaced: 8,
-};
-/// 1423a36d0: push r14; push rsi; push rdi; push rbx; sub rsp,28h; mov rax,[rcx+40h]; mov rsi,rcx; test rax,rax; jz +9.
-const VIS: Entry = Entry {
-    at: 0x23a_36d0,
-    head: &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x41, 0x40, 0x48, 0x89, 0xce, 0x48, 0x85, 0xc0, 0x74, 0x09],
-    displaced: 9,
-};
-/// 140cac030: sub rsp,28h; cmp byte [rip+..],0; jz +0bh; mov al,[rip+..]; add rsp,28h; ret.
-const FPS_GATE: Entry = Entry {
-    at: 0x0ca_c030,
-    head: &[
-        0x48, 0x83, 0xec, 0x28, 0x80, 0x3d, 0x6e, 0xc0, 0x87, 0x06, 0x00, 0x74, 0x0b, 0x8a, 0x05, 0x65, 0xc0, 0x87, 0x06, 0x48,
-        0x83, 0xc4, 0x28, 0xc3,
-    ],
-    displaced: 11,
-};
-/// 140cabe40: push r14; push rsi; push rdi; push rbx; sub rsp,68h; vmovaps [rsp+50h],xmm7; vmovaps [rsp+40h],xmm6; mov rsi,rcx.
-const FPS_UPDATE: Entry = Entry {
-    at: 0x0ca_be40,
-    head: &[
-        0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x68, 0xc5, 0xf8, 0x29, 0x7c, 0x24, 0x50, 0xc5, 0xf8, 0x29, 0x74, 0x24,
-        0x40, 0x48, 0x89, 0xce,
-    ],
-    displaced: 9,
-};
-/// 14510c6b0: the whole 49-byte hood test (reads +dc, +db, +e7, +e6, +d9); its first
-/// instruction, cmp byte [rcx+0dch],1, is moved (no branch of it comes back there).
-const HOOD: Entry = Entry {
-    at: 0x510_c6b0,
-    head: &[
-        0x80, 0xb9, 0xdc, 0x00, 0x00, 0x00, 0x01, 0x74, 0x1c, 0x80, 0xb9, 0xe7, 0x00, 0x00, 0x00, 0x00, 0x75, 0x10, 0x80, 0xb9,
-        0xe6, 0x00, 0x00, 0x00, 0x00, 0x75, 0x12, 0x8a, 0x81, 0xd9, 0x00, 0x00, 0x00, 0xc3, 0x31, 0xc0, 0xc3, 0x8a, 0x81, 0xdb,
-        0x00, 0x00, 0x00, 0xeb, 0xf4, 0xb0, 0x01, 0xeb, 0xf0,
-    ],
-    displaced: 7,
-};
-/// 14427e590: push rsi; push rdi; sub rsp,28h; vxorps xmm0,xmm0,xmm0; mov rdi,[rsp+60h]; mov rsi,rcx; vmovaps [rdx],xmm0.
-const ATTACH: Entry = Entry {
-    at: 0x427_e590,
-    head: &[
-        0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0xc5, 0xf8, 0x57, 0xc0, 0x48, 0x8b, 0x7c, 0x24, 0x60, 0x48, 0x89, 0xce, 0xc5, 0xf8,
-        0x29, 0x02, 0x48, 0x8b,
-    ],
-    displaced: 10,
-};
+/// The call that registers the Display tab, inside the tab list: its arguments set up (the tab's
+/// name and title hashes), then the call.
+const DISPLAY: CallSite = CallSite { at: 0x23a_5647, len: 35, fnv: 0x5716_e476_7367_5076, call: 30, target: at::RVAS[at::REGISTER_TAB] };
+/// The tab builder's call that sorts and counts a tab's items, after its arguments.
+const DEV_COUNT: CallSite = CallSite { at: 0x239_d627, len: 15, fnv: 0xe450_65d7_7985_9889, call: 10, target: at::RVAS[at::COUNT_SECTIONS] };
+/// The View button's input test: the action's hash and the player's input state loaded, then the
+/// call that asks whether the action fired.
+const FP_INPUT: CallSite = CallSite { at: 0x422_42c6, len: 29, fnv: 0x0ab6_4e18_7260_f11a, call: 24, target: at::RVAS[at::HAS_INPUT_ACTION] };
+/// The camera's step to the next view mode, under its guard, then a flag cleared after it.
+const FP_CYCLE: CallSite = CallSite { at: 0x422_43cd, len: 24, fnv: 0x0077_f049_b368_fed1, call: 12, target: at::RVAS[at::CYCLE_VIEW_MODE] };
+/// Three calls in a row on the camera, the second the one that enforces first person's
+/// restrictions.
+const FP_ENFORCE: CallSite = CallSite { at: 0x422_445c, len: 24, fnv: 0x85ad_8941_bc6d_5214, call: 11, target: at::RVAS[at::ENFORCE_FP] };
+/// The text lookup's start: its saves of registers and its stack frame.
+const TEXT: Entry = Entry { at: 0x375_80d0, len: 22, fnv: 0x982a_525e_d718_b13a, displaced: 8 };
+/// The widget visibility check's start: its saves, its frame and its first test of the widget.
+const VIS: Entry = Entry { at: 0x23a_36d0, len: 21, fnv: 0x05f5_11b4_dd30_e6b0, displaced: 9 };
+/// The FPS counter's gate: a small function that answers a global flag; its second instruction
+/// reads the flag by a RIP-relative displacement at byte 6.
+const FPS_GATE: Entry = Entry { at: 0x0ca_c030, len: 24, fnv: 0x4f72_9a54_b3bb_d856, displaced: 11 };
+/// The FPS counter's per-frame update's start: its saves and frame.
+const FPS_UPDATE: Entry = Entry { at: 0x0ca_be40, len: 24, fnv: 0x7d4d_9c29_6107_12fa, displaced: 9 };
+/// The hood test, a leaf of 49 bytes that reads five flags of the camera; its first instruction
+/// is moved (no branch of it comes back there).
+const HOOD: Entry = Entry { at: 0x510_c6b0, len: 49, fnv: 0xb272_2fc5_0534_23d6, displaced: 7 };
+/// The vehicle camera's attach point function's start: its saves, frame and first stores.
+const ATTACH: Entry = Entry { at: 0x427_e590, len: 24, fnv: 0x6f5a_9cf2_9f43_89c0, displaced: 10 };
 
 /// Whether every site of the image of `size` bytes at `base` is the 1.0.2.1 code expected.
 fn all_sites_match(base: usize, size: usize) -> bool {
-    let m = |at, bytes| crate::weather_pick::matches(base, size, at, bytes);
-    [&DISPLAY, &DEV_COUNT, &FP_INPUT, &FP_CYCLE, &FP_ENFORCE].iter().all(|s| s.consistent() && m(s.at, s.bytes))
-        && [&TEXT, &VIS, &FPS_GATE, &FPS_UPDATE, &HOOD, &ATTACH].iter().all(|e| m(e.at, e.head))
+    [&DISPLAY, &DEV_COUNT, &FP_INPUT, &FP_CYCLE, &FP_ENFORCE].iter().all(|s| s.consistent() && site_is(base, size, s.at, s.len, s.fnv))
+        && [&TEXT, &VIS, &FPS_GATE, &FPS_UPDATE, &HOOD, &ATTACH].iter().all(|e| site_is(base, size, e.at, e.len, e.fnv))
         && VT0_AT + VT0_SLOTS * 8 <= size
         && VT9_AT + VT9_SLOTS * 8 <= size
 }
@@ -1256,10 +1210,14 @@ pub fn install(base: usize, size: usize) {
     };
     let entry = |e: &Entry, hook: usize, original: &AtomicUsize| {
         let rip: &[usize] = if e.at == FPS_GATE.at { &[6] } else { &[] };
-        // SAFETY: the 1.0.2.1 entry checked above, its first `displaced` bytes whole instructions
-        // no branch enters (the gate's cmp is RIP-relative at 6, and never runs from the copy);
-        // the hooks keep the functions' signatures; no title thread runs yet.
-        unsafe { larp_loader::detour(base + e.at, &e.head[..e.displaced], rip, hook, original) }
+        // SAFETY: the 1.0.2.1 entry checked above (its bytes are the ones whose hash is kept), its
+        // first `displaced` bytes whole instructions no branch enters (the gate's flag read is
+        // RIP-relative at 6, and never runs from the copy); the hooks keep the functions'
+        // signatures; no title thread runs yet.
+        unsafe {
+            let displaced = std::slice::from_raw_parts((base + e.at) as *const u8, e.displaced);
+            larp_loader::detour(base + e.at, displaced, rip, hook, original)
+        }
     };
     // SAFETY: the 1.0.2.1 calls checked above; the hooks take the callees' arguments.
     let call = |s: &CallSite, hook: usize| unsafe { larp_loader::call_site(base + s.at + s.call, &s.call_bytes(), hook) };
@@ -1350,13 +1308,43 @@ mod tests {
         assert_eq!(label(0xdead_beef), None);
     }
 
+
+    /// A site is checked by the FNV-1a of the bytes expected there (FNV-1a's own test values),
+    /// over exactly its bytes and inside the image only.
+    #[test]
+    fn a_site_is_checked_by_the_hash_of_its_bytes() {
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a(b"foobar"), 0x8594_4171_f739_67e8);
+        let mut image = [0x90u8; 64];
+        image[16..24].copy_from_slice(b"our site");
+        let base = image.as_ptr() as usize;
+        let fnv = fnv1a(b"our site");
+        assert!(site_is(base, image.len(), 16, 8, fnv));
+        assert!(!site_is(base, image.len(), 15, 8, fnv), "another place");
+        assert!(!site_is(base, image.len(), 16, 7, fnv), "fewer bytes");
+        assert!(!site_is(base, 20, 16, 8, fnv), "past the image's end");
+        image[23] ^= 1;
+        assert!(!site_is(image.as_ptr() as usize, image.len(), 16, 8, fnv), "one byte changed");
+        // every site's hash is of more than a few bytes, and no two sites share one
+        let all: Vec<(usize, usize, u64)> = [&DISPLAY, &DEV_COUNT, &FP_INPUT, &FP_CYCLE, &FP_ENFORCE]
+            .iter()
+            .map(|s| (s.at, s.len, s.fnv))
+            .chain([&TEXT, &VIS, &FPS_GATE, &FPS_UPDATE, &HOOD, &ATTACH].iter().map(|e| (e.at, e.len, e.fnv)))
+            .collect();
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.1 > 8, "{:#x}", a.0);
+            assert!(all[i + 1..].iter().all(|b| b.0 != a.0 && b.2 != a.2), "{:#x}", a.0);
+        }
+    }
+
     #[test]
     fn the_call_sites_call_what_they_are_said_to() {
         for s in [&DISPLAY, &DEV_COUNT, &FP_INPUT, &FP_CYCLE, &FP_ENFORCE] {
             assert!(s.consistent(), "site {:#x}", s.at);
         }
         for e in [&TEXT, &VIS, &FPS_GATE, &FPS_UPDATE, &HOOD, &ATTACH] {
-            assert!((5..=e.head.len()).contains(&e.displaced), "entry {:#x}", e.at);
+            assert!((5..=e.len).contains(&e.displaced), "entry {:#x}", e.at);
         }
         // Another build (here: no code at all) is left alone.
         let image = vec![0u8; 0x1000];

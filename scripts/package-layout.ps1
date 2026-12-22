@@ -4,8 +4,8 @@
 #   dilih-stable\
 #     dilih-stable.exe  README.txt  CHANGELOG.md  CREDITS.md  LICENSE
 #     guides\           01-getting-started.txt ... 09-saves.txt
-#     data\7952987A\settings.ini   the default settings a new install starts with (no saves)
-#     bin\              larp.exe, larp-avx2.exe (x86-64-v3) and their runtime, bindings.ini, BUILD.txt, SOURCE-OFFER.txt, licenses\,
+#     bin\              defaults\7952987A\settings.ini (the default settings: the first start copies it to
+#                       data\7952987A\ when there is none), larp.exe, larp-avx2.exe (x86-64-v3) and their runtime, bindings.ini, BUILD.txt, SOURCE-OFFER.txt, licenses\,
 #                       vise-scripts\autosave.luau (our VISE script, opt-in: the launcher's VISE page copies it into
 #                       VISE's scripts\). VISE itself is not in the package (owner 12-12): Add-ons > VISE > Install
 #                       downloads it when the player asks; any bin\vise\ file is refused here.
@@ -13,13 +13,14 @@
 #                       rules by hash do their work, docs\dev\NATIVE-RULES.md): bin\shader-replace and any .dxil,
 #                       .views or .interface file anywhere are refused here.
 #
-# The player's saves and cache (data\ and cache\ beside dilih-stable.exe) are never in the package.
+# The player's saves, settings and cache (data\ and cache\ beside dilih-stable.exe) are never in the package: no data\
+# folder at all (#427: a tool that replaces an install's folders with the package's took the saves with it).
 
 # Every file of a package matches one of these (paths from the package's folder, backslashes).
 $PackageAllowed = @(
     '^(README\.txt|LICENSE|CREDITS\.md|CHANGELOG\.md|dilih-stable\.exe)$'
     '^guides\\0[1-9]-[a-z0-9-]+\.txt$'
-    '^data\\7952987A\\settings\.ini$'
+    '^bin\\defaults\\7952987A\\settings\.ini$'
     '^bin\\(larp(-avx2)?\.exe|msvcp140\.dll|vcruntime140(_1)?\.dll|SDL3\.dll|bindings\.ini|BUILD\.txt|SOURCE-OFFER\.txt)$'
     '^bin\\D3D12\\(D3D12Core|d3d12SDKLayers)\.dll$'
     '^bin\\dlss\\nvngx_dlss[dg]?\.dll$'
@@ -34,7 +35,7 @@ $PackageAllowed = @(
 # depth) or a compiled shader or its sidecar.
 $PackageNoShaders = '(^|\\)shader-replace[^\\]*\\|\.(dxil|views|interface|reads|hlsl|hlsli)$'
 # What must be there.
-$PackageRequired = @('dilih-stable.exe', 'README.txt', 'CHANGELOG.md', 'CREDITS.md', 'LICENSE', 'data\7952987A\settings.ini',
+$PackageRequired = @('dilih-stable.exe', 'README.txt', 'CHANGELOG.md', 'CREDITS.md', 'LICENSE', 'bin\defaults\7952987A\settings.ini',
     'bin\larp.exe', 'bin\larp-avx2.exe', 'bin\bindings.ini', 'bin\BUILD.txt', 'bin\SOURCE-OFFER.txt', 'bin\licenses\SOURCES.txt',
     'guides\01-getting-started.txt', 'guides\02-settings-guide.txt', 'guides\03-controls.txt', 'guides\04-frame-generation.txt',
     'guides\05-performance-tips.txt', 'guides\06-troubleshooting.txt', 'guides\07-where-files-live.txt', 'guides\08-mods-and-autosave.txt', 'guides\09-saves.txt',
@@ -47,10 +48,8 @@ function Test-PackageLayout([string]$dir) {
     # (an empty one too: nothing reads it, and files appear in folders that exist)
     if (Test-Path (Join-Path $dir 'bin\shader-replace')) { 'a bin\shader-replace folder: a package has no replacement shaders' }
     foreach ($r in $PackageRequired) { if ($rel -notcontains $r) { "missing: $r" } }
-    # The top level: the five files, guides\, data\, bin\ and nothing else (empty folders included).
+    # The top level: the five files, guides\, bin\ and nothing else (empty folders included).
     foreach ($e in Get-ChildItem $dir) {
-        if ($e.PSIsContainer -and $e.Name -notin 'guides', 'data', 'bin') { "a folder at the top: $($e.Name)" }
+        if ($e.PSIsContainer -and $e.Name -notin 'guides', 'bin') { "a folder at the top: $($e.Name)" }
     }
-    # data\ is the default settings only: never saves.
-    if ($rel -like 'data\*\saves\*') { 'saves in data\' }
 }

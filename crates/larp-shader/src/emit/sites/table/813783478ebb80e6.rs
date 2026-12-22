@@ -6,14 +6,14 @@
 // loaded at 0x1a44, 0xc484, 0x16e24), each of four far walks, two of one register allocation and
 // two of another. Each walk is the template's far walk: mask 0xa0; flags 0x204 (ACCEPT_FIRST |
 // SKIP_PROCEDURAL_PRIMITIVES) or'd with 32 or 16 and 0x80 or 0 made per lane before the walk
-// (v_cndmask_b32 .., 32, 16, then or'd with a v_cndmask_b32 .., 0x80, 0), which the walk reads as
+// (two per-lane selects, of 32 or 16 and of 0x80 or 0), which the walk reads as
 // D3D's cull (bits 4-5) and CULL_NON_OPAQUE; a candidate body for a non-opaque candidate (the
 // alpha test: a texel of the material's mask at the hit against a record's threshold); the end of
 // the walk at the first commit, opaque or by the body. After each walk the code reads the
 // committed instance's contribution and the triangle's geometry and primitive through the pointers
 // that walk leaves, before another walk writes them: each walk is alone (no `Site::group`). Each
 // walk counts its passes from 0 and leaves at the cap 0xffff; the code after X takes a count past
-// 0xfffe as shadowed. The body's material index goes through v_readfirstlane and scalar loads (the
+// 0xfffe as shadowed. The body's material index goes through a first-lane read and scalar loads (the
 // instance's node pointer and node offset in scalars: `Body::scalars`), so each body runs once per
 // candidate instance (`Range::waterfall`).
 Entry {

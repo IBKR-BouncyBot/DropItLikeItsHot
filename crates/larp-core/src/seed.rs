@@ -9,7 +9,10 @@
 //!   `temp\`, logs, or unfinished copies), each read back and compared. The
 //!   install's copy is left as it is.
 //! - `settings.ini`: a title's file the user folder lacks is copied from the
-//!   install's (the package's default one). With none in either, larp writes
+//!   install's, else from the package's default one beside larp.exe
+//!   (`bin\defaults\<title>\settings.ini`, [`seed_defaults`]: the package has
+//!   no `data\` folder, so that unpacking one over an install, by hand or by
+//!   another tool, cannot replace the saves). With none anywhere, larp writes
 //!   its own defaults when it loads the file (`larp_hle::settings::load`).
 //!
 //! Nothing that is in the user folder is ever overwritten.
@@ -85,6 +88,18 @@ pub fn seed_data(install: &Path, user: &Path) -> Vec<String> {
             Ok(()) => said.push(format!("{} made from {}", dest.display(), from.display())),
             Err(e) => said.push(format!("{} not made from {}: {e}", dest.display(), from.display())),
         }
+    }
+    said
+}
+
+/// The package's defaults (`defaults`: `bin\defaults`, a `settings.ini` for
+/// each title) copied into `user` where a title has no `settings.ini`, and
+/// each such title's `saves` folder made when missing. Nothing that is there
+/// is overwritten. A line for each thing done or failed.
+pub fn seed_defaults(defaults: &Path, user: &Path) -> Vec<String> {
+    let said = seed_data(defaults, user);
+    for name in dirs(defaults).iter().filter_map(|t| t.file_name()) {
+        let _ = fs::create_dir_all(user.join(name).join("saves"));
     }
     said
 }
@@ -200,6 +215,26 @@ mod tests {
 
     fn read(file: &Path) -> String {
         fs::read_to_string(file).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_first_run_makes_settings_from_the_defaults_and_never_replaces_them() {
+        let t = temp("defaults");
+        let (defaults, user) = (t.0.join(r"bin\defaults"), t.0.join("data"));
+        put(&defaults.join(r"7952987A\settings.ini"), "upscaler = dlss");
+        let said = seed_defaults(&defaults, &user);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(read(&user.join(r"7952987A\settings.ini")), "upscaler = dlss");
+        assert!(user.join(r"7952987A\saves").is_dir());
+        // The player's own settings and saves stay as they are.
+        put(&user.join(r"7952987A\settings.ini"), "upscaler = fsr");
+        put(&user.join(r"7952987A\saves\1\slot"), "my progress");
+        assert!(seed_defaults(&defaults, &user).is_empty());
+        assert_eq!(read(&user.join(r"7952987A\settings.ini")), "upscaler = fsr");
+        assert_eq!(read(&user.join(r"7952987A\saves\1\slot")), "my progress");
+        // No defaults folder (a developer's build): nothing made.
+        assert!(seed_defaults(&t.0.join("none"), &t.0.join("other")).is_empty());
+        assert!(!t.0.join("other").exists());
     }
 
     #[test]

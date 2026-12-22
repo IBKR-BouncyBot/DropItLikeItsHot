@@ -57,6 +57,8 @@ impl Host {
         if larp_core::NATIVE_OUTPUT.get() == Some(&own) {
             static FIRST: std::sync::Once = std::sync::Once::new();
             FIRST.call_once(|| println!("resolution     title presented a {}x{} primary plane", own.0, own.1));
+            // Its device has started: the sizes it took, logged once (`apps/larp`).
+            larp_core::ui_plane::device_started();
         }
         // The first plane is copied where it has the picture's size and no
         // exposure adjustment is active; otherwise it is drawn through `planes`.

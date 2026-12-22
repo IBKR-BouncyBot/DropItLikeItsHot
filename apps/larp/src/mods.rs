@@ -7,9 +7,9 @@
 //!   own is), so the launcher's Off means off.
 //! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<larp-root>\mods`, `<exe-dir>\mods`,
 //!   and `%LOCALAPPDATA%\larp\mods` (deduplicated by filename). Set `LARP_NO_MODS=1` to disable.
-//! - A `winmm.dll` proxy beside `larp.exe` (larp.exe itself imports nothing of `winmm.dll`):
-//!   loaded here, first, by its full path (the log and the run summary say which `winmm.dll`
-//!   was loaded and from where).
+//! - A `winmm.dll` proxy beside `larp.exe`: larp.exe imports `winmm.dll` (`timeBeginPeriod`),
+//!   so Windows loads one beside it at the start; else loaded here, first, by its full path
+//!   (the log and the run summary say which `winmm.dll` was loaded and from where).
 //! - VISE, a script extender (`load_vise`): `bin\vise\vise_core.dll` (not in the package: the
 //!   launcher's Add-ons > VISE > Install downloads it) when `LARP_VISE=1` (off by default: the player's choice, owner 12-12).
 //! - `LARP_HOST_NAME=<file name>` (`host_name`): the main module goes by that name while all of
@@ -163,12 +163,15 @@ pub fn load_mods() {
     }
 }
 
-/// Loads `winmm.dll` (a proxy beside `larp.exe`, else Windows' own), MFG
-/// Unlocker and `mods\`, in that order. `host` (from `host_name::apply`,
-/// called before anything else that can load a mod) is dropped, and the main
-/// module's real name back, when they are loaded.
+/// Loads `winmm.dll` (a proxy beside `larp.exe`, else Windows' own), the
+/// player's DLSS frame generation unlocker (`LARP_FG_UNLOCKER`, off by
+/// default: `larp_gpu::fg_unlocker`), MFG Unlocker and `mods\`, in that
+/// order. `host` (from `host_name::apply`, called before anything else that
+/// can load a mod) is dropped, and the main module's real name back, when
+/// they are loaded.
 pub fn load_all(host: crate::host_name::Guard) {
     load_winmm(host.shown_as());
+    larp_hle::fg_unlocker::start();
     load_mfg();
     load_mods();
     load_vise();

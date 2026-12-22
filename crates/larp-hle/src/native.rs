@@ -38,6 +38,20 @@ pub fn enabled() -> bool {
     *ON
 }
 
+/// A controller and the keyboard and mouse play together (`LARP_MIX_INPUTS`, on; issue #402): with
+/// mouse and keyboard on, a pad's buttons, triggers and sticks all still reach the game. Off (`0`):
+/// as 1.5 RC7 (at most 64 key-and-pad sources, the mouse's pointing over a pushed pad stick).
+pub fn mix_inputs() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| dilih_core::switch::on("LARP_MIX_INPUTS"));
+    *ON
+}
+
+/// With [`mix_inputs`]: a pushed pad stick (`pad`, past its dead zone: [`pad_stick`]'s) over the
+/// mouse's pointing or a stick of the keys (`other`); a pad at rest leaves `other` as it is.
+pub fn pad_over(pad: [f32; 2], other: [f32; 2]) -> [f32; 2] {
+    if pad == [0.0; 2] { other } else { pad }
+}
+
 /// The mouse camera goes through the game's look actions (`LARP_NATIVE_CAMERA=1`); `mouselook` then
 /// only observes and disables the game's look acceleration. Off by default again (8 Dec): the
 /// frame generation flicker it was made for came from smooth frame pacing, not the 1:1 look, and
@@ -337,6 +351,16 @@ mod pad_stick_tests {
         super::set_menu_stick([0.0; 2]);
         assert_eq!(super::pad_stick(true), [0.0, 0.0]);
         assert_eq!(super::take_pad_fed_peak(), 1.0);
+    }
+
+    #[test]
+    fn a_pushed_pad_stick_wins_over_the_mouse_and_a_resting_one_never_does() {
+        let mouse = [0.6, -0.8];
+        assert_eq!(super::pad_over([0.0; 2], mouse), mouse, "a pad at rest: the mouse's pointing stays");
+        assert_eq!(super::pad_over([-0.3, 0.0], mouse), [-0.3, 0.0], "a pushed pad: the pad's");
+        assert_eq!(super::pad_over([0.0; 2], [0.0; 2]), [0.0; 2]);
+        // pad_stick's dead zone is what makes a resting stick read [0, 0].
+        assert_eq!(super::dead_zone(0.1, -0.15), [0.0; 2]);
     }
 
     #[test]

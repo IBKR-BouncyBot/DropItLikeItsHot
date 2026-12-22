@@ -473,9 +473,9 @@ namespace Larp
             // The same for a picked file of an older version's layout (#414), which larp does not read.
             if (bindings.Length > 0 && !Settings.PickedBindings(bindings))
             {
-                bool old = File.Exists(bindings) && Settings.OldKeyLayout(bindings);
+                bool old = Settings.OldBindingsPicked(store) != null;
                 store.Set("bindings", ""); SaveStore();
-                if (old) Say("Mouse and keys: " + bindings + " is an older version's key file, which this version does not read. The default bindings.ini is used; set your keys again on the Controls page.", true);
+                if (old) Say(Settings.OldBindingsSaid, true);
             }
             bindingsPath.Field.Box.Text = Settings.BindingsShown(store, opts, larp);
         }

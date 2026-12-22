@@ -5,10 +5,10 @@
 //
 // The ten of larpcity/larp PR #2586 (aptenstudio), `CS_ShadowRenderTiledMisc*` and
 // `CS_ShadowRenderTiledCascadesAlpha*`, beside MiscCB, whose kind they are: two or four console
-// waves to a group, no LDS, no `s_barrier`, and no code that moves values between lanes (no DPP
-// rows, no `v_permlanex16_b32`, `v_readlane_b32` or `v_writelane_b32`). Their wave-wide values
-// are the first lane's tile word and `s_bcnt1_i32_b64` counts of the wave's lanes, which lane
-// pairs count over both halves of a console wave.
+// waves to a group, no LDS, no group barrier, and no code that moves values between lanes (no
+// cross-lane row operations, permutes, or single-lane reads and writes). Their wave-wide values
+// are the first lane's tile word and counts of the wave's lanes in a mask, which lane pairs
+// count over both halves of a console wave.
 &[
     0x65de113e23fa4fdd, // CS_ShadowRenderTiledMisc
     0x466ec41d3f9d24c0, // CS_ShadowRenderTiledMiscPPPC

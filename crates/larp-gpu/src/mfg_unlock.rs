@@ -17,8 +17,9 @@
 //! Streamline's own maximum (`sl.dlss_g.dll`) is lifted too, between its
 //! plug-ins' load and their start ([`before_streamline_start`]), for both of
 //! the layer's Streamline paths (`crate::streamline`, `crate::skodar`). With
-//! the MFG Unlocker mod loaded (`LARP_MFG_UNLOCKER`, `crate::dlss`) nothing
-//! here is done: it changes the model itself.
+//! the MFG Unlocker mod loaded (`LARP_MFG_UNLOCKER`, `crate::dlss`), or the
+//! player's DLSS frame generation unlocker (`LARP_FG_UNLOCKER`,
+//! `crate::fg_unlocker`), nothing here is done: it changes the model itself.
 //!
 //! From CNF's larp source of 2026-12-07 (`mfg_unlock.rs`, after
 //! dashdogy/MFG-Unlocker, MIT), by way of cuddlyblanket/larp-frontier
@@ -41,6 +42,12 @@ const ORIGINAL: [u8; 2] = [0x0f, 0x84];
 /// `cmp r8d,1`, at the near `jz`'s target.
 const TARGET_BYTES: [u8; 4] = [0x41, 0x83, 0xf8, 0x01];
 const EXECUTE: u32 = 0x2000_0000;
+
+/// A third party's unlocker changes the model itself: the MFG Unlocker mod (`crate::dlss`), or the
+/// player's DLSS frame generation unlocker (`LARP_FG_UNLOCKER`, [`crate::fg_unlocker`]). One change, not two.
+fn third_party() -> bool {
+    crate::dlss::mfg_unlocker_loaded() || crate::fg_unlocker::detected().is_some()
+}
 
 /// Whether the unlock is asked for: `LARP_DLSSG_UNLOCK` (1 or on) at the start, then F10's
 /// option ([`set`]).
@@ -72,8 +79,8 @@ pub fn set(on: bool) {
 
 /// A line for the menu.
 pub fn status() -> String {
-    if crate::dlss::mfg_unlocker_loaded() {
-        return if on() { "Not used: MFG Unlocker is loaded and unlocks frame generation itself.".to_owned() } else { String::new() };
+    if third_party() {
+        return if on() { "Not used: an unlocker (the MFG Unlocker or LARP_FG_UNLOCKER's) is loaded and unlocks frame generation itself.".to_owned() } else { String::new() };
     }
     let clamp = CLAMP.load(Relaxed);
     match &*STATE.lock().unwrap_or_else(|e| e.into_inner()) {
@@ -112,7 +119,7 @@ static STATE: Mutex<Option<Patch>> = Mutex::new(None);
 /// `count` frames to generate, or 1 while the unlock is on and the model
 /// is not patched yet (it is patched here once loaded).
 pub(crate) fn allowed(count: u32) -> u32 {
-    if count <= 1 || crate::dlss::mfg_unlocker_loaded() {
+    if count <= 1 || third_party() {
         return count;
     }
     if !on() {
@@ -154,7 +161,7 @@ fn clamp_matches(w: &[u8]) -> bool {
 /// Streamline's clamp. A change in F10 later in the run has to wait for
 /// the next start.
 pub(crate) fn before_streamline_start() {
-    if !on() || crate::dlss::mfg_unlocker_loaded() {
+    if !on() || third_party() {
         return;
     }
     let name: Vec<u16> = "sl.dlss_g.dll\0".encode_utf16().collect();
@@ -205,7 +212,7 @@ pub(crate) fn after_streamline_start() {
 /// Patches the loaded model once; whether it is patched.
 pub(crate) fn ensure() -> bool {
     // MFG Unlocker changes the model itself: one change, not two.
-    if crate::dlss::mfg_unlocker_loaded() {
+    if third_party() {
         return true;
     }
     let name: Vec<u16> = "nvngx_dlssg.dll\0".encode_utf16().collect();

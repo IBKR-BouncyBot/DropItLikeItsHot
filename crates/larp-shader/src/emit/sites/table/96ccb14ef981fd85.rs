@@ -8,7 +8,7 @@
 // Own lanes: as in Quarter's body, the texture coordinates' stride (bits 5 to 8 of the
 // material record's dword +16, times 4: v76) is taken from the first lane (s11, read at
 // 0x34b8 and 0x4270 in site 0's body, 0x5f58 and 0x6d10 in site 1's) for the corner fetches
-// (`v_mad_u32_u24` at 0x34c4 and on), while the offset (v79) stays each lane's own. The
+// (the multiply-adds at 0x34c4 and on), while the offset (v79) stays each lane's own. The
 // console's walk grouped the candidates by instance, so the first lane spoke for the lanes
 // at one instance; a host ray query does not, and each lane reads its own
 // (`own_lane_check`). Where the lanes at one instance have candidates in geometries whose
@@ -19,10 +19,10 @@
 // Unrolled: after X, the loop at 0xc2f0 runs four passes (s4 0, 2, 4, 6; s4 against 8 at
 // 0xc94c), each giving two of eight cascades' values to two arrays of eight held in
 // registers, each element written by selects on whether the cascade's number is its own
-// (`s_cmp_eq_u32` of s4 or s3, `s_cselect_b32` of EXEC or 0). Walk registers among them, the
+// (a compare of the pass counter, then a select of EXEC or 0). Walk registers among them, the
 // committed instance pointer v36 and v40, v41, v43 to v47, hold the walks' values when the
 // loop starts. Taken pass by pass, each is written in every lane by the pass of its element
-// before the minima and maxima after the loop read it (0xc958 on, `ds_min_u32` at 0xca00):
+// before the minima and maxima after the loop read it (0xc958 on, the group-memory minimum at 0xca00):
 // the walks' values reach none of them.
 Entry {
     hash: 0x96cc_b14e_f981_fd85,

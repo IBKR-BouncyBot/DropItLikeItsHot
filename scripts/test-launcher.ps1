@@ -12,7 +12,7 @@ $bindings = Join-Path $repo 'crates\larp-hle\src\modules\gameinput\bindings.txt'
 $classic = Join-Path $repo 'crates\larp-hle\src\modules\gameinput\bindings-classic.txt'
 # larp's switch names (scripts\known-switches.ps1), for Further switches' check (1.4).
 $switches = Join-Path $repo 'launcher\known-switches.txt'
-$settings = Join-Path $repo 'package\data\7952987A\settings.ini'
+$settings = Join-Path $repo 'package\bin\defaults\7952987A\settings.ini'
 & $csc -nologo -platform:x64 "-out:$exe" -main:Larp.LauncherTests "-resource:$bindings,bindings.txt" "-resource:$classic,bindings-classic.txt" "-resource:$switches,known-switches.txt" "-resource:$settings,settings.ini" -r:System.dll -r:System.Drawing.dll -r:System.Windows.Forms.dll -r:System.IO.Compression.dll -r:System.IO.Compression.FileSystem.dll -r:System.Management.dll (Join-Path $repo 'launcher\*.cs') (Join-Path $repo 'launcher\tests\*.cs')
 if ($LASTEXITCODE -ne 0) { throw 'the launcher tests did not compile' }
 # The unit tests make and delete the launcher's settings folder (Store.Dir): never the player's own

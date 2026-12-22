@@ -248,35 +248,51 @@ macro_rules! once {
 /// Loads Streamline and asks for frame generation and Reflex, where it was
 /// chosen; before the host device is made. Fails soft: what is not there is
 /// logged and left off.
-/// Whether any adapter of the system is an RTX 40 or 50 card ([`crate::vendor::ada_or_blackwell`]).
-fn rtx_40_or_50() -> bool {
+/// Whether any adapter of the system is one `card` (vendor, device) says yes to.
+fn any_adapter(card: impl Fn(u32, u32) -> bool) -> bool {
     // SAFETY: plain DXGI enumeration; the factory and adapters are released when dropped.
     unsafe {
         let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return false };
-        (0..16u32).map_while(|i| factory.EnumAdapters1(i).ok()).any(|adapter| {
-            adapter.GetDesc1().is_ok_and(|d| crate::vendor::ada_or_blackwell(d.VendorId, d.DeviceId))
-        })
+        (0..16u32)
+            .map_while(|i| factory.EnumAdapters1(i).ok())
+            .any(|adapter| adapter.GetDesc1().is_ok_and(|d| card(d.VendorId, d.DeviceId)))
     }
 }
 
 /// Owner 2026-12-06: "make skodar automatic on 40/50". With the frame generator left at Automatic
 /// and frames to generate, on an RTX 40/50 card with Streamline beside the program (the package ships
 /// it), Skodar is chosen at the start; anything else stays as before. `LARP_SKODAR_AUTO=0` keeps the
-/// layer's own DLSS frame generation for Automatic.
+/// layer's own DLSS frame generation for Automatic. On an RTX 20/30 card too where the player's DLSS
+/// frame generation unlocker is asked for (`LARP_FG_UNLOCKER`, [`crate::fg_unlocker`]); where Streamline
+/// still refuses the card, [`init`] says so and FSR frame generation runs as without it.
 fn choose_automatically() {
     if !dilih_core::switch::on("LARP_SKODAR_AUTO")
         || !crate::dlssfg::automatic_with_frames()
         || crate::streamline::asked()
         || !folder().join(INTERPOSER).is_file()
-        || !rtx_40_or_50()
     {
         return;
     }
-    tracing::info!("Skodar: chosen automatically (frame generator Automatic, an RTX 40/50 card, Streamline found; LARP_SKODAR_AUTO=0 keeps the layer's own)");
+    let unlocker = crate::fg_unlocker::skodar_on_rtx_20_30();
+    let rtx_40_or_50 = any_adapter(crate::vendor::ada_or_blackwell);
+    let rtx_20_or_30 = !rtx_40_or_50 && unlocker && any_adapter(crate::vendor::turing_or_ampere);
+    if !crate::fg_unlocker::skodar_automatic(rtx_40_or_50, rtx_20_or_30, unlocker) {
+        return;
+    }
+    if rtx_40_or_50 {
+        tracing::info!("Skodar: chosen automatically (frame generator Automatic, an RTX 40/50 card, Streamline found; LARP_SKODAR_AUTO=0 keeps the layer's own)");
+    } else {
+        tracing::info!(
+            unlocker = crate::fg_unlocker::detected().unwrap_or("not seen loaded"),
+            "Skodar: chosen automatically on an RTX 20/30 card (LARP_FG_UNLOCKER; frame generator Automatic, Streamline found); FSR frame generation if Streamline refuses the card"
+        );
+    }
     crate::dlssfg::ask_generator(Some(5));
 }
 
 pub(crate) fn init() {
+    // The unlocker's backend may have loaded since the mods were (before Streamline is, here).
+    crate::fg_unlocker::look_again();
     choose_automatically();
     if !crate::dlssfg::skodar_asked() {
         let _ = MISSING.set("not chosen at the start (frame_generator = skodar in the settings, then a restart)".into());
@@ -290,7 +306,18 @@ pub(crate) fn init() {
     }
     if let Err(why) = load_and_init() {
         tracing::warn!(folder = %folder().display(), "Skodar (Streamline): {why}; its frame generation is off for this run");
+        if crate::fg_unlocker::skodar_on_rtx_20_30() {
+            let unlocker = crate::fg_unlocker::detected().unwrap_or("not seen loaded");
+            tracing::warn!(
+                unlocker,
+                "FG unlocker: Streamline still reports DLSS frame generation unsupported with LARP_FG_UNLOCKER on; \
+                 FSR frame generation runs in Skodar's place, as without the unlocker"
+            );
+            println!("FG unlocker: Streamline still says DLSS frame generation is not supported ({why}); FSR frame generation runs instead.");
+        }
         let _ = MISSING.set(why);
+    } else if let Some(unlocker) = crate::fg_unlocker::detected() {
+        tracing::info!(unlocker, "FG unlocker: Streamline took the card for DLSS frame generation (Skodar) with the unlocker loaded");
     }
 }
 

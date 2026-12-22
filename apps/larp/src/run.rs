@@ -24,12 +24,16 @@ pub fn run(
     let cfg = larp_core::Config::load()?;
     // Started without the launcher (no LARP_DATA_DIR): the data folder's saves and settings.ini made from the install's
     // data\ where they are missing, as the launcher does (larp_core::seed). The default data folder is the install's own
-    // (larp_core::config), where this does nothing; it fills the 1.4 user folder while that is still the one used. The
-    // harness and the launcher name their own.
+    // (larp_core::config), where this does nothing; it fills the 1.4 user folder while that is still the one used. Then
+    // the package's default settings.ini (defaults\ beside larp.exe: the package has no data\) where there is still
+    // none, and an empty saves folder. The harness and the launcher name their own.
     if dilih_core::env::var_os("LARP_DATA_DIR").filter(|v| !v.is_empty()).is_none()
-        && let Some(root) = std::env::current_exe().ok().as_deref().and_then(larp_core::seed::install_root)
+        && let Ok(larp) = std::env::current_exe()
+        && let (Some(root), Some(bin)) = (larp_core::seed::install_root(&larp), larp.parent())
     {
-        for line in larp_core::seed::seed_data(&root.join("data"), &cfg.data_dir) {
+        let mut said = larp_core::seed::seed_data(&root.join("data"), &cfg.data_dir);
+        said.extend(larp_core::seed::seed_defaults(&bin.join("defaults"), &cfg.data_dir));
+        for line in said {
             println!("data           {line}");
             tracing::info!("data: {line}");
         }

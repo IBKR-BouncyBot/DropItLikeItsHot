@@ -605,6 +605,13 @@ pub struct Structured {
     pub reach: Vec<Bool>,
     /// The lane's bit of each lane-mask value, by its low dword's value.
     pub masks: HashMap<Value, Bool>,
+    /// With `LARP_AMD_LIVE_QUADS`'s `leave` part only (else empty): the EXEC writes (block,
+    /// index) of a pixel program where the lanes a kill cleared from its live mask (the value
+    /// named, the low dword of [`Atom::QuadLive`]'s) leave the console's EXEC for good, the end
+    /// of whole-quad mode (`s_and exec, exec, live`): EXEC there holds only live lanes, it did
+    /// not before, and no EXEC write that can follow takes a lane outside the live mask again.
+    /// None on a cycle.
+    pub drops: HashMap<(usize, usize), Value>,
     /// Exact Wave64 pairs for checking masks at their uses.
     paired_masks: Map<Key, Bool>,
     /// Wave64 masks: low dword's value by the high dword's.
@@ -672,6 +679,12 @@ thread_local! {
     static LIVE_QUADS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
+/// Whether a pixel program's killed lanes go on with their quad here: not inside
+/// [`without_live_quads`].
+pub fn live_quads_on() -> bool {
+    LIVE_QUADS.get()
+}
+
 /// `f` with a pixel program's killed lanes leaving at the kill on their own bit, as every
 /// lane-mask branch is taken ([`Atom::QuadLive`] not made): for a program whose form with
 /// them going on with their quad does not translate.
@@ -680,6 +693,26 @@ pub fn without_live_quads<T>(f: impl FnOnce() -> T) -> T {
     let r = f();
     LIVE_QUADS.set(was);
     r
+}
+
+/// Per block of `program`: whether it lies on a cycle (it reaches itself).
+fn on_cycles(program: &Program) -> Vec<bool> {
+    let n = program.blocks.len();
+    (0..n)
+        .map(|b| {
+            let mut seen = vec![false; n];
+            let mut work: Vec<usize> = program.blocks[b].exit.successors().into_iter().collect();
+            while let Some(x) = work.pop() {
+                if x == b {
+                    return true;
+                }
+                if !std::mem::replace(&mut seen[x], true) {
+                    work.extend(program.blocks[x].exit.successors());
+                }
+            }
+            false
+        })
+        .collect()
 }
 
 /// Builds the per-lane form of `program`.
@@ -771,6 +804,8 @@ struct Lanes<'a> {
     quad_sources: HashSet<Value>,
     /// For branches: SCC of a kill ([`Atom::QuadLive`]), in place of [`Self::scc_lane`]'s.
     scc_quad: Map<Value, Bool>,
+    /// The live masks (low dwords) [`Atom::QuadLive`] was made for, in this pass.
+    quad_lives: HashSet<Value>,
 }
 
 /// A mask join taken as `value` in every lane that reaches `block`: each
@@ -854,6 +889,7 @@ impl<'a> Lanes<'a> {
             left: vec![None; blocks.len()],
             quad_sources: if LIVE_QUADS.get() { live_quad_sources(p) } else { HashSet::new() },
             scc_quad: Map::default(),
+            quad_lives: HashSet::new(),
         })
     }
 
@@ -864,6 +900,7 @@ impl<'a> Lanes<'a> {
         self.seen.clear();
         self.scc_lane.clear();
         self.scc_quad.clear();
+        self.quad_lives.clear();
         self.scc_every.clear();
         self.wave_any.fill(None);
         self.joins.clear();
@@ -1177,7 +1214,16 @@ impl<'a> Lanes<'a> {
         if !sites.is_empty() && self.b.overflow {
             return Err(TOO_LARGE);
         }
+        let mut drops = HashMap::new();
+        if crate::emit::amd_live_quads().leave {
+            let was = self.b.overflow;
+            drops = self.drops();
+            if self.b.overflow && !was {
+                return Err(TOO_LARGE);
+            }
+        }
         Ok(Structured {
+            drops,
             masks: self.masks.iter().map(|(&(lo, _), &m)| (lo, m)).collect(),
             highs: self
                 .masks
@@ -1204,6 +1250,83 @@ impl<'a> Lanes<'a> {
             guards,
             reach: cond.to_vec(),
         })
+    }
+
+    /// [`Structured::drops`]: per kill's live mask, the scalar EXEC writes outside every cycle
+    /// that leave only live lanes in EXEC, from an EXEC that held others, for good.
+    fn drops(&mut self) -> HashMap<(usize, usize), Value> {
+        let mut drops = HashMap::new();
+        if self.quad_lives.is_empty() {
+            return drops;
+        }
+        let p = self.p;
+        let cyclic = on_cycles(p);
+        let mut lives: Vec<Value> = self.quad_lives.iter().copied().collect();
+        lives.sort_unstable();
+        for v in lives {
+            let mut bits: Vec<(Key, Bool)> = self.masks.iter().filter(|(k, _)| k.0 == v).map(|(&k, &m)| (k, m)).collect();
+            bits.sort_unstable_by_key(|(k, _)| *k);
+            let Some(&(_, live)) = bits.first() else { continue };
+            for (b, block) in p.blocks.iter().enumerate().filter(|&(b, _)| !cyclic[b]) {
+                for (i, inst) in block.insts.iter().enumerate() {
+                    if !matches!(inst.fields, Fields::Sop { .. }) || inst.write(Reg::S(EXEC)).is_none() {
+                        continue;
+                    }
+                    let Some(after) = self.exec_mask(|r| inst.write(r)) else { continue };
+                    if !self.b.implies(after, live) {
+                        continue;
+                    }
+                    // (only live lanes in EXEC before it too: they left at an earlier write)
+                    if self.exec_mask(|r| inst.read(r)).is_some_and(|before| self.b.implies(before, live)) {
+                        continue;
+                    }
+                    if self.exec_kept_within(b, i, live) {
+                        drops.insert((b, i), v);
+                    }
+                }
+            }
+        }
+        drops
+    }
+
+    /// The lane's bit of the EXEC that `value` names (written or read), where known.
+    fn exec_mask(&self, value: impl Fn(Reg) -> Option<Value>) -> Option<Bool> {
+        self.key(value, EXEC).and_then(|k| self.masks.get(&k).copied())
+    }
+
+    /// Whether every EXEC write that can run after instruction `i` of block `b` (outside every
+    /// cycle) leaves only lanes of `live` in EXEC: the rest of the block and all of every block
+    /// it reaches. A `v_cmpx` only narrows EXEC; an EXEC the pass does not know, or a jump to
+    /// a computed address, answers no.
+    fn exec_kept_within(&mut self, b: usize, i: usize, live: Bool) -> bool {
+        let p = self.p;
+        let mut seen = vec![false; p.blocks.len()];
+        let mut work = vec![b];
+        let mut later: Vec<(usize, std::ops::Range<usize>)> = vec![(b, i + 1..p.blocks[b].insts.len())];
+        while let Some(n) = work.pop() {
+            if matches!(p.blocks[n].exit, Exit::Indirect) {
+                return false;
+            }
+            for s in p.blocks[n].exit.successors() {
+                if !std::mem::replace(&mut seen[s], true) {
+                    later.push((s, 0..p.blocks[s].insts.len()));
+                    work.push(s);
+                }
+            }
+        }
+        for (n, range) in later {
+            for inst in &p.blocks[n].insts[range] {
+                let writes = inst.write(Reg::S(EXEC)).is_some() || p.wave64 && inst.write(Reg::S(EXEC + 1)).is_some();
+                if !writes || inst.name().starts_with("v_cmpx_") {
+                    continue;
+                }
+                match self.exec_mask(|r| inst.write(r)) {
+                    Some(m) if self.b.implies(m, live) => {}
+                    _ => return false,
+                }
+            }
+        }
+        true
     }
 
     fn key(&self, value: impl Fn(Reg) -> Option<Value>, code: u8) -> Option<Key> {
@@ -1557,6 +1680,7 @@ impl<'a> Lanes<'a> {
                             let born = self.born(k.0);
                             let q = self.b.atom(Atom::QuadLive(k.0), born);
                             self.scc_quad.insert(scc, q);
+                            self.quad_lives.insert(k.0);
                         }
                     }
                 }

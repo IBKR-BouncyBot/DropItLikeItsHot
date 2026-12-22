@@ -7,6 +7,7 @@
 //! * [`sense`]: safe settings: the switches that break the game, and one line per value replaced.
 //! * [`live`]: switches a bench flips while the game runs (`LARP_LIVE_FILE`).
 //! * [`seed`]: the user's data folder made from the install where it lacks something.
+//! * [`ui_plane`]: the interface plane's size on a native output (`LARP_UI_PLANE`).
 
 pub mod config;
 pub mod live;
@@ -16,6 +17,7 @@ pub mod policy;
 pub mod seed;
 pub mod sense;
 pub mod switch;
+pub mod ui_plane;
 
 pub use config::Config;
 pub use policy::{PolicyError, ensure_outside_repo};

@@ -27,6 +27,7 @@ pub mod framewaits;
 pub mod waitprof;
 pub mod monitor;
 pub mod mfg_unlock;
+pub mod fg_unlocker;
 pub mod framecap;
 pub mod tonemap;
 #[cfg(feature = "aftermath")]

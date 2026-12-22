@@ -49,11 +49,12 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// `LARP_RT_BLAS_VALID` (off by default). Read once, said once when on.
+/// `LARP_RT_BLAS_VALID` (off by default), or `LARP_RT_TLAS_EXACT` ([`super::exact`], which
+/// builds on it). Read once, said once when on.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = dilih_core::switch::on("LARP_RT_BLAS_VALID");
+        let on = dilih_core::switch::on("LARP_RT_BLAS_VALID") || super::exact::on();
         if on {
             tracing::info!(
                 "host ray tracing: LARP_RT_BLAS_VALID=1: top levels name only bottom levels built when they run (else the last \
@@ -69,32 +70,45 @@ pub(crate) fn on() -> bool {
 /// (`HostList::id`).
 pub(crate) type ListKey = (usize, u64);
 
-/// A write of a structure recorded on a list: set when that list is submitted.
+/// A write of a structure recorded on a list: set when that list is submitted. With
+/// `LARP_RT_TLAS_EXACT` it also says where it was sent ([`super::exact::Sent`]).
 #[derive(Debug, Default)]
-pub(crate) struct Mark(AtomicBool, ListKey);
+pub(crate) struct Mark(AtomicBool, ListKey, OnceLock<super::exact::Sent>);
 
 impl Mark {
     /// One recorded on the list `on`, not submitted yet.
     pub(crate) fn new(on: ListKey) -> Arc<Mark> {
-        Arc::new(Mark(AtomicBool::new(false), on))
+        Arc::new(Mark(AtomicBool::new(false), on, OnceLock::new()))
     }
 
     /// One that has run (or stands for a structure known built).
     pub(crate) fn done() -> Arc<Mark> {
-        Arc::new(Mark(AtomicBool::new(true), (0, 0)))
+        Arc::new(Mark(AtomicBool::new(true), (0, 0), OnceLock::new()))
     }
 
     pub(crate) fn submitted(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 
+    /// Its list is being submitted (a step of the list): with `LARP_RT_TLAS_EXACT`, the
+    /// submission's host queue and fence are noted first.
     pub(crate) fn submit(&self) {
+        if let Some(sent) = super::exact::current() {
+            let _ = self.2.set(sent);
+        }
         self.0.store(true, Ordering::Release);
     }
 
     /// The list it was recorded on.
     pub(crate) fn on(&self) -> ListKey {
         self.1
+    }
+
+    /// Where it was sent (`LARP_RT_TLAS_EXACT`): the host queue and the fence value behind its
+    /// submission (0 while that submission is being prepared); `None` before its submission or
+    /// with the switch off.
+    pub(crate) fn sent(&self) -> Option<(usize, u64)> {
+        self.2.get().map(super::exact::Sent::at)
     }
 }
 
@@ -155,6 +169,12 @@ impl<K> Track<K> {
     /// Whether the place holds a built structure now (a submitted write there).
     pub(crate) fn built_here(&self) -> bool {
         self.submitted_here().is_some()
+    }
+
+    /// The newest submitted full write at the place, if any: the one a reader on another queue
+    /// goes behind (an older one may be overwritten by it while the reader runs).
+    pub(crate) fn built_by(&self) -> Option<Arc<Mark>> {
+        self.here.iter().rev().find(|m| m.submitted()).cloned()
     }
 
     /// Whether work recorded on the list `on` from now finds the place built: a write there
@@ -278,9 +298,14 @@ fn due(at: u64, now: u64) -> bool {
 /// Keeps `thing` (a replaced or ended top level's holds) [`HOLD_FRAMES`] frames. Takes no other
 /// lock: called under the map's.
 pub(crate) fn bury(thing: Box<dyn std::any::Any + Send>) {
+    bury_quiet(thing);
+    V[V_BURIED].fetch_add(1, Ordering::Relaxed);
+}
+
+/// [`bury`], not counted in this switch's line (`LARP_RT_TLAS_EXACT`'s kept memory).
+pub(crate) fn bury_quiet(thing: Box<dyn std::any::Any + Send>) {
     let now = crate::frame::current();
     BURIED.lock().unwrap_or_else(|e| e.into_inner()).push_back((now, thing));
-    V[V_BURIED].fetch_add(1, Ordering::Relaxed);
 }
 
 /// The things buried long enough go behind the submissions in flight (`crate::host::retire`).

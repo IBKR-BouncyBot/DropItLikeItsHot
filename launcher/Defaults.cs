@@ -1,6 +1,6 @@
 ﻿// One rule for defaults (1.4, owner: "lean to game own; unlock except known-broken"): every row's default is the
 // game's own for the console chosen (the row's Otherwise; the Ray tracing row's Auto runs each key's console default,
-// with the ray-tracing structures held at Low for now). It replaces the Low / Medium / High end tiers, the Low-end button
+// the ray-tracing structures included: Series S Low, Series X High, owner 12-12). It replaces the Low / Medium / High end tiers, the Low-end button
 // and the small-card question. A dot marks a row not at its default, each page has Reset page, and the one-time step
 // of 1.4 turns the old launcher's 30 fps cap into 60, once, saying so; every other setting of the player's carries over.
 using System;
@@ -25,7 +25,10 @@ namespace Larp
     // are: the first start's question and Settings > Graphics > Console defaults... both offer every entry, the one
     // that matches the card picked first (Series S on a laptop GPU or a card under 9.5 GB, else Series X). Each sets
     // the Console, Texture detail and Ray tracing rows and the picture keys without a row (global illumination, soft
-    // shadows; dilih also the structures and Reflex), so picking one after another leaves nothing of the first. Nothing here is a value of a known issue
+    // shadows; dilih also the structures and Reflex), so picking one after another leaves nothing of the first. The console
+    // buttons write each console's own soft shadows (High on Series S, Series X and both PlayStations; RC6, owner 12-20:
+    // "accurate to the notes", larp-research/fork-graphics-defaults.md): "default" ran larp's Low there, which only the
+    // dilih button keeps (the benches' value). Nothing here is a value of a known issue
     // (RenderMarks.Known), nor one a player's run holds back (sun and lamp shadows stay Low); the launcher tests check
     // every value against larp-game's settings.rs.
     static class ConsolePresets
@@ -45,13 +48,13 @@ namespace Larp
 
         public static readonly ConsolePreset[] All = {
             new ConsolePreset { Id = "series-s", Label = "Series S",
-                Help = "The game's own settings for the Series S: its lighter settings and smaller texture budget, Low ray-tracing structures. For laptops and cards under 9.5 GB; the System tab says whether a lower Texture detail helps this card.",
+                Help = "The game's own settings for the Series S: its lighter settings and smaller texture budget, Low ray-tracing structures, High soft shadows. For laptops and cards under 9.5 GB; the System tab says whether a lower Texture detail helps this card.",
                 Rows = new string[][] { P("console", "series-s"), P("textures", "full"), P("raytracing", "auto") },
-                Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "default") } },
+                Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "high") } },
             new ConsolePreset { Id = "series-x", Label = "Series X",
-                Help = "The game's own settings for the Series X: High ray-tracing structures, Medium global illumination, full textures.",
+                Help = "The game's own settings for the Series X: High ray-tracing structures, Medium global illumination, High soft shadows, full textures.",
                 Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto") },
-                Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "default") } },
+                Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "high") } },
             // dilih-stable's own: the settings the benches run (owner 12-13): the Series X's
             // settings with larp's Low soft shadows and the ray-tracing structures at Low, the game's own RT denoisers,
             // DLSS at Quality without sharpening or Ray Reconstruction, no frame generation. Pacing stays Off (the
@@ -66,13 +69,13 @@ namespace Larp
                     P("reflex", "default") } },
             new ConsolePreset { Id = "ps5", Label = "PlayStation 5", Help = PlayStationHelp,
                 Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "auto") },
-                Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "default") } },
+                Ini = new string[][] { P("global_illumination_quality", "default"), P("shadow_soft_shadows", "high") } },
             // Series X plus global illumination High, the structures Ultra and distant-light shadows on (the Ray tracing
-            // row's Ultra: sun and lamp shadows Low, moving shadows on). Not raised: the sun's and lamps' (Low in every
-            // preset; known issues above), soft shadows (larp's Low), textures (full is the top).
+            // row's Ultra: sun and lamp shadows Low, moving shadows on), soft shadows the console's High. Not raised: the
+            // sun's and lamps' (Low in every preset; known issues above), textures (full is the top).
             new ConsolePreset { Id = "ps5pro", Label = "PS5 Pro", Help = PlayStationHelp,
                 Rows = new string[][] { P("console", "series-x"), P("textures", "full"), P("raytracing", "ultra") },
-                Ini = new string[][] { P("global_illumination_quality", "high"), P("shadow_soft_shadows", "default") } },
+                Ini = new string[][] { P("global_illumination_quality", "high"), P("shadow_soft_shadows", "high") } },
         };
 
         public static ConsolePreset Find(string id) { return Array.Find(All, p => p.Id == id); }
@@ -337,7 +340,7 @@ namespace Larp
 
         public static Func<Store, string> NeedsCap(Opt[] opts)
         {
-            return s => Array.Exists(opts, o => o.Key == "pacing") && V(s, opts, "pacing") != "cap" ? Settings.FpsNeedsCap : null;
+            return s => Array.Exists(opts, o => o.Key == "pacing") && V(s, opts, "pacing") == "off" ? Settings.FpsNeedsCap : null;
         }
 
         public static Func<Store, string> NeedsMouse(Opt[] opts)

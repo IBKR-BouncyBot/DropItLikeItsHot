@@ -1,7 +1,9 @@
 // A data folder made from the install where it lacks something (1.4: "if they don't exist make them from the install").
 // Since the owner's 12-12 decision the data folder is the install's own data\ by default, where this does nothing; it
 // still fills a Data folder chosen elsewhere, or 1.4.0's %LOCALAPPDATA%\dilih-stable\data while that is used (Relocate),
-// from the install's data\ (an older version's saves, or the package's default settings.ini):
+// from the install's data\ (an older version's saves). The package itself has no data\ folder (#427: a tool that
+// replaced an install's data\ with the package's took the saves with it); the default settings.ini is built into the
+// launcher and is in bin\defaults\ for larp.exe, and the first start writes it where there is none:
 // - saves: when the user folder has no save files and the install's data\ has some, its files are copied in (not its
 //   temp\ folders and logs), each checked (size and SHA-256). The install's copy is left as it is.
 // - settings.ini: a title's settings.ini the user folder lacks is copied from the install's; with none there either, the
@@ -31,7 +33,7 @@ namespace Larp
         }
 
         // Whether settings.ini `ini` holds settings from before: it is there and is not the package's default one (which
-        // every install's data\ has since the data folder is the install's again: a fresh install is still asked).
+        // the first start, or an older package, put there: a fresh install is still asked).
         public static bool FromBefore(string ini)
         {
             if (!File.Exists(ini)) return false;
@@ -100,6 +102,10 @@ namespace Larp
                 }
                 catch (Exception e) { r.Error = e.Message; }
             }
+            // The saves folder, empty when missing (the package has no data\: the first start makes it all).
+            if (defaultIni != null)
+                try { Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(own), "saves")); }
+                catch (Exception e) { r.Error = e.Message; }
             if (r.Error != null) r.Lines.Add("Not everything could be copied into " + to + ": " + r.Error);
             return r;
         }

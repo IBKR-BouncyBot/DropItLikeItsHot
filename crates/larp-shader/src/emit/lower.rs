@@ -88,6 +88,10 @@ mod roots;
 /// buffers, a child module likewise.
 #[path = "lower/tableroots.rs"]
 mod tableroots;
+/// `LARP_GLC_COHERENT`: views reached with `glc` or `dlc` declared globally coherent, a child
+/// module likewise.
+#[path = "lower/coherent.rs"]
+pub(super) mod coherent;
 #[cfg(test)]
 #[path = "binding_tests.rs"]
 mod binding_tests;
@@ -484,6 +488,8 @@ struct Lower<'a> {
     samplers: Vec<[u32; 4]>,
     descriptors: HashMap<(Site, bool), &'a Source>,
     scalar: HashMap<Site, Address>,
+    /// `LARP_GLC_COHERENT`: the views reached with `glc` or `dlc`, and those marked.
+    coherent: coherent::Coherent,
     /// `LARP_CS_CONST_ROOTS`: the constant views read through root constant buffers, by table
     /// place ([`roots::select`]), and what the entry block made for each by register.
     const_roots: BTreeMap<(u8, u32), super::ConstRoot>,
@@ -1223,6 +1229,56 @@ thread_local! {
     static LIVE_QUADS: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
 
+thread_local! {
+    /// On inside [`with_live_lane_heap`].
+    static LIVE_LANE_HEAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Inside it: a heap index was read from the first live lane, and a `discard` was made.
+    static LIVE_LANE_MADE: std::cell::Cell<[bool; 2]> = const { std::cell::Cell::new([false; 2]) };
+}
+
+/// Whether a pixel program's heap index read for the wave (`LARP_HEAP_FIRST_LANE`) is read
+/// from the first lane that is no helper (`shader::Shader::live_lane_index`): inside
+/// [`with_live_lane_heap`] (`LARP_AMD_LIVE_QUADS`'s `heap` part, a program with a live-quad
+/// kill), in the form whose killed lanes go on with their quad.
+///
+/// Why: AMD's compiler (`amdxc64`, an outside fork's RX 6800 with Radeon GPU Detective) kept
+/// such an index, one value for the wave, in a per-lane register written in a branch run in
+/// exact mode, and read it back after the join, in whole-quad mode, from the first lane of
+/// EXEC: a helper lane that never ran the branch gave its stale register as the view slot, a
+/// page fault past every allocation (the device losses `LARP_NO_LIVE_QUADS` takes programs
+/// out of that form for, #286).
+pub(super) fn live_lane_heap() -> bool {
+    LIVE_LANE_HEAP.get() && crate::structure::live_quads_on()
+}
+
+/// Notes that a heap index was read from the first live lane (`true`) or a `discard` was made
+/// (`false`), for [`with_live_lane_heap`].
+pub(super) fn live_lane_made(read: bool) {
+    if LIVE_LANE_HEAP.get() {
+        LIVE_LANE_MADE.with(|m| {
+            let mut was = m.get();
+            was[usize::from(!read)] = true;
+            m.set(was);
+        });
+    }
+}
+
+/// `f` (a translation) with [`live_lane_heap`] on; also whether it read a heap index so and
+/// whether it made a `discard`. The setting before is back when `f` returns or unwinds.
+pub(super) fn with_live_lane_heap<T>(f: impl FnOnce() -> T) -> (T, bool, bool) {
+    struct Restore(bool, [bool; 2]);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LIVE_LANE_HEAP.set(self.0);
+            LIVE_LANE_MADE.set(self.1);
+        }
+    }
+    let _restore = Restore(LIVE_LANE_HEAP.replace(true), LIVE_LANE_MADE.replace([false; 2]));
+    let r = f();
+    let [read, discards] = LIVE_LANE_MADE.get();
+    (r, read, discards)
+}
+
 /// The kills of the lowerings on this thread since the last call whose branch a lane takes
 /// by its quad ([`Lower::quad_live`]): those whose quads with no live lane leave there, and
 /// those whose lanes all go on (the kill sits where a quad's lanes may be apart).
@@ -1422,6 +1478,10 @@ mod lane_uniform_tests {
 #[cfg(test)]
 #[path = "user_zero_tests.rs"]
 mod user_zero_tests;
+
+#[cfg(test)]
+#[path = "amd_live_quads_tests.rs"]
+mod amd_live_quads_tests;
 
 #[cfg(test)]
 #[path = "fastfp_tests.rs"]
@@ -2232,6 +2292,8 @@ impl<'a> Lower<'a> {
             Some((_, false, all)) if !LOCAL_WAVES.get() && MADE.get() => super::made::find(p, x.st, all),
             _ => Default::default(),
         };
+        let scalar: HashMap<Site, Address> = x.res.scalar.iter().copied().collect();
+        let coherent = coherent::Coherent::of(x, &scalar, super::glc_coherent());
         Lower {
             s,
             x,
@@ -2267,7 +2329,8 @@ impl<'a> Lower<'a> {
                 .iter()
                 .map(|d| ((d.site, d.role == Role::Sampler), &d.source))
                 .collect(),
-            scalar: x.res.scalar.iter().copied().collect(),
+            scalar,
+            coherent,
             const_roots: roots::select(x, roots::CONST_ROOTS_CAP.get().unwrap_or(0))
                 .into_iter()
                 .map(|r| ((r.table, r.entry), r))
@@ -3173,6 +3236,10 @@ impl<'a> Lower<'a> {
             self.mode16 = self.round16[b];
             while i < p.blocks[b].insts.len() {
                 self.inst(b, i)?;
+                // (`LARP_AMD_LIVE_QUADS`'s `leave` part: the end of whole-quad mode)
+                if let Some(&v) = self.x.st.drops.get(&(b, i)) {
+                    self.leave_killed(v).map_err(|w| unsupported(p.blocks[b].insts[i].machine.offset, w))?;
+                }
                 self.mode16 = round16_after(&p.blocks[b].insts[i], self.mode16);
                 if let Some(end) = self.sections.get(&b).and_then(|s| s.get(&i)).map(|s| s.end) {
                     self.close_span();
@@ -3237,6 +3304,7 @@ impl<'a> Lower<'a> {
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
         let wave_size = self.s.wave_size;
+        self.publish_coherent();
         #[cfg(test)]
         let user_rows = self.user_data.map_or_else(Vec::new, |h| self.s.m.cbuffer_rows(h));
         #[cfg(all(test, windows))]
@@ -3880,7 +3948,8 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         let base = self.host_word(RootType::Other(USER_MEMORY_BASE), 0, 0);
         let slot = self.s.m.bin(c, Bin::Add, base, copy);
-        let h = self.s.heap_handle(c, slot, false, true, (11 | 0x1000, 0));
+        let props = self.coherent_memory((11 | 0x1000, 0));
+        let h = self.s.heap_handle(c, slot, false, true, props);
         let k64k = k(self, Self::MEMORY_PAGE_BYTES - 1);
         let within = self.s.m.bin(c, Bin::And, lo, k64k);
         let byte = self.s.m.bin(c, Bin::Add, start, within);
@@ -6465,9 +6534,46 @@ impl<'a> Lower<'a> {
         }
         let z = self.s.m.i32(0);
         let q = self.s.m.cmp(c, pred::NE, any, z);
+        if super::amd_live_quads().demote {
+            // `LARP_AMD_LIVE_QUADS`'s `demote` part: a killed lane is a helper from here, as
+            // on the console from the kill to the end of whole-quad mode (in EXEC for its
+            // quad's derivatives, out of the live mask). `discard` demotes it, after the
+            // quad's reads above: its derivatives stay its quad's, but no wave operation
+            // takes it (the heap index read for the wave, ballots) and it stores nothing.
+            let dead = self.s.m.cmp(c, pred::EQ, own, z);
+            self.s.op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[dead]);
+        }
         LIVE_QUADS.with(|n| n.set([n.get()[0] + 1, n.get()[1]]));
         self.quad_live.insert(v, q);
         Ok(q)
+    }
+
+    /// `LARP_AMD_LIVE_QUADS`'s `leave` part: at an EXEC write where the lanes the kill of live
+    /// mask `v` cleared leave the console's EXEC for good ([`crate::structure::Structured::drops`],
+    /// the end of whole-quad mode), such a lane leaves (`discard`, `ret`), as it does at the
+    /// kill in the form whose killed lanes leave there.
+    ///
+    /// Past the kill the killed lanes of a quad with a live lane go on ([`Self::quad_live`]);
+    /// the console keeps them in EXEC only until `s_and exec, exec, live`, and runs nothing in
+    /// them after it. Here they ran on to the export, whose `discard` drops them, through
+    /// every load, sample and wave operation with registers the console never wrote for them.
+    /// Only where the kill's branch was lowered here (in the live-quad form).
+    fn leave_killed(&mut self, v: Value) -> Result<(), Why> {
+        if !self.s.pixel || !(self.quad_live.contains_key(&v) || self.quad_live_on.contains(&v)) {
+            return Ok(());
+        }
+        let Some(&live) = self.x.st.masks.get(&v) else { return Ok(()) };
+        // (before the lane's bit is asked: a span's join is where the lane is again)
+        self.close_span();
+        let c = self.cur;
+        let own = self.boolean(live, c)?;
+        let (on, leave) = (self.s.m.new_block(), self.s.m.new_block());
+        let t = self.s.m.bool(true);
+        self.s.op(leave, "discard", Attr::NoUnwind, self.s.t.void, 82, &[t]);
+        self.s.m.terminate(leave, Term::Ret);
+        self.s.m.terminate(c, Term::CondBr(own, on, leave));
+        self.cur = on;
+        Ok(())
     }
 
     /// [from larp/main 9d5ce7a8] `v_readfirstlane_b32`'s result `first` of `own` in a pixel
@@ -9201,6 +9307,8 @@ impl<'a> Lower<'a> {
         sampler: bool,
         props: (u32, u32),
     ) -> Result<V, Why> {
+        // (`LARP_GLC_COHERENT`: a UAV of a view reached with `glc` or `dlc`, globally coherent)
+        let props = self.coherent_props(src, sampler, props);
         match src {
             Source::Loaded { load, first } => {
                 let key = (self.cur, *load, *first, sampler, props);
@@ -9273,7 +9381,8 @@ impl<'a> Lower<'a> {
                     // accesses reach here as raw ones at index times the
                     // entry's stride (`buffer`).
                     (RootType::Descriptor, Some(ResourceType::Uav), 11 | 0x100b) => {
-                        Ok(self.s.root_uav_handle(rp.slot))
+                        let coherent = self.coherent_root(src);
+                        Ok(self.s.root_uav_handle_as(rp.slot, coherent))
                     }
                     (RootType::Descriptor, Some(ResourceType::Srv), 0x100b) => {
                         Err("a write through a root SRV")
