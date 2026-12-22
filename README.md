@@ -471,6 +471,11 @@ ray-tracing switches, the ports from other larp forks and the tester package are
 **[docs/SWITCHES.md](docs/SWITCHES.md)**. Put a switch in Settings > Advanced > **Further switches**, one
 `NAME=value` a line (the `LARP_` prefix is optional). Test switches are off by default; some need Developer mode.
 
+To test the RC8 stability changes, add `LARP_RC8_STABILITY=1` and restart. F10 will save GI changes
+for the next launch. Above 3840 pixels wide or 2160 high, the same applies to ambient lighting and
+render scaling, including the upscaler and its mode. This also enables temporary GPU heap retries
+and a guard against repeated long Reflex sleeps. Remove the switch and restart to restore the defaults.
+
 Also in docs/: [asset-policy.md](docs/asset-policy.md) (what the repository may hold) and
 [vendor-support.md](docs/vendor-support.md) (AMD, NVIDIA and Intel cards; AMD and Intel processors).
 
