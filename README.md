@@ -270,6 +270,13 @@ the other. Launcher settings live in `%LOCALAPPDATA%\dilih-stable\launcher\launc
 | Ray tracing | **Auto** (the default) | The console's own (structures Low on Series S, High on Series X). |
 | HDR | HDR10 when Windows' HDR is on | Then pick a tone mapper (Settings > Graphics > HDR tone mapper, or F10 > Display): RenoDRT, ACES, DICE, Reinhard or the game's curve (off by default). |
 
+**DLAA on large displays.** Check **Upscaler quality** for the render size, including any cap.
+To try larger DLAA inputs on Series X with DLSS or DLSS Ray Reconstruction, add
+`LARP_NATIVE_5K=1` under **Settings > Advanced > Further switches** before Play. This
+experiment allows native 5120x2880 and wider formats such as 7680x2160. It uses
+more memory at high resolutions. Some sizes, including 8K, still need upscaling.
+See [Resolutions](docs/SWITCHES.md#resolutions) for the limits and how to verify the result.
+
 More frame generation. The frame generators are **Skodar** (DLSS frame generation through NVIDIA Streamline, which
 shows and paces the frames; the default where the card runs it), **DLSS** (DLSS frame generation shown and paced by
 larp, or through Streamline with the Frame gen. backend row), **FSR**, **MVFG** and **Ditto**. Only what the card

@@ -4652,6 +4652,14 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        let asked = [x, y, z];
+        let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
+        let base_word = group_base(p);
+        if crate::indirect::native_5k() && !dispatch_fits([x, y, z], base_word.is_some()) {
+            once!(x, y, z, pipeline = %p.name, "LARP_NATIVE_5K: dropped an oversized dispatch that cannot be split");
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         // (`LARP_OWN_DENOISER`) the image the title's last program writes, copied before it runs.
         if crate::denoise::active() && crate::denoise::before_dispatch(list, p, || self.record_views(p, true)) {
             self.after_foreign(list);
@@ -4663,8 +4671,6 @@ impl State {
         if let Some(trace) = crate::rrspec::trace_of(p) {
             crate::rrspec::traced(trace, &self.record_views(p, true));
         }
-        let asked = [x, y, z];
-        let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
         crate::cardzones::dispatched(list, [x, y, z]);
         #[cfg(feature = "diagnostics")]
         if threads {
@@ -4677,7 +4683,7 @@ impl State {
         self.note_program(list, "dispatch");
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
-        match group_base(p) {
+        match base_word {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
                 // SAFETY: an open list with everything set; the parameter
@@ -4687,7 +4693,7 @@ impl State {
                     while base < x {
                         list.list.SetComputeRoot32BitConstant(param, base, dword);
                         list.list.Dispatch((x - base).min(crate::indirect::PART), y, z);
-                        base += crate::indirect::PART;
+                        base += (x - base).min(crate::indirect::PART);
                     }
                     list.list.SetComputeRoot32BitConstant(param, 0, dword);
                 }
@@ -7635,17 +7641,30 @@ impl State {
         // which may have more groups than the host runs in one dimension:
         // in parts if its program's record can pass that
         // (`crate::indirect::bounded` says no), else as the title made it.
-        let based = if kind == DISPATCH && max == 1 && count.is_none() {
+        let extended = kind == DISPATCH && crate::indirect::native_5k();
+        let based = if kind == DISPATCH && max == 1 && (count.is_none() || extended) {
             group_base(p)
         } else {
             None
         };
+        // A missing root word or a multi-record signature precludes
+        // rebasing. Still bound known long records on the card.
+        let clamp_only = extended && based.is_none() && p.stages.first()
+            .is_some_and(|s| crate::indirect::bounded(&s.shader.hash).is_none());
+        if clamp_only {
+            once!(pipeline = %p.name, "LARP_NATIVE_5K: clamping an indirect pass that cannot be split, some groups may be missing");
+        }
         let exempt = based
             .and(p.stages.first())
             .and_then(|stage| crate::indirect::bounded(stage.shader.hash.as_str()));
         let parts = based
             .filter(|_| exempt.is_none())
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
+        if based.is_some() && exempt.is_none() && parts.is_none() && extended {
+            // Do not fall back to executing a potentially oversized dispatch.
+            why("no host signature for split dispatch");
+            return dropped("no host command signature for split dispatch");
+        }
         let (bounded, at) = {
             self.refreshes.refresh(list, &args, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
@@ -7665,12 +7684,14 @@ impl State {
             // records into a place of a scratch buffer.
             // (After a refused program's dispatch was dropped, every record is clamped:
             // `crate::indirect::guard`.)
-            let guarded = parts.is_none() && crate::indirect::guarded();
+            let guarded = parts.is_none() && (clamp_only || crate::indirect::guarded());
             let unclamped = parts.is_none() && !guarded;
+            let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
             let bounded = if parts.is_some() {
-                crate::indirect::bound_split(list, (&args.buffer, offset))
+                // A counted single dispatch is sampled by the clamp once.
+                // A zero count makes every part empty.
+                crate::indirect::bound_split(list, (&args.buffer, offset), count)
             } else if guarded {
-                let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 crate::indirect::bound(list, (&args.buffer, offset), count, (kind, stride, max))
             } else {
                 Some((args.buffer.clone(), offset))
@@ -7771,7 +7792,8 @@ impl State {
         unsafe {
             if let Some(((param, dword), signature)) = &parts {
                 // (`LARP_INDIRECT_SPLIT=1`: only the parts the title's size needs; Atlas v1.9 C53.)
-                let n = p.stages.first().map_or(crate::indirect::SPLIT, |s| crate::indirect::parts_of(s.shader.hash.as_str()));
+                let hash = p.stages.first().map_or("", |s| s.shader.hash.as_str());
+                let n = crate::indirect::parts_of(hash);
                 for part in 0..n {
                     list.list.SetComputeRoot32BitConstant(*param, part * crate::indirect::PART, *dword);
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
@@ -7847,6 +7869,12 @@ fn groups_of(p: &HostPipeline, threads: [u32; 3]) -> [u32; 3] {
         return threads;
     };
     std::array::from_fn(|d| threads[d].div_ceil(group[d]))
+}
+
+// Only the x dimension can be split using the program's group-base word.
+fn dispatch_fits([x, y, z]: [u32; 3], can_split: bool) -> bool {
+    use crate::indirect::PART;
+    (x <= PART || can_split) && y <= PART && z <= PART
 }
 
 /// Diagnostics: indirect dispatches of programs with a group base executed
@@ -8498,6 +8526,16 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
 #[cfg(test)]
 mod table_list_guard_tests {
     use super::{names_the_same, sized_for, vertices_fit};
+
+    #[test]
+    fn extended_dispatch_requires_a_group_base_past_the_host_limit() {
+        use super::dispatch_fits;
+        assert!(dispatch_fits([65535, 1, 1], false));
+        assert!(!dispatch_fits([65536, 1, 1], false));
+        assert!(dispatch_fits([460800, 1, 1], true));
+        assert!(!dispatch_fits([1, 65536, 1], true));
+        assert!(!dispatch_fits([1, 1, 65536], true));
+    }
 
     #[test]
     fn rectangles_vertices_fit_refuses_wrapping_range() {

@@ -527,6 +527,96 @@ namespace Larp
             Same("extra sizes: shapes", Settings.Shape("3840x1200") + "," + Settings.Shape("3840x1080") + "," + Settings.Shape("5760x1080") + "," + Settings.Shape("7680x1440") + "," + Settings.Shape("1280x800"), "32:10,32:9,48:9,48:9,16:10");
         }
 
+        // Compare the stock and extended previews on the 16-pixel render grid.
+        static void RenderSizeLabels()
+        {
+            Opt[] opts = Settings.Options(true);
+            Opt mode = Array.Find(opts, o => o.Key == "upscaler_mode");
+            Store trial = Stored("extra", "LARP_NATIVE_5K=1");
+            Same("DLAA preview with default selectors", mode.Of(trial) + " " + mode.NamesFor(trial)[0],
+                "performance " + Settings.QualityNames(Settings.Own(), true)[0]);
+            Same("stock Auto", mode.NamesFor(new Store())[0], Settings.QualityNames(Settings.Own())[0]);
+
+            // Output, stock DLAA and extended DLAA. A null third field means the stock label is unchanged.
+            string[,] sizes = {
+                { "7680x4320", "(capped) 50% · 3840x2160", "(capped) 71% · 5440x3056" },
+                { "7680x2160", "(capped) 50% · 3840x1088", "100% · 7680x2160" },
+                { "5120x2880", "(capped) 75% · 3840x2160", "100% · 5120x2880" },
+                { "5120x2160", "(capped) 75% · 3840x1616", "100% · 5120x2160" },
+                { "3840x2400", "(capped) 95% · 3648x2288", "100% · 3840x2400" },
+                { "3840x2160", "100% · 3840x2160", null },
+                { "5120x1440", "(capped) 75% · 3840x1088", "100% · 5120x1440" },
+                { "3840x1600", "100% · 3840x1600", null },
+                { "3440x1440", "100% · 3440x1440", null },
+                { "2560x1600", "100% · 2560x1600", null },
+                { "3840x1080", "100% · 3840x1072", null },
+                { "2560x1440", "100% · 2560x1440", null },
+                { "2560x1080", "100% · 2560x1072", null },
+                { "1920x1200", "100% · 1920x1200", null },
+                { "1920x1080", "100% · 1920x1072", null },
+                { "1664x936",  "100% · 1664x928", null },
+                { "1280x720",  "100% · 1280x720", null },
+                { "7680x1440", "(capped) 50% · 3840x720", "100% · 7680x1440" },
+                { "5760x1080", "(capped) 67% · 3840x720", "100% · 5760x1072" },
+                { "3840x1200", "100% · 3840x1200", null },
+                { "3200x2000", "100% · 3200x2000", null },
+                { "3200x1800", "100% · 3200x1792", null },
+                { "2880x1800", "100% · 2880x1792", null },
+                { "1280x800",  "100% · 1280x800", null }
+            };
+            HashSet<string> checkedSizes = new HashSet<string>();
+            for (int i = 0; i < sizes.GetLength(0); i++)
+            {
+                string size = sizes[i, 0];
+                checkedSizes.Add(size);
+                trial.Set("resolution", size);
+                string[] stock = mode.NamesFor(Stored("resolution", size)), extended = mode.NamesFor(trial);
+                Same(size + " stock", stock[0], "DLAA " + sizes[i, 1]);
+                Same(size + " extended", extended[0], "DLAA " + (sizes[i, 2] ?? sizes[i, 1]));
+                for (int n = 1; n < stock.Length; n++) Same(size + " " + mode.Values[n], extended[n], stock[n]);
+            }
+            Same("checked all standard and extra sizes", checkedSizes.SetEquals(Settings.ResolutionSizes(new string[0], true)).ToString(), "True");
+
+            Same("Balanced rounds with the renderer's scale", Settings.QualityNames("3200x2000")[3], "Balanced 58% · 1856x1152");
+            trial.Set("resolution", "16384x2016");
+            Same("custom width limit", mode.NamesFor(trial)[0], "DLAA (capped) 50% · 8192x1008");
+            trial.Set("resolution", "8192x2048");
+            Same("one tile over the limit", mode.NamesFor(trial)[0], "DLAA (capped) 99.5% · 8144x2032");
+            trial.Set("resolution", "8200x1440");
+            Same("just over the width limit", mode.NamesFor(trial)[0], "DLAA (capped) 99.9% · 8192x1440");
+            Same("8K Quality", Settings.QualityNames("7680x4320")[2], "Quality (capped) 50% · 3840x2160");
+            Same("8K Performance", Settings.QualityNames("7680x4320")[4], "Performance 50% · 3840x2160");
+
+            trial.Set("resolution", "5120x2880");
+            trial.Set("upscaler_mode", "dlaa");
+            trial.Set("rr", "on");
+            string[] fiveK = mode.NamesFor(trial);
+            Same("DLSS with Ray Reconstruction", fiveK[0], "DLAA 100% · 5120x2880");
+            Same("5K Ultra quality", fiveK[1], "Ultra quality (capped) 75% · 3840x2160");
+            Same("5K Quality", fiveK[2], "Quality 67% · 3408x1920");
+            const string capped = "DLAA (capped) 75% · 3840x2160";
+            trial.Set("console", "series-s");
+            Same("Series S remains capped", mode.NamesFor(trial)[0], capped);
+            trial.Set("console", "series-x");
+            foreach (string up in new string[] { "fsr", "dittosr", "off" })
+            {
+                trial.Set("upscaler", up);
+                Same(up + " remains capped", mode.NamesFor(trial)[0], capped);
+            }
+            trial.Set("upscaler", "dlss");
+            Coherent.Notes(opts, "AMD Radeon RX 7900 XTX", 24, false);
+            Same("DLSS falling back to FSR", mode.NamesFor(trial)[0], capped);
+            Coherent.Notes(opts, "NVIDIA GeForce RTX 5090", 32, false);
+            Same("DLSS capable again", mode.NamesFor(trial)[0], fiveK[0]);
+            trial.Set("extra", "NATIVE_5K=1\nLARP_NATIVE_5K=0");
+            Same("last switch wins", mode.NamesFor(trial)[0], capped);
+            trial.Set("extra", "NATIVE_5K=off");
+            Same("explicit opt-out", mode.NamesFor(trial)[0], capped);
+            trial.Set("extra", "NATIVE_5K=1");
+            Same("short switch", mode.NamesFor(trial)[0], fiveK[0]);
+            Same("Play receives the switch", Env(trial, opts).Contains("LARP_NATIVE_5K=1").ToString(), "True");
+        }
+
         static int Main(string[] args)
         {
             // LARP_EXTRA_RESOLUTIONS from the shell that runs the tests would change the Resolution row and Play's variables.
@@ -813,7 +903,7 @@ namespace Larp
             Same("resolution's list: auto first, custom last, each once", res.Values[0] + " " + res.Values[res.Values.Length - 1] + " " + (new HashSet<string>(res.Values).Count == res.Values.Length), "auto custom True");
             ExtraResolutionPresets();
             Same("custom's name", res.NamesFor(Stored("resolution", "3200x1800"))[res.Values.Length - 1] + " / " + res.NamesFor(new Store())[res.Values.Length - 1], "Custom: 3200x1800 / Custom size...");
-            Same("quality names, auto", Settings.QualityNames("auto")[0].StartsWith("DLAA 100% · ").ToString(), "True");
+            RenderSizeLabels();
             Same("shapes", Settings.Shape("2560x1440") + "," + Settings.Shape("3440x1440") + "," + Settings.Shape("2560x1080") + "," + Settings.Shape("5120x1440"), ",21:9,21:9,32:9");
             // The rows the F10 menu has are never given as variables (a variable fixes them there).
             Same("env, F10's rows", Env(Stored("upscaler", "fsr", "upscaler_mode", "dlaa", "framegen", "4x", "fps", "30", "textures", "2 levels down", "sharpening", "0.5", "framegen_by", "fsr", "exposure", "+1.0", "first_person", "on", "hud_scale", "150%", "hud_placement", "screen edges"), opts),

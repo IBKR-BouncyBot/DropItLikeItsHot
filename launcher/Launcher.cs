@@ -523,39 +523,53 @@ namespace Larp
 
     static class Settings
     {
-        // Upscaler quality's names for an output size: the share, and the render size larp makes of it
-        // (crates\larp-gpu\src\dlss.rs render_size: each side to the nearest 16 pixels, not above the output).
-        // A share past MostRenderScale is held there, as larp holds it, and named "(capped)" (#448).
-        public static string[] QualityNames(string resolution)
+        // Preview the input to the upscaler. Only DLAA can use the extended tile grid.
+        public static string[] QualityNames(string resolution, bool extendedDlaa = false)
         {
-            resolution = Resolved(resolution);
-            string[] names = { "DLAA", "Ultra quality", "Quality", "Balanced", "Performance", "Ultra performance" };
-            double[] scales = { 1, 0.77, 2.0 / 3, 0.58, 0.5, 1.0 / 3 };
-            string[] side = resolution.Split('x');
+            string[] side = Resolved(resolution).Split('x');
             int width = int.Parse(side[0]), height = int.Parse(side[1]);
+            string[] names = { "DLAA", "Ultra quality", "Quality", "Balanced", "Performance", "Ultra performance" };
+            // The renderer reads the selected scale as an f32 before converting it to f64.
+            float[] scales = { 1, 0.77f, 2.0f / 3, 0.58f, 0.5f, 1.0f / 3 };
             double most = MostRenderScale(width, height);
             for (int n = 0; n < names.Length; n++)
             {
-                bool capped = scales[n] > most + 1e-9;
-                double scale = capped ? most : scales[n];
-                List<string> sides = new List<string>();
-                foreach (string s in side)
-                    sides.Add((Math.Max(1, Math.Min((int)Math.Floor(int.Parse(s) * scale / 16 + 0.5), int.Parse(s) / 16)) * 16).ToString());
-                names[n] += string.Format("{0} {1:0}% · {2}", capped ? " (capped)" : "", scale * 100, string.Join("x", sides.ToArray()));
+                double limit = n == 0 && extendedDlaa ? MostRenderScale(width, height, true) : most;
+                double scale = Math.Min(scales[n], limit);
+                bool capped = scales[n] > scale + 1e-6;
+                // Keep 99.5% distinct from a full-sized picture at the tile limit.
+                string percent = (scale * 100).ToString(capped && scale >= 0.995 ? "0.0" : "0", System.Globalization.CultureInfo.InvariantCulture);
+                names[n] += string.Format("{0} {1}% · {2}x{3}", capped ? " (capped)" : "", percent, RenderSide(width, scale), RenderSide(height, scale));
             }
             return names;
         }
 
-        // The largest render share larp uses for an output (crates\larp-gpu\src\dlss.rs most_render_scale, #228):
-        // the render size at most 3840 wide and at most 32,767 tiles of 16x16 (4K's width and pixels), so
-        // 5120x2880 and 5120x2160 at 75%, 7680x4320 at 50%; 1.0 up to 4K.
-        public static double MostRenderScale(int width, int height)
+        // Match most_render_scale and ExtendedDlaa::plan in crates/larp-gpu/src/dlss.rs.
+        // The stock limit is 3840 pixels wide and 32,767 tiles. Extended DLAA has
+        // nine bits for the column and eight for the row, with at most 65,535 tiles.
+        public static double MostRenderScale(int width, int height, bool extended = false)
         {
-            const double MostWidth = 3840, Grid = 16, MostTiles = 4.0 * 65535 / 8;
-            double scale = Math.Min(1.0, MostWidth / Math.Max(1, width));
-            while (scale > 0.1 && Math.Ceiling(width * scale / Grid) * Math.Ceiling(height * scale / Grid) > MostTiles)
+            int mostTiles = extended ? 65535 : 4 * 65535 / 8;
+            double scale = Math.Min(1.0, (extended ? 8192.0 : 3840.0) / Math.Max(1, width));
+            if (extended) scale = Math.Min(scale, 4096.0 / Math.Max(1, height));
+            while (scale > 0.1 && Math.Ceiling(width * scale / 16) * Math.Ceiling(height * scale / 16) > mostTiles)
                 scale -= 0.005;
             return scale;
+        }
+
+        static int RenderSide(int output, double scale)
+        {
+            int tiles = (int)Math.Floor(output * scale / 16 + 0.5);
+            return 16 * Math.Max(1, Math.Min(tiles, output / 16));
+        }
+
+        // Ray Reconstruction uses the DLSS row too. A known fallback to FSR retains the stock limit.
+        public static void SetQualityNames(Opt[] opts, bool supportsDlss)
+        {
+            Opt mode = Array.Find(opts, o => o.Key == "upscaler_mode");
+            mode.NamesFor = s => QualityNames(Value(s, opts, "resolution"), supportsDlss
+                && Value(s, opts, "console") == "series-x" && Value(s, opts, "upscaler") == "dlss"
+                && FurtherOn(s, "LARP_NATIVE_5K") == true);
         }
 
         // "16:10", "21:9", "32:10", "32:9" or "48:9" for a size not 16:9, null for 16:9.
@@ -686,7 +700,7 @@ namespace Larp
 
             // ---- the rows, each on its page (Group). This order is the order of settings.ini's lines: keep it ----
             Opt resolution = new Opt(Group.Display, "resolution", "Resolution", "auto", sizes.ToArray(), sizeNames.ToArray(),
-                "The game's output size: its window and everything sized from it. Auto, the default, is the main display's size. Any size from 1280x720 to 8K works (Custom: type one); odd sides are rounded down to a multiple of 8, and a 4:3 or 5:4 size is shown as 16:9 with bars. The game takes it at its start: a change (here or in F10) is used at the next Play. A 21:9 or 32:9 size is for an ultrawide monitor with Borderless fullscreen; the HUD stays a centered 16:9 (the HUD rows below move the radar). Above 4K the game renders at most 4K's pixels and the upscaler fills the rest." + f10)
+                "The game's output size: its window and everything sized from it. Auto, the default, is the main display's size. Any size from 1280x720 to 8K works (Custom: type one); odd sides are rounded down to a multiple of 8, and a 4:3 or 5:4 size is shown as 16:9 with bars. The game takes it at its start: a change (here or in F10) is used at the next Play. A 21:9 or 32:9 size is for an ultrawide monitor with Borderless fullscreen; the HUD stays a centered 16:9 (the HUD rows below move the radar). Check Upscaler quality for the render size. By default, the game caps it at 4K even on larger displays." + f10)
                 { Ini = "resolution", Takes = v => v != null && FitSize(v) == v, Custom = AskSize,
                   Tags = sizes.ConvertAll(v => v == "auto" || v == "custom" ? null : v != own ? Shape(v) : Shape(v) == null ? "this display" : Shape(v) + ", this display").ToArray() };
             resolution.NamesFor = s => { string[] n = (string[])sizeNames.ToArray(); if (Array.IndexOf(sizes.ToArray(), resolution.Of(s)) < 0) n[n.Length - 1] = "Custom: " + resolution.Of(s); return n; };
@@ -732,9 +746,9 @@ namespace Larp
                   Notes = new string[] { "The driver's choice.", "NVIDIA's model D.", "NVIDIA's model E.", "NVIDIA's model F." } });
             list.Add(new Opt(Group.Upscaling, "upscaler_mode", "Upscaler quality", "performance",
                 new string[] { "dlaa", "ultra quality", "quality", "balanced", "performance", "ultra performance" }, QualityNames("2560x1440"),
-                "The render size while DLSS or FSR upscales, each side as a part of the output's (shown for the Resolution chosen). A smaller scene is less work for the card; where the processor is the limit it changes nothing." + f10)
-                { Ini = "upscaler_mode", NamesFor = s => QualityNames(resolution.Of(s)),
-                  Notes = new string[] { "The full size, anti-aliasing only: sharpest, heaviest.", "Between DLAA and Quality.", "Sharper, more work for the card.", "Between Quality and Performance.", "Less work for the card.", "The softest picture, the least work." } });
+                "The percentage and size show the input to DLSS or FSR. When capped, lighting and tile limits reduce the render size even for DLAA. The output resolution stays the same." + f10)
+                { Ini = "upscaler_mode",
+                  Notes = new string[] { "Uses the largest supported render size.", "May match DLAA when capped.", "Sharper, more work for the card.", "Between Quality and Performance.", "Less work for the card.", "The softest picture, the least work." } });
             // Upscaler off: the game's own TAA at this size (1.3); the texts are settings.ini's (F10's) own.
             list.Add(new Opt(Group.Upscaling, "taa_scale", "Render scale (upscaler off)", "default",
                 new string[] { "default", "1/2", "2/3", "3/4", "4/5", "5/6", "7/8", "9/10", "11/12", "14/15", "29/30", "1/1" },
@@ -1011,6 +1025,7 @@ namespace Larp
                     { Env = "LARP_RT_POSITION_FETCH", Sets = new string[] { null, "1" }, Disabled = PosFetch.DeveloperMode() ? null : "needs Windows Developer Mode" });
             PortedRows.Add(list, f10);
             Opt[] rows = list.ToArray();
+            SetQualityNames(rows, true);
             Greyed(rows);
             return rows;
         }
@@ -1652,6 +1667,7 @@ namespace Larp
         // card the Frame generator stays as chosen and its notes say Skodar is tried there.
         public static void Notes(Opt[] opts, string card, double vram, bool unlocker, bool fgUnlocker = false)
         {
+            Settings.SetQualityNames(opts, Dlss(card));
             Opt up = Array.Find(opts, o => o.Key == "upscaler"), rr = Array.Find(opts, o => o.Key == "rr"), by = Array.Find(opts, o => o.Key == "framegen_by");
             Opt fg = Array.Find(opts, o => o.Key == "framegen"), mfg = Array.Find(opts, o => o.Key == "mfg_unlocker");
             if (!Dlss(card))

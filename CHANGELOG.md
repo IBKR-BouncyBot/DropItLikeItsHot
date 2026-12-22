@@ -2,6 +2,9 @@
 
 ## dilih-stable 1.5 (unreleased)
 
+- Series X can use DLAA at native 5120x2880 and other large render sizes with DLSS (#448).
+  To try it, add `LARP_NATIVE_5K=1` under Settings > Advanced > Further switches before Play.
+
 ### New in RC8
 
 - Upscaler quality names past 4K's width (#448): at outputs wider than 3840 (5120x2880, 5120x2160, 7680x4320 ...)

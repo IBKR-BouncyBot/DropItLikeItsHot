@@ -682,6 +682,55 @@ mod gpu {
         assert!(ran > 0, "no SM 6.6 device");
     }
 
+    /// Run the classification writer and both kinds of readers on the card.
+    /// Row 0 catches x spilling into y. Column 254 fits all 256 rows in
+    /// the dispatch limit. Also check corners with both coordinates high.
+    #[test]
+    fn wide_tiles_at_the_4k_boundary_and_extended_edges() {
+        use lower::wide_tiles::TEST_ENABLED;
+        let build = |on, body: &[u32]| {
+            let prev = TEST_ENABLED.replace(Some(on));
+            let shader = build_valu_cs(body);
+            TEST_ENABLED.set(prev);
+            shader
+        };
+        let mut tiles: Vec<_> = (0..512).map(|x| [x, 0, 0x8001, 0]).collect();
+        tiles.extend((0..256).map(|y| [254, y, 0xbfff, 0]));
+        tiles.extend([
+            [319, 179, 0x8000, 0], // 5120x2880
+            [479, 134, 0xbfff, 0], // 7680x2160
+            [511, 126, 0, 0],      // 8192x2032
+        ]);
+        // v2 <<= 8, v3 <<= 16, v0 = v2 | v1 | v3
+        let pack = [0x3404_0488, 0x3406_0690, 0xd772_0000, 0x040e_0302];
+        let writer = build(true, &pack);
+        let packed = |[x, y, flags, _]: [u32; 4]| (x & 255) | y << 8 | flags << 16 | (x >> 8) << 30;
+        run_cases(&writer, &tiles, |backend, tile, word| {
+            assert_eq!(word, packed(tile), "{backend} packing {tile:?}");
+        });
+        // With the switch off the original OR still spills into y, and
+        // readers must keep bit 14 in flags instead of interpreting it as x.
+        run_cases(&build(false, &pack), &[[256, 0, 0, 0]], |backend, _, word| {
+            assert_eq!(word, 256, "{backend} stock packing");
+        });
+        let cases: Vec<_> = tiles.iter().map(|&tile| [packed(tile), tile[0], tile[1], tile[2]]).collect();
+        // Unpack s0 into s1, s2, s3 or v1 into v2, v3, v4.
+        let scalar = [0x9381_ff00, 0x80000, 0x9382_ff00, 0x80008, 0x9383_ff00, 0x100010];
+        let bfe = |d: u32, off: u32, width: u32| [0xd548_0000 | d, 257 | ((128 + off) << 9) | ((128 + width) << 18)];
+        let vector = [bfe(2, 0, 8), bfe(3, 8, 8), bfe(4, 16, 16)].concat();
+        for field in 1..=3u8 {
+            for (reads, src) in [(&scalar[..], sgpr(field)), (&vector[..], vgpr(field + 1))] {
+                let body = [reads, &[vop1(1, 0, src)]].concat();
+                let stock = [[0xffff_ffff, 255, 255, 0xffff]];
+                for (on, inputs) in [(true, cases.as_slice()), (false, stock.as_slice())] {
+                    run_cases(&build(on, &body), inputs, |backend, case, got| {
+                        assert_eq!(got, case[usize::from(field)], "{backend} enabled={on} unpacking {case:?} field {field}");
+                    });
+                }
+            }
+        }
+    }
+
     /// `LARP_TABLE_WORDS` end to end: the program makes its view of the word the host hands
     /// in, and, guarded, of its list's word (slot 0 here) where the host hands in the
     /// unresolved word.

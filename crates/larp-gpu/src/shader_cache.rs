@@ -947,14 +947,16 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         "LARP_LANE_PAIRS_LDS",
         "LARP_AMD_LIVE_QUADS",
         "LARP_GLC_COHERENT",
+        "LARP_NATIVE_5K",
     ];
     // (the switches a plain twin's key leaves out are all among them)
     assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);
     assert!(larp_shader::emit::LMB_SWITCHES.iter().all(|s| ADDED_SINCE_1_4_1.contains(s)));
     assert_eq!(&larp_shader::SWITCHES[..SWITCHES_1_4_1.len()], SWITCHES_1_4_1);
     assert_eq!(&larp_shader::SWITCHES[SWITCHES_1_4_1.len()..], ADDED_SINCE_1_4_1);
-    let environments: [&[(&str, &str)]; 5] = [
+    let environments: [&[(&str, &str)]; 6] = [
         &[],
+        &[("LARP_NATIVE_5K", "1")],
         &[("LARP_SHADER_OPT", "0")],
         &[("LARP_FAST_FP", "1"), ("LARP_F16_NATIVE", " 1 "), ("LARP_LEGACY_MUL", "fast")],
         &[("LARP_NO_LIVE_QUADS", "all"), ("LARP_DXIL_SALT", ""), ("LARP_W32_DST_READS", "0"), ("LARP_BARRIER_UAV", "1")],

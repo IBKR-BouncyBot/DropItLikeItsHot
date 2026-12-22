@@ -101,6 +101,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/lower/nanexact.rs"),
         include_str!("emit/lower/tminbias.rs"),
         include_str!("emit/lower/valu.rs"),
+        include_str!("emit/lower/wide_tiles.rs"),
         include_str!("emit/lower/words.rs"),
         include_str!("emit/lower/roots.rs"),
         include_str!("emit/lower/tableroots.rs"),
