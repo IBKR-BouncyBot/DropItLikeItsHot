@@ -410,6 +410,9 @@ extern "system" fn wc_heap_alloc(allocator: u64, size: u64, align: u64) -> u64 {
     let original: extern "system" fn(u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(WC_HEAP_ALLOC.load(Ordering::Acquire)) };
     let at = original(allocator, size, align);
+    if at == 0 && size != 0 && dilih_core::switch::on_once("LARP_RC8_STABILITY") {
+        larp_hle::wcdemand::note_refusal(allocator as usize, size as usize, align as usize);
+    }
     larp_hle::wcdemand::allocated(allocator as usize, at as usize, size as usize);
     at
 }

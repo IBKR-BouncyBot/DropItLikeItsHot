@@ -63,7 +63,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::Interface;
 
@@ -206,6 +206,9 @@ fn give(wanted: u8) {
     let _one = GIVING.lock().unwrap_or_else(PoisonError::into_inner);
     if GIVEN.load(Relaxed) == wanted {
         return;
+    }
+    if guard_sleep() {
+        *sleep_guard() = SleepGuard::default();
     }
     let on = wanted != Mode::Off as u8;
     if crate::streamline::active() {
@@ -416,13 +419,61 @@ fn mark(api: Backend, frame: u64, kind: Kind) {
     }
 }
 
+// Stall detection adapted from FiXaFAiL's Legend dcb4c7f (GPL-3.0-or-later).
+const LONG_SLEEP: Duration = Duration::from_millis(250);
+const LONG_SLEEPS: u8 = 5;
+
+fn guard_sleep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_RC8_STABILITY"))
+}
+
+/// A driver call that never returns cannot be interrupted here. Suppress future
+/// calls only after a run of long waits. The frame markers remain active.
+#[derive(Default)]
+struct SleepGuard {
+    long: u8,
+    requested_frames: u32,
+}
+
+impl SleepGuard {
+    /// A change to frame generation or an independent pause in sleeps starts a
+    /// fresh run. The mode change in `give` resets this even across Reflex Off.
+    fn may_sleep(&mut self, asked: bool, requested_frames: u32) -> bool {
+        if !asked || self.requested_frames != requested_frames {
+            self.requested_frames = requested_frames;
+            self.long = 0;
+        }
+        asked && self.long < LONG_SLEEPS
+    }
+
+    /// True only on the transition into suppression.
+    fn slept(&mut self, took: Duration) -> bool {
+        if self.long == LONG_SLEEPS {
+            return false;
+        }
+        self.long = if took > LONG_SLEEP { self.long + 1 } else { 0 };
+        self.long == LONG_SLEEPS
+    }
+}
+
+fn sleep_guard() -> std::sync::MutexGuard<'static, SleepGuard> {
+    static GUARD: Mutex<SleepGuard> = Mutex::new(SleepGuard { long: 0, requested_frames: 0 });
+    GUARD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
     let Some(api) = api() else { return };
     // Numbered first: Streamline's sleep is for the frame about to begin.
     let frame = number();
-    if !fg_skips_sleep(crate::dlssfg::generated_each()) {
+    let asked = !fg_skips_sleep(crate::dlssfg::generated_each());
+    let guarded = guard_sleep();
+    // Release the guard before entering the driver. Keep RC8's normal pacing
+    // and LARP_REFLEX_FG_NOSLEEP policy unless repeated stalls are detected.
+    let sleep = if guarded { sleep_guard().may_sleep(asked, crate::dlssfg::asked()) } else { asked };
+    if sleep {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let slept_ok = match api {
@@ -434,10 +485,18 @@ pub fn tick_begin() {
         if !slept_ok {
             REFUSED.fetch_add(1, Relaxed);
         }
-        let slept = before.elapsed().as_micros() as u64;
+        let took = before.elapsed();
+        let slept = took.as_micros() as u64;
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);
+        if guarded && sleep_guard().slept(took) {
+            tracing::warn!(
+                last_ms = took.as_millis() as u64,
+                "LARP_RC8_STABILITY: {LONG_SLEEPS} consecutive Reflex sleeps exceeded {} ms. Skipping sleeps until a mode or frame generation change. Frame markers remain active",
+                LONG_SLEEP.as_millis(),
+            );
+        }
     }
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
@@ -478,6 +537,45 @@ fn the_sleep_is_left_out_only_with_the_switch_and_frame_generation() {
     assert!(!skips_sleep(false, 1));
     assert!(!skips_sleep(true, 0));
     assert!(skips_sleep(true, 1) && skips_sleep(true, 3));
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_long_reflex_sleeps_suspend_pacing_once() {
+    let mut guard = SleepGuard::default();
+    let long = LONG_SLEEP + Duration::from_millis(1);
+    for _ in 0..3 {
+        for _ in 1..LONG_SLEEPS {
+            assert!(guard.may_sleep(true, 0));
+            assert!(!guard.slept(long));
+        }
+        assert!(!guard.slept(LONG_SLEEP));
+    }
+    for i in 1..=LONG_SLEEPS {
+        assert!(guard.may_sleep(true, 0));
+        assert_eq!(guard.slept(long), i == LONG_SLEEPS);
+    }
+    assert!(!guard.may_sleep(true, 0));
+    assert!(!guard.slept(long));
+    assert!(!guard.may_sleep(true, 0));
+    assert!(guard.may_sleep(true, 1));
+}
+
+#[cfg(test)]
+#[test]
+fn frame_generation_changes_and_sleep_skips_reset_the_streak() {
+    let mut guard = SleepGuard::default();
+    for requested in [1, 2, 0, 3] {
+        for _ in 1..LONG_SLEEPS {
+            assert!(guard.may_sleep(true, requested));
+            assert!(!guard.slept(Duration::from_secs(1)));
+        }
+    }
+    assert!(guard.slept(Duration::from_secs(1)));
+    assert!(!guard.may_sleep(true, 3));
+    assert!(!guard.may_sleep(false, 3));
+    assert!(guard.may_sleep(true, 3));
+    assert!(!guard.slept(Duration::from_secs(1)));
 }
 
 /// The game tick [`tick_begin`] opened has returned.

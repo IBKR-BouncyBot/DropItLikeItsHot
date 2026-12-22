@@ -730,7 +730,9 @@ fn change_as(s: &mut State, o: usize, to: Pick, saved: Saved) {
         When::Start(why) | When::Restart(why) => format!("at the next start ({why})"),
     };
     println!("settings       menu: {} {} -> {}, {when}; {saved}", def.key, was, opt.text(to));
-    if matches!(def.target, Target::Upscaler | Target::UpscalerScale | Target::FrameGeneration | Target::FrameGenerator) {
+    if !super::needs_renderer_restart(def.key, larp_core::NATIVE_OUTPUT.get().copied(), dilih_core::switch::on_once("LARP_RC8_STABILITY"))
+        && matches!(def.target, Target::Upscaler | Target::UpscalerScale | Target::FrameGeneration | Target::FrameGenerator)
+    {
         super::cohere(&mut s.opts, true);
     }
     super::fingerprint(&s.opts);
@@ -1223,6 +1225,21 @@ mod tests {
     /// The short idle label of option `key`'s row.
     fn row_idle(s: &State, key: &str) -> Option<&'static str> {
         idle(s, s.opts.iter().position(|o| o.def.key == key).unwrap()).map(|i| i.short)
+    }
+
+    #[test]
+    fn rc8_gi_menu_writes_the_choice_and_only_queues_a_live_reset_without_protection() {
+        let key = "global_illumination_quality";
+        let mut s = state_writing(&[(key, "medium")], "gi-restart");
+        s.live = true;
+        let row = on_row(&mut s, key);
+        let before = s.opts[row].running;
+        let ultra = s.opts[row].def.choices.iter().position(|c| c.text == "ultra");
+        change_as(&mut s, row, ultra, Saved::Now);
+        assert!(gone(&s).contains("global_illumination_quality = ultra"));
+        assert_eq!(s.opts[row].running, before);
+        let restarting = dilih_core::switch::on_once("LARP_RC8_STABILITY");
+        assert_eq!(s.opts[row].queued, (!restarting).then_some(ultra));
     }
 
     #[test]

@@ -66,6 +66,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
@@ -122,22 +123,57 @@ impl Heap {
     }
 }
 
+// OOM cooldown adapted from FiXaFAiL's Legend dcb4c7f (GPL-3.0-or-later).
+const REFUSE_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// Only failed on-demand creations block growth. Existing pieces remain usable.
+#[derive(Clone, Copy, Default)]
+enum Refusal {
+    #[default]
+    None,
+    /// RC8's original policy. Also used for errors other than out of memory.
+    Permanent,
+    /// Keep the warning history even after a successful retry or heap release.
+    Temporary(Option<Instant>),
+}
+
+impl Refusal {
+    fn active(self, now: Instant) -> bool {
+        match self {
+            Self::None | Self::Temporary(None) => false,
+            Self::Permanent => true,
+            Self::Temporary(Some(at)) => now.saturating_duration_since(at) < REFUSE_COOLDOWN,
+        }
+    }
+
+    /// True for the first warning of this kind, or if growth has to stop for good.
+    fn record(&mut self, recover: bool, error: Option<HRESULT>, now: Instant) -> bool {
+        if matches!(self, Self::Permanent) {
+            return false;
+        }
+        let retry = recover && error == Some(HRESULT(crate::object::E_OUTOFMEMORY));
+        let warn = !retry || matches!(self, Self::None);
+        *self = if retry { Self::Temporary(Some(now)) } else { Self::Permanent };
+        warn
+    }
+
+    fn reset_cooldown(&mut self) {
+        if let Self::Temporary(at) = self {
+            *at = None;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pool {
     /// By number; `None`: released, the number free for the next heap made.
     heaps: Vec<Option<Heap>>,
-    /// Said once: no more heaps of this kind can be made.
-    refused: bool,
+    refusal: Refusal,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-]);
+static POOLS: Mutex<[Pool; 4]> = Mutex::new([const { Pool { heaps: Vec::new(), refusal: Refusal::None } }; 4]);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
@@ -215,14 +251,28 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         ahead_made_on_demand(kind, began.elapsed().as_nanos() as u64);
         make_span(kind, frame);
     }
-    let Some(heap) = made.ok().and(heap) else {
-        let mut pools = pools();
-        let pool = &mut pools[kind as usize];
-        if !pool.refused {
-            pool.refused = true;
-            tracing::warn!(kind = kind as usize, "no heap for placed buffers: buffers of this kind are committed from now on");
+    let heap = match (made, heap) {
+        (Ok(()), Some(heap)) => heap,
+        (result, _) => {
+            let recover = dilih_core::switch::on("LARP_RC8_STABILITY");
+            let error = result.err().map(|e| e.code());
+            let mut pools = pools();
+            let refusal = &mut pools[kind as usize].refusal;
+            let warn = refusal.record(recover, error, Instant::now());
+            let temporary = matches!(refusal, Refusal::Temporary(_));
+            drop(pools);
+            if warn && temporary {
+                tracing::warn!(
+                    kind = kind as usize,
+                    size_mb = size >> 20,
+                    cooldown_s = REFUSE_COOLDOWN.as_secs(),
+                    "LARP_RC8_STABILITY: out of memory making a heap for placed buffers, retry growth after cooldown or heap release"
+                );
+            } else if warn {
+                tracing::warn!(kind = kind as usize, "no heap for placed buffers: buffers of this kind are committed from now on");
+            }
+            return None;
         }
-        return None;
     };
     if past {
         made_past_budget(kind);
@@ -238,6 +288,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let made = Heap { heap: heap.clone(), free, free_bytes: size - len, size };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
+    pool.refusal.reset_cooldown();
     let number = match pool.heaps.iter().position(Option::is_none) {
         Some(i) => {
             pool.heaps[i] = Some(made);
@@ -258,7 +309,7 @@ enum Cut {
     Got((ID3D12Heap, usize, u64)),
     /// No heap has a free piece that long.
     Short,
-    /// No heap has room, and no more heaps of the kind can be made.
+    /// No heap has room and growth of this kind is blocked.
     Refused,
 }
 
@@ -269,7 +320,7 @@ fn cut(kind: Kind, len: u64) -> Cut {
     let pool = &mut pools[kind as usize];
     let heaps = pool.heaps.iter().enumerate().filter_map(|(i, h)| h.as_ref().map(|h| (i, h.free_bytes, &h.free)));
     let Some((i, at, n)) = pick(heaps, len, give_back()) else {
-        return if pool.refused { Cut::Refused } else { Cut::Short };
+        return if pool.refusal.active(Instant::now()) { Cut::Refused } else { Cut::Short };
     };
     let Some(h) = pool.heaps[i].as_mut() else { return Cut::Short };
     h.free.remove(&at);
@@ -373,6 +424,7 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
         let other_empty =
             || pool.heaps.iter().enumerate().filter(|&(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty)).count() >= keep;
         if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
+            pool.refusal.reset_cooldown();
             pool.heaps[heap].take().map(|h| (h, size))
         } else {
             None
@@ -983,7 +1035,7 @@ fn ahead_make(kind: Kind) -> bool {
     {
         let pools = pools();
         let pool = &pools[kind as usize];
-        if pool.refused {
+        if pool.refusal.active(Instant::now()) {
             return false;
         }
         // The last heap made ahead gone again soon after: released while
@@ -1049,6 +1101,7 @@ fn ahead_make(kind: Kind) -> bool {
     let made = Heap { heap, free, free_bytes: HEAP, size: HEAP };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
+    pool.refusal.reset_cooldown();
     match pool.heaps.iter().position(Option::is_none) {
         Some(i) => pool.heaps[i] = Some(made),
         None => pool.heaps.push(Some(made)),
@@ -1096,6 +1149,7 @@ fn upload_prestock() {
         let made = Heap { heap, free, free_bytes: HEAP, size: HEAP };
         let mut pools = pools();
         let pool = &mut pools[Kind::Upload as usize];
+        pool.refusal.reset_cooldown();
         match pool.heaps.iter().position(Option::is_none) {
             Some(i) => pool.heaps[i] = Some(made),
             None => pool.heaps.push(Some(made)),
@@ -1269,6 +1323,9 @@ fn sweep(kind: Kind, keep: usize) -> u64 {
         let pool = &mut pools[kind as usize];
         let heaps = pool.heaps.iter().enumerate().filter_map(|(i, h)| h.as_ref().map(|h| (i, h.empty())));
         let numbers = sweep_pick(heaps, keep);
+        if !numbers.is_empty() {
+            pool.refusal.reset_cooldown();
+        }
         numbers.into_iter().filter_map(|i| pool.heaps[i].take()).collect()
     };
     let n = gone.len() as u64;
@@ -1664,6 +1721,39 @@ mod tests {
     use super::*;
 
     const MB: u64 = 1 << 20;
+
+    #[test]
+    fn only_a_guarded_out_of_memory_refusal_expires() {
+        let now = Instant::now();
+        let oom = Some(HRESULT(crate::object::E_OUTOFMEMORY));
+        let mut refusal = Refusal::default();
+        assert!(!refusal.active(now));
+        assert!(refusal.record(true, oom, now));
+        assert!(refusal.active(now + REFUSE_COOLDOWN - Duration::from_millis(1)));
+        let retry = now + REFUSE_COOLDOWN;
+        assert!(!refusal.active(retry));
+        assert!(!refusal.record(true, oom, retry));
+        assert!(refusal.active(retry));
+        refusal.reset_cooldown();
+        assert!(!refusal.active(retry));
+        assert!(!refusal.record(true, oom, retry));
+        assert!(refusal.active(retry));
+        assert!(refusal.record(true, None, retry));
+        refusal.reset_cooldown();
+        assert!(refusal.active(retry + REFUSE_COOLDOWN));
+    }
+
+    #[test]
+    fn stock_or_non_memory_refusals_remain_permanent() {
+        let now = Instant::now();
+        for (recover, code) in [(false, crate::object::E_OUTOFMEMORY), (true, crate::object::E_INVALIDARG)] {
+            let mut refusal = Refusal::default();
+            assert!(refusal.record(recover, Some(HRESULT(code)), now));
+            assert!(!refusal.record(recover, Some(HRESULT(code)), now));
+            refusal.reset_cooldown();
+            assert!(refusal.active(now + REFUSE_COOLDOWN));
+        }
+    }
 
     /// A heap's free pieces from (offset, length) in MB.
     fn free(pieces: &[(u64, u64)]) -> (u64, BTreeMap<u64, u64>) {

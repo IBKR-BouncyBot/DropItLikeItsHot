@@ -89,6 +89,48 @@ fn live() -> std::sync::MutexGuard<'static, BTreeMap<usize, usize>> {
     LIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Approximate headroom from tracked allocations. The title may also reserve
+/// bookkeeping space. Never treat these gaps as a replacement allocator.
+fn gaps(live: &BTreeMap<usize, usize>, start: usize, end: usize, align: usize) -> (usize, usize) {
+    let mut total = 0;
+    let mut largest = 0;
+    let mut next = start;
+    let align = align.max(1);
+    for (&at, &bytes) in live.range(..end).chain(std::iter::once((&end, &0))) {
+        total += at.saturating_sub(next);
+        if let Some(aligned) = next.checked_next_multiple_of(align) {
+            largest = largest.max(at.saturating_sub(aligned));
+        }
+        next = next.max(at.saturating_add(bytes));
+    }
+    (total, largest)
+}
+
+/// Called only on a failed allocation. The ray-tracing arena shares the same
+/// allocator entry point. Report only the write-combined heap, once per run.
+pub fn note_refusal(allocator: usize, size: usize, align: usize) {
+    if allocator == 0 || allocator != ALLOCATOR.load(Relaxed) {
+        return;
+    }
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    REPORTED.call_once(|| {
+        let start = RANGE[0].load(Relaxed);
+        let end = RANGE[1].load(Relaxed);
+        let (free, largest_aligned) = gaps(&live(), start, end, align);
+        tracing::warn!(size, align, free, largest_aligned, reserved = end.saturating_sub(start),
+            "RC8 stability: write-combined heap allocation refused (tracked bytes)");
+    });
+}
+
+#[test]
+fn refusal_diagnostic_counts_aligned_ranges_and_excludes_padding() {
+    let allocs = BTreeMap::from([(110, 30), (175, 20)]);
+    assert_eq!(gaps(&allocs, 100, 220, 16), (70, 31));
+    assert_eq!(gaps(&allocs, 100, 220, 0), (70, 35));
+    assert_eq!(gaps(&BTreeMap::new(), 0, 0, 1), (0, 0));
+    assert_eq!(gaps(&BTreeMap::new(), usize::MAX - 3, usize::MAX, 16), (3, 0));
+}
+
 /// The allocator object `allocator` handed out `[at, at + len)`: its pages
 /// are committed before the caller has the address.
 pub fn allocated(allocator: usize, at: usize, len: usize) {

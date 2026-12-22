@@ -80,6 +80,15 @@ struct Opt {
     refused: bool,
 }
 
+/// Changing GI can retain the old probe pitch. At extended resolutions,
+/// rebuilding the upscaler in place can also exhaust the title allocator.
+/// Use the normal pending-setting path so the menu and the file agree.
+fn needs_renderer_restart(key: &str, output: Option<(u32, u32)>, enabled: bool) -> bool {
+    enabled && (key == "global_illumination_quality"
+        || (matches!(key, "upscaler" | "upscaler_mode" | "scaling_mode" | "ambient_lighting_quality")
+            && output.is_some_and(|(w, h)| w > 3840 || h > 2160)))
+}
+
 impl Opt {
     /// Whether the title's value `title` lets this option be applied (#406): for a field whose
     /// value is checked, one of its choices (another build may keep something else there).
@@ -123,6 +132,9 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
+            When::Reset | When::Now if needs_renderer_restart(
+                self.def.key, larp_core::NATIVE_OUTPUT.get().copied(), dilih_core::switch::on_once("LARP_RC8_STABILITY"),
+            ) => When::Restart("rebuild lighting probes and render targets at startup"),
             // The density hooks are placed at the start only for a density under 100%.
             When::Now if matches!(self.def.target, Target::World(World::CrowdDensity | World::TrafficDensity)) && !crate::population::tried() => {
                 When::Restart(crate::population::RESTART)
@@ -627,7 +639,17 @@ fn cohere(opts: &mut [Opt], apply: bool) {
     else {
         return;
     };
-    let asked = |o: &Opt| o.env.as_ref().map(|e| e.1).or_else(|| o.wanted.map(|i| o.def.choices[i].value));
+    // A live frame-generation edit must use the active scaler even when
+    // the settings file already contains a different mode for the next run.
+    let asked = |o: &Opt| {
+        if apply && needs_renderer_restart(
+            o.def.key, larp_core::NATIVE_OUTPUT.get().copied(), dilih_core::switch::on_once("LARP_RC8_STABILITY"),
+        ) {
+            o.written()
+        } else {
+            o.env.as_ref().map(|e| e.1).or_else(|| o.wanted.map(|i| o.def.choices[i].value))
+        }
+    };
     let frames = asked(&opts[f]);
     let runs = coherent::coherent(coherent::Asked {
         upscaler: asked(&opts[u]),
@@ -2297,5 +2319,21 @@ mod checked_field_tests {
         let mut opt = Opt { def: d, wanted: None, running: None, queued: None, title: None, env: None, refused: false };
         assert!(opt.accepts(255.0));
         assert!(!opt.refused);
+    }
+}
+
+#[test]
+fn rc8_restart_protection_keeps_live_controls_and_ordinary_sizes() {
+    for active in [true, false] {
+        for size in [None, Some((3840, 2160)), Some((5120, 2880)), Some((3440, 2400))] {
+            let extended = matches!(size, Some((5120, 2880) | (3440, 2400)));
+            for key in ["upscaler", "upscaler_mode", "scaling_mode", "ambient_lighting_quality"] {
+                assert_eq!(needs_renderer_restart(key, size, active), active && extended);
+            }
+            assert_eq!(needs_renderer_restart("global_illumination_quality", size, active), active);
+            for key in ["upscaler_sharpening", "frame_generation", "rt_local_shadows"] {
+                assert!(!needs_renderer_restart(key, size, active));
+            }
+        }
     }
 }
