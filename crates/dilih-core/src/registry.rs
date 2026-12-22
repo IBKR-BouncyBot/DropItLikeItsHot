@@ -33,7 +33,8 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 855] = [
+pub static REGISTRY: [Switch; 856] = [
+    sw("LARP_5K_GI_MEMORY", Bool(Core), "0", "", Startup, 0, "larp", "Reserve extra texture and render-target space for Series X at 5120x2880 output with DLSS or DLSS-RR set to DLAA and Ultra GI. Keeps the existing render limit"),
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),

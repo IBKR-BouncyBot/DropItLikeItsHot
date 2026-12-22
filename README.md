@@ -397,6 +397,15 @@ bindings.ini**, **Reset controls** and **Classic keys** (for the game's Classic 
   pause the button works as before.
 - The launcher's First person row (Settings > Game & Folders) and F10 > Display set it too.
 
+### 5K DLAA and Ultra global illumination
+
+If startup stops while allocating render targets, try `LARP_5K_GI_MEMORY=1` in Further switches.
+This experimental option is off by default. It requires Series X, a 5120x2880 output, DLSS or DLSS-RR set
+to DLAA and Ultra global illumination at startup. It can commit an extra 1 GiB for textures. Stock RC8
+still renders at up to 3840x2160 for this output. Native 5K rendering also needs the extended DLAA changes
+from [#453](https://github.com/RicerBoy/DropItLikeItsHot/pull/453) or equivalent support.
+See the [memory settings](docs/SWITCHES.md#5k-render-target-memory) for details.
+
 ## Troubleshooting
 
 **Before anything:** use the newest release and a current graphics driver, and read [ISSUES.md](ISSUES.md).

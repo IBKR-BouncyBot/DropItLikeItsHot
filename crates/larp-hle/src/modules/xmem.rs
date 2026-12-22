@@ -141,6 +141,27 @@ pub extern "system" fn XMemVirtualAlloc(
     flags: u64,
     protect: u32,
 ) -> *mut c_void {
+    let on_demand = base.is_null() && larp_gpu::wcdemand::on_demand(kind, flags, protect);
+    virtual_alloc(base, size, kind, flags, protect, on_demand)
+}
+
+/// Independent backing for dedicated textures. Use the same address limits,
+/// write watch and GPU region registration as a WC heap. Commit it up front
+/// so all bytes stay readable without replacing the primary demand pager's
+/// range. The registration and backing both live until process exit.
+pub fn reserve_texture_pool(size: usize) -> Option<usize> {
+    let at = virtual_alloc(std::ptr::null_mut(), size, MEM_RESERVE | MEM_COMMIT | PAGES_2M, 0x283, 0x2404, false);
+    (!at.is_null()).then_some(at as usize)
+}
+
+fn virtual_alloc(
+    base: *mut c_void,
+    size: usize,
+    kind: u32,
+    flags: u64,
+    protect: u32,
+    on_demand: bool,
+) -> *mut c_void {
     let (asked_kind, asked_protect) = (kind, protect);
     let (lowest, highest) = address_range(flags);
     let mut requirements = MEM_ADDRESS_REQUIREMENTS {
@@ -173,7 +194,6 @@ pub extern "system" fn XMemVirtualAlloc(
     let mut kind = kind & !(PAGES_2M | PAGES_64K_BIT);
     // The write-combined heap is committed as the title allocates from it
     // (`larp_gpu::wcdemand`), where its allocator's entries are hooked.
-    let on_demand = base.is_null() && larp_gpu::wcdemand::on_demand(asked_kind, flags, asked_protect);
     if on_demand {
         kind &= !MEM_COMMIT;
     }

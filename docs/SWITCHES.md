@@ -616,6 +616,30 @@ Resolution; `LARP_RESOLUTION` wins over the file) takes:
 The back-buffer pool (`apps/larp` hooks `backbuffer_pool`) is sized for the
 run's output: 192 MiB up to 4K, 270 MiB at 5120x2880, 480 MiB at 8K.
 
+### 5K render-target memory
+
+`LARP_5K_GI_MEMORY=1` is an experimental startup option for render-target allocation failures.
+Select Series X, 5120x2880 output, DLSS or DLSS-RR, DLAA mode and Ultra global illumination in the
+settings file or launcher, then restart. It requires a verified display mode and both write-combined
+heap hooks. Overrides that replace the saved upscaler, mode or GI selection leave this option inactive.
+Unset it or set it to `0` and restart to restore the usual limits.
+
+The switch changes memory allocation only. For this output, stock RC8 still caps the internal render
+size at 3840x2160. Native 5120x2880 rendering also needs the extended DLAA support in
+[#453](https://github.com/RicerBoy/DropItLikeItsHot/pull/453) or equivalent changes.
+
+- The primary write-combined heap reserves 4032 MiB on demand, up from 3840 MiB.
+- The separate render-target alias pool uses 64512 pages of 64 KiB (4032 MiB), up from 2048 MiB.
+  The title uses 32-bit offsets and byte counts. Both sizes leave 64 MiB below 4 GiB.
+- The first eligible texture commits another 1024 MiB of host memory for the process lifetime.
+  Only dedicated colour targets and unordered-access textures of at least 8 MiB, aligned to
+  64 KiB, without initial data qualify. They keep the normal resource lifetime. When this pool is
+  unavailable or full, new requests go to the primary heap. They can still fail if that heap is full.
+
+Look for `LARP_5K_GI_MEMORY` with both heap sizes and `separate WC texture allocation enabled`.
+The allocation and release lines report use of the separate pool. A full-pool warning records a
+fallback. If startup still fails, include the first exception and any allocation warnings in the report.
+
 ## First person, intro and movies
 
 - `first_person` (F10 menu, F7, `LARP_FIRST_PERSON=on`; game build 1.0.2.1,
@@ -3002,6 +3026,7 @@ read alike; what changed for which is in `docs/dev/SWITCH-QUIRKS.md`.
 <!-- switch table: written from dilih-core's registry by scripts\switch-docs.ps1, not by hand -->
 | Switch | Type | Default | Values | Read | By | What it does |
 |---|---|---|---|---|---|---|
+| `LARP_5K_GI_MEMORY` | on/off | 0 | - | at start | larp | Reserve extra texture and render-target space for Series X at 5120x2880 output with DLSS or DLSS-RR set to DLAA and Ultra GI. Keeps the existing render limit |
 | `LARP_ACCENT` | Enum | - | default\|orange\|blue\|green\|purple\|red\|pink | at start | larp-hle | The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing |
 | `LARP_AFTERMATH` | Path | - | a folder; empty reads as unset | at start | larp-gpu | Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off |
 | `LARP_AFTERMATH_PATH` | Path | - | a folder; empty reads as unset | at start | larp-gpu | Folder the Aftermath library is loaded from; unset: the usual library search |

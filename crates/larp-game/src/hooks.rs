@@ -321,6 +321,10 @@ pub struct Capacities {
     /// the alloc returns 0 when no range fits, the free takes no size.
     pub wc_heap_alloc: Function,
     pub wc_heap_free: Function,
+    /// The owned allocation in tex_create_d3d_resource. RSI is the texture,
+    /// RDI the optional initial data. Resource release goes through
+    /// tex_release_parts -> xmem_free_gpu_memory -> wc_heap_free for WC.
+    pub texture_alloc: CallSite,
     /// The back-buffer bump pool's size in bytes, Series S then Series X:
     /// the `mov eax, imm32` and `mov ecx, imm32` in the back-buffer creation
     /// (`0x14247ad10`), each as `(rva, opcode, size)` (82 MiB on Series S
@@ -1796,6 +1800,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         },
         // Three pushes and the frame's allocation.
         wc_heap_free: Function { rva: 0x53E_A000, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        texture_alloc: CallSite { rva: 0x193_E243, bytes: [0xE8, 0x48, 0x64, 0xB3, 0x00] },
         backbuffer_pool: [(0x247_AD45, 0xB8, 0x0520_0000), (0x247_AD4A, 0xB9, 0x0400_0000)],
         backbuffer_waste_break: 0x247_AF2B,
         alias_pages: [(0x1D4_88AC, 0xB8, 0x1290), (0x1D4_88B1, 0xBE, 0x2C60)],

@@ -4,6 +4,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod texture_pool;
+
 /// Patches the title's constant buffer uploads in the image at `base` to
 /// allocate on 256 bytes of the transient pool, if it is a build we have
 /// them for (`larp_game::hooks::Hooks::constant_alignments`): a table's
@@ -385,9 +387,7 @@ pub unsafe fn ultrawide_output(hash: &str, base: usize, output: (u32, u32), scal
     Ok(())
 }
 
-/// The write-combined heap's size given to the title in place of the
-/// console's: the most its allocator's u32 offsets hold, on the heap's
-/// 2 MiB pages.
+/// The default write-combined heap, in 2 MiB pages.
 const WC_HEAP: u64 = 0xF000_0000;
 /// The back-buffer bump pool's least size given to the title in place of the
 /// console's (192 MiB, Bad3r): fits two 4K planes (double- or triple-buffered),
@@ -397,6 +397,33 @@ const BACKBUFFER_POOL: u32 = 0x0C00_0000;
 /// The alias pool's pages given to the title in place of the console's
 /// (2 GiB): the title turns the count into bytes in 32 bits.
 const ALIAS_PAGES: u32 = 0x8000;
+
+// The WC allocator stores offsets in 32 bits. The alias placer compares
+// against the page count converted to a 32-bit byte count. Leave 64 MiB
+// below both limits. At title+0x2473e88 the 5K Ultra GI startup layout
+// needed 0xf5b50000 bytes in the alias pool alone.
+const WC_HEAP_5K: u64 = 4032 << 20;
+const ALIAS_PAGES_5K: u32 = 4032 * 16;
+const _: () = assert!(WC_HEAP_5K.is_multiple_of(2 << 20) && WC_HEAP_5K <= u32::MAX as u64);
+const _: () = assert!(ALIAS_PAGES_5K < 0x1_0000);
+
+fn memory_5k(
+    enabled: bool,
+    demand: bool,
+    console: larp_hle::console::Console,
+    output: Option<(u32, u32)>,
+    upscaler: Option<&str>,
+    mode: Option<&str>,
+    gi: Option<&str>,
+) -> bool {
+    enabled
+        && demand
+        && console == larp_hle::console::Console::SeriesX
+        && output == Some((5120, 2880))
+        && matches!(upscaler, Some("dlss" | "dlss-rr"))
+        && mode == Some("dlaa")
+        && gi == Some("ultra")
+}
 
 /// `xmem_extheap_alloc_vfn` and `xmem_extheap_free_vfn` as they were.
 static WC_HEAP_ALLOC: AtomicUsize = AtomicUsize::new(0);
@@ -417,6 +444,11 @@ extern "system" fn wc_heap_alloc(allocator: u64, size: u64, align: u64) -> u64 {
 /// In place of `xmem_extheap_free_vfn(allocator, address)`: the pages only
 /// this allocation holds are given back, then the function as it was.
 extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
+    // Creation failure and deferred release of an owned WC texture both
+    // reach this entry. The primary heap never owned pool addresses.
+    if texture_pool::release(allocator as usize, at as usize) {
+        return 0;
+    }
     larp_hle::wcdemand::freeing(allocator as usize, at as usize);
     // SAFETY: the function as it was, with its arguments; its `rax` is passed back.
     let original: extern "system" fn(u64, u64) -> u64 =
@@ -453,6 +485,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         ("xmem_extheap_alloc_vfn", c.wc_heap_alloc, wc_heap_alloc as *const () as usize, &WC_HEAP_ALLOC),
         ("xmem_extheap_free_vfn", c.wc_heap_free, wc_heap_free as *const () as usize, &WC_HEAP_FREE),
     ];
+    let mut demand = false;
     // SAFETY: the image is mapped at `base`; each entry's bytes are read.
     let differs = entries
         .iter()
@@ -473,11 +506,28 @@ pub fn capacities(blake3_hex: &str, base: usize) {
                 }
             });
             if placed {
+                demand = true;
                 larp_hle::wcdemand::arm(base + c.wc_heap_allocator);
                 tracing::debug!("hook: write-combined heap reserved, committed as the title allocates from it");
             }
         }
     }
+    // NATIVE_OUTPUT is set only after the output mode patch succeeds.
+    use larp_hle::settings::chosen;
+    let enabled = dilih_core::switch::on_once("LARP_5K_GI_MEMORY");
+    let extra = enabled && memory_5k(
+        enabled,
+        demand,
+        larp_hle::console::current(),
+        larp_core::NATIVE_OUTPUT.get().copied(),
+        chosen("upscaler"),
+        chosen("upscaler_mode"),
+        chosen("global_illumination_quality"),
+    );
+    if enabled && !extra {
+        tracing::info!("LARP_5K_GI_MEMORY inactive, check demand hooks, Series X, 5120x2880 output, DLSS DLAA and Ultra GI");
+    }
+    let wc_bytes = if extra { WC_HEAP_5K } else { WC_HEAP };
     // SAFETY (every patch below): the table is for this exact image (its
     // hash), mapped at `base`; each patch replaces bytes it compares
     // first with as many, and no title code runs yet.
@@ -485,7 +535,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         .wc_heap
         .iter()
         .filter(|&&(rva, size)| match unsafe {
-            larp_loader::patch(base + rva, &size.to_le_bytes(), &WC_HEAP.to_le_bytes())
+            larp_loader::patch(base + rva, &size.to_le_bytes(), &wc_bytes.to_le_bytes())
         } {
             Ok(()) => true,
             Err(e) => {
@@ -495,11 +545,12 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         })
         .count();
     tracing::debug!(
-        "hook: write-combined heap of {WC_HEAP:#x} bytes in {heap} of {} rows of the title's sizes",
+        "hook: write-combined heap of {wc_bytes:#x} bytes in {heap} of {} rows of the title's sizes",
         c.wc_heap.len()
     );
 
-    let table = match larp_loader::near_data(base + c.alias_page_table, ALIAS_PAGES as usize * 8) {
+    let alias_pages = if extra { ALIAS_PAGES_5K } else { ALIAS_PAGES };
+    let table = match larp_loader::near_data(base + c.alias_page_table, alias_pages as usize * 8) {
         Ok(table) => table,
         Err(e) => {
             tracing::warn!("hook: alias pool not enlarged: {e}");
@@ -546,7 +597,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
                 code[1..].copy_from_slice(&n.to_le_bytes());
                 code
             };
-            match unsafe { larp_loader::patch(base + rva, &code(count), &code(ALIAS_PAGES)) } {
+            match unsafe { larp_loader::patch(base + rva, &code(count), &code(alias_pages)) } {
                 Ok(()) => true,
                 Err(e) => {
                     tracing::warn!("hook: alias pool page count at title+{rva:#x} not patched: {e}");
@@ -556,11 +607,18 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         })
         .count();
     if pages > 0 {
-        larp_hle::alias_pool_pages(ALIAS_PAGES as usize);
+        larp_hle::alias_pool_pages(alias_pages as usize);
+    }
+    if extra && heap == c.wc_heap.len() && pages == c.alias_pages.len() {
+        tracing::info!(
+            "LARP_5K_GI_MEMORY: WC heap {} MiB on demand, render-target alias pool {} MiB",
+            wc_bytes >> 20, alias_pages >> 4
+        );
+        texture_pool::install(blake3_hex, base, c);
     }
     tracing::debug!(
-        "hook: alias pool of {ALIAS_PAGES:#x} pages ({} MiB) in {pages} of {} console models' counts, its page table moved to {table:#x}",
-        ALIAS_PAGES as usize >> 4,
+        "hook: alias pool of {alias_pages:#x} pages ({} MiB) in {pages} of {} console models' counts, its page table moved to {table:#x}",
+        alias_pages as usize >> 4,
         c.alias_pages.len()
     );
 }
@@ -648,6 +706,42 @@ mod backbuffer_tests {
     use larp_core::ui_plane::{STAGE, size_for};
 
     const SIZES: [(u32, u32); 17] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (1920, 1200), (2560, 1600), (3840, 2400), (2560, 1080), (3440, 1440), (3840, 1600), (5120, 2160), (3840, 1080), (5120, 1440), (7680, 2160), (5120, 2880), (7680, 4320), (16384, 1024)];
+
+    #[test]
+    fn memory_5k_requires_the_opt_in_and_verified_startup_configuration() {
+        use larp_hle::console::Console::{SeriesS, SeriesX};
+        let output = Some((5120, 2880));
+        let dlaa = Some("dlaa");
+        let ultra = Some("ultra");
+        for dlss in [Some("dlss"), Some("dlss-rr")] {
+            assert!(memory_5k(true, true, SeriesX, output, dlss, dlaa, ultra));
+            assert!(!memory_5k(false, true, SeriesX, output, dlss, dlaa, ultra));
+            assert!(!memory_5k(true, false, SeriesX, output, dlss, dlaa, ultra));
+            assert!(!memory_5k(true, true, SeriesS, output, dlss, dlaa, ultra));
+            assert!(!memory_5k(true, true, SeriesX, None, dlss, dlaa, ultra));
+            assert!(!memory_5k(true, true, SeriesX, output, dlss, Some("quality"), ultra));
+            assert!(!memory_5k(true, true, SeriesX, output, dlss, dlaa, Some("medium")));
+            assert!(!memory_5k(true, true, SeriesX, output, dlss, dlaa, None));
+            for size in SIZES {
+                assert_eq!(memory_5k(true, true, SeriesX, Some(size), dlss, dlaa, ultra), Some(size) == output);
+            }
+        }
+        for other in [None, Some("fsr"), Some("off"), Some("dittosr")] {
+            assert!(!memory_5k(true, true, SeriesX, output, other, dlaa, ultra));
+        }
+    }
+
+    #[test]
+    fn memory_5k_covers_the_captured_layout_and_both_byte_counts_fit() {
+        let request = surface(5120, 2880);
+        assert_eq!(request, 60_293_120);
+        assert!(WC_HEAP_5K - WC_HEAP >= 3 * request);
+        assert_eq!(WC_HEAP_5K + (64 << 20), 1_u64 << 32);
+        assert_eq!(ALIAS_PAGES_5K * 8, 504 * 1024);
+        let bytes = u64::from(ALIAS_PAGES_5K) << 16;
+        assert_eq!(bytes - 0xf5b5_0000, 1611 * 65536);
+        assert_eq!(bytes + (64 << 20), 1_u64 << 32);
+    }
 
     #[test]
     fn every_size_resolution_takes_fits_the_pool() {

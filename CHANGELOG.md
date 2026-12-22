@@ -4,6 +4,9 @@
 
 ### New in RC8
 
+- For startup crashes at 5120x2880 with DLSS DLAA and Ultra global illumination, try
+  `LARP_5K_GI_MEMORY=1` to give render targets and large textures more room. Off by default.
+  This can increase memory use and leaves the render resolution unchanged.
 - Upscaler quality names past 4K's width (#448): at outputs wider than 3840 (5120x2880, 5120x2160, 7680x4320 ...)
   the launcher now shows the render size larp really uses, held at 3840 wide, marked "(capped)", e.g. "DLAA (capped)
   75% · 3840x2160". The picture itself is unchanged.
