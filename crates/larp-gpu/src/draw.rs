@@ -7658,6 +7658,13 @@ impl State {
         let parts = based
             .filter(|_| exempt.is_none())
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
+        // The redirected record can exceed 65,535 groups even when the
+        // original half-resolution record fit. Never run it unsplit if
+        // the translated base word or the split signature is missing.
+        if parts.is_none() && water.as_ref().is_some_and(|r| r.needs_split) {
+            why("cannot split full-resolution water resolve");
+            return dropped("full-resolution water resolve cannot be split");
+        }
         let (bounded, at) = {
             self.refreshes.refresh(list, &args, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
