@@ -200,6 +200,11 @@ fn key_value(
 ) -> Option<std::ffi::OsString> {
     if name == "LARP_MESH_FOLD" {
         fold.map(|mode| mode.word().into())
+    } else if name == "LARP_LAMP_SHADOW_UNPACK" {
+        // The layout and lamp fixes normally key just the atlas programs.
+        // They also decide whether the lighting reader changes. Key the
+        // effective reader so it cannot outlive either required writer fix.
+        larp_shader::emit::lamp_shadow_unpack_for(value).then(|| "1".into())
     } else if KEYED_IN_FORCE.contains(&name) {
         let on = dilih_core::switch::find(name).is_some_and(|s| s.on_for(value(name).as_deref()));
         on.then(|| "1".into())
@@ -947,14 +952,16 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         "LARP_LANE_PAIRS_LDS",
         "LARP_AMD_LIVE_QUADS",
         "LARP_GLC_COHERENT",
+        "LARP_LAMP_SHADOW_UNPACK",
     ];
     // (the switches a plain twin's key leaves out are all among them)
     assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);
     assert!(larp_shader::emit::LMB_SWITCHES.iter().all(|s| ADDED_SINCE_1_4_1.contains(s)));
     assert_eq!(&larp_shader::SWITCHES[..SWITCHES_1_4_1.len()], SWITCHES_1_4_1);
     assert_eq!(&larp_shader::SWITCHES[SWITCHES_1_4_1.len()..], ADDED_SINCE_1_4_1);
-    let environments: [&[(&str, &str)]; 5] = [
+    let environments: [&[(&str, &str)]; 6] = [
         &[],
+        &[("LARP_LAMP_SHADOW_UNPACK", "1")],
         &[("LARP_SHADER_OPT", "0")],
         &[("LARP_FAST_FP", "1"), ("LARP_F16_NATIVE", " 1 "), ("LARP_LEGACY_MUL", "fast")],
         &[("LARP_NO_LIVE_QUADS", "all"), ("LARP_DXIL_SALT", ""), ("LARP_W32_DST_READS", "0"), ("LARP_BARRIER_UAV", "1")],
@@ -975,6 +982,24 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         let mut new = blake3::Hasher::new();
         key_switches(&mut new, &larp_shader::SWITCHES, value);
         assert_eq!(new.finalize(), old.finalize(), "{environment:?}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn lamp_reader_cache_key_requires_the_linear_atlas() {
+    const READER: &str = "LARP_LAMP_SHADOW_UNPACK";
+    let key = |env: &[(&str, &str)]| {
+        let value = |name: &str| env.iter().find(|(n, _)| *n == name).map(|(_, v)| std::ffi::OsString::from(v));
+        key_value(READER, None, value)
+    };
+    assert_eq!(key(&[]), None);
+    assert_eq!(key(&[(READER, "0")]), None);
+    assert_eq!(key(&[(READER, "1")]), Some("1".into()));
+    assert_eq!(key(&[(READER, "on"), ("LARP_NATIVE_RULES", "all")]), Some("1".into()));
+    for off in [("LARP_SHADOW_ATLAS_LAYOUT", "0"), ("LARP_LAMP_SHADOW_FIX", "off"),
+                ("LARP_NATIVE_RULES", "none"), ("LARP_NATIVE_RULES", "96cc")] {
+        assert_eq!(key(&[(READER, "1"), off]), None, "{off:?}");
     }
 }
 

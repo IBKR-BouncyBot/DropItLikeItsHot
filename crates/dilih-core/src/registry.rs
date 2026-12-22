@@ -33,7 +33,7 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 855] = [
+pub static REGISTRY: [Switch; 856] = [
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),
@@ -419,6 +419,7 @@ pub static REGISTRY: [Switch; 855] = [
     sw("LARP_KEYS_CARRIED", Bool(Core), "0", "", Startup, 0, "larp-hle", "Keyboard and mouse: keys 2-9 pick only weapons the player carries (held, holstered, on the back, or pocket items), not ones stowed elsewhere"),
     sw("LARP_KEY_QUARANTINE", Bool(Core), "0", "", Startup, 0, "larp-hle", "A key held when a menu, the pause screen or the map closes is kept from the game until it is let go"),
     sw("LARP_LAMP_SHADOW_FIX", Bool(CoreOn), "1", "", Startup, 0, "larp-shader", "The ray-traced lamp shadows' atlas holds the visibility itself, the denoisers store a mean (rules of the nine atlas programs), with the shadow atlas layout on; 0 turns it off"),
+    sw("LARP_LAMP_SHADOW_UNPACK", Bool(Core), "0", "", Translate, 79, "larp-shader", "Read the six linear visibility bits separately from the two history bits in tiled lighting, with the lamp fix and shadow atlas layout enabled"),
     sw("LARP_LANE_PAIRS_LDS", Bool(CoreOn), "1", "", Translate, 76, "larp-shader", "Console wave64 compute programs with group memory and group barriers of their own may run as lane pairs (two console lanes to a host thread) where a speed rule asks for that form; 0 turns it off"),
     sw("LARP_LAUNCHER_DIR", Path, "", "a folder; empty: as unset", Startup, 0, "larp", "The own folder of the launcher, where larp zip-logs looks for its logs; unset: the one under LOCALAPPDATA"),
     sw("LARP_LAZY_TOUCH", Bool(Core), "0", "", Startup, 0, "larp-gpu", "What the lists of a flight touch is worked out only when the other host queue asks"),

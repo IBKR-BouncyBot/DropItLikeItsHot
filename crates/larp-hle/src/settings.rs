@@ -117,6 +117,12 @@ impl Opt {
     /// read what it sets (with HDR off, a start with HDR on).
     fn when(&self, live: bool, hdr: coherent::Hdr) -> When {
         match self.def.when {
+            // The game selects the lamp passes and sizes their buffers at startup.
+            // During an unpack comparison the saved value must not masquerade
+            // as a live change to those passes (#244).
+            When::Now if self.def.key == "rt_local_shadows" && larp_shader::emit::lamp_shadow_unpack() => {
+                When::Restart("the game selects the lamp shadow passes at startup")
+            }
             When::Now if self.def.target == (Target::HdrTonemap { field: 0 }) && !hdr.tone_mapping => {
                 When::Restart(if hdr.on { coherent::TONE_MAPPER_RESTART } else { coherent::TONE_MAPPER_NEEDS_HDR })
             }

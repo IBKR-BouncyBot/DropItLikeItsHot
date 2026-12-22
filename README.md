@@ -438,6 +438,12 @@ game uses DLSS in its place.
 their defaults (the launcher's Ray tracing row at Auto; right-click a row for its default). F10 marks the values
 with a known issue (see [Console defaults](#console-defaults-ray-tracing-and-shadows)).
 
+**Testing lamp shadows above Low (#244).** If dark lamp shadows show block edges at Medium or higher,
+try `LARP_LAMP_SHADOW_UNPACK=1` under **Settings > Advanced > Further switches** and restart the game.
+With this experiment enabled, changes to **F10 > Ray tracing > Ray-traced local shadows** take effect
+after a restart. The launcher presets keep that setting at Low. Compare the same spot under the same lamp
+with the switch removed. Changing the switch can require shader preparation.
+
 **No sound, for example after a GPU crash.** A graphics driver reset can take the sound device on your monitor or TV
 (HDMI or DisplayPort audio) with it. Check Windows' sound output, then start the game again. If your default device
 refuses the game's spatial audio (a virtual audio device, for example), larp tries stereo and then your other

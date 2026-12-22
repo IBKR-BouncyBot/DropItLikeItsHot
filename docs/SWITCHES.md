@@ -2609,7 +2609,24 @@ shader preparation (`crates/larp-shader/src/emit/by_hash/shadow_atlas.rs`, and f
 hold `by_hash/ops.rs`; docs/dev/NATIVE-RULES.md): the two screen-space writers by operations (`by_hash/fixes.rs`), and since the rework
 the five trace passes and the two denoisers, which had replacement files (`<hash>.compute.atlas.dxil`; a research
 folder named by `LARP_SHADER_REPLACE` may still hold them and then takes their place). Part of those programs'
-cache key: only they are prepared again when the switch changes. After upstream PR #3096.
+cache key. Only they are prepared again when the switch changes, unless this also changes the reader below.
+After upstream PR #3096.
+
+### Lamp visibility in tiled lighting (#244)
+
+| Switch | Default | What it does |
+|---|---|---|
+| `LARP_LAMP_SHADOW_UNPACK=1` | off | For the eight-bit lamp shadow read, use the six visibility bits and ignore the two history bits. Requires the defaults of `LARP_SHADOW_ATLAS_LAYOUT`, `LARP_LAMP_SHADOW_FIX` and `LARP_NATIVE_RULES` (on, on, all). |
+
+With the linear atlas writers enabled, the reader uses `(byte >> 2) / 63` in place of `byte / 255`
+where a pixel shader also reads the high four bits of the same image value. That four-bit read stays
+unchanged. The effective switch is in the shader cache key. Changing it prepares shaders again.
+
+Compare two starts at **Ray-traced local shadows** Medium, first without the switch and then with it.
+Keep the camera and time of day fixed. Look for square edges, missing shadows and flicker in the
+dark area under a lamp. The game selects its lamp shadow passes at startup. With this experiment
+active, F10 saves changes to that row for the next start. To undo the test, remove the switch,
+restore the previous local shadow setting and restart.
 
 ## Ray-tracing picture fixes (1.4)
 
@@ -3387,6 +3404,7 @@ read alike; what changed for which is in `docs/dev/SWITCH-QUIRKS.md`.
 | `LARP_KEYS_CARRIED` | on/off | 0 | - | at start | larp-hle | Keyboard and mouse: keys 2-9 pick only weapons the player carries (held, holstered, on the back, or pocket items), not ones stowed elsewhere |
 | `LARP_KEY_QUARANTINE` | on/off | 0 | - | at start | larp-hle | A key held when a menu, the pause screen or the map closes is kept from the game until it is let go |
 | `LARP_LAMP_SHADOW_FIX` | on/off | 1 | - | at start | larp-shader | The ray-traced lamp shadows' atlas holds the visibility itself, the denoisers store a mean (rules of the nine atlas programs), with the shadow atlas layout on; 0 turns it off |
+| `LARP_LAMP_SHADOW_UNPACK` | on/off | 0 | - | by the translation (in the shader cache's key) | larp-shader | Read the six linear visibility bits separately from the two history bits in tiled lighting, with the lamp fix and shadow atlas layout enabled |
 | `LARP_LANE_PAIRS_LDS` | on/off | 1 | - | by the translation (in the shader cache's key) | larp-shader | Console wave64 compute programs with group memory and group barriers of their own may run as lane pairs (two console lanes to a host thread) where a speed rule asks for that form; 0 turns it off |
 | `LARP_LAUNCHER_DIR` | Path | - | a folder; empty: as unset | at start | larp | The own folder of the launcher, where larp zip-logs looks for its logs; unset: the one under LOCALAPPDATA |
 | `LARP_LAZY_TOUCH` | on/off | 0 | - | at start | larp-gpu | What the lists of a flight touch is worked out only when the other host queue asks |

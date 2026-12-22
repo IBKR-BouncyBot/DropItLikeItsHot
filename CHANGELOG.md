@@ -2,6 +2,9 @@
 
 ## dilih-stable 1.5 (unreleased)
 
+- Test a fix for block edges in dark lamp shadows at Medium and above (#244).
+  Set `LARP_LAMP_SHADOW_UNPACK=1` in Further switches and restart. It is off by default.
+
 ### New in RC8
 
 - Upscaler quality names past 4K's width (#448): at outputs wider than 3840 (5120x2880, 5120x2160, 7680x4320 ...)

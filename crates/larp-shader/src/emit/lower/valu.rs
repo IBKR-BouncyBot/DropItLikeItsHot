@@ -228,6 +228,19 @@ impl<'a> Lower<'a> {
             }
             "v_add_f32" | "v_sub_f32" | "v_subrev_f32" | "v_mul_f32" | "v_mul_legacy_f32"
             | "v_max_f32" | "v_min_f32" => {
+                if matches!(name, "v_mul_f32" | "v_mul_legacy_f32")
+                    && let Some(raw) = self.lamp_atlas_byte(inst)
+                {
+                    // The atlas stores linear visibility in bits 7..2. The low
+                    // two bits track history and must never brighten a shadow.
+                    let raw = self.i32_of(raw)?;
+                    let shift = self.s.m.i32(2);
+                    let vis = self.s.m.bin(c, Bin::LShr, raw, shift);
+                    let vis = self.s.m.cast(c, Cast::UiToFp, vis, self.s.t.f32);
+                    let scale = self.s.m.f32((1.0f32 / 63.0).to_bits());
+                    let r = self.s.m.bin(c, Bin::Mul, vis, scale);
+                    return float(self, r);
+                }
                 let (a, bb) = (f(self, 0)?, f(self, 1)?);
                 let r = match name {
                     "v_add_f32" => {

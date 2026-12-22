@@ -238,6 +238,23 @@ pub fn lamp_shadow_fix() -> bool {
     *ON.get_or_init(|| shadow_atlas_layout() && dilih_core::switch::on("LARP_LAMP_SHADOW_FIX"))
 }
 
+/// The tiled lighting reader needs all the linear atlas writers. A diagnostic
+/// selection of native rules can leave some of those writers unpatched.
+pub fn lamp_shadow_unpack() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| lamp_shadow_unpack_for(|name| dilih_core::env::var_os(name)))
+}
+
+/// Shared by the reader and its cache key. The first two writer switches
+/// follow the same defaults and spelling rules as [`lamp_shadow_fix`].
+pub fn lamp_shadow_unpack_for(value: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let on = |name| dilih_core::switch::find(name).is_some_and(|s| s.on_for(value(name).as_deref()));
+    on("LARP_LAMP_SHADOW_UNPACK")
+        && on("LARP_SHADOW_ATLAS_LAYOUT")
+        && on("LARP_LAMP_SHADOW_FIX")
+        && matches!(NativeRules::parse(value("LARP_NATIVE_RULES").as_deref().and_then(|v| v.to_str())).0, NativeRules::All)
+}
+
 /// Whether GI Ultra's reflection fixes apply (`LARP_GI_ULTRA_REFLECT_FIX`, on since 1.4; `=0` turns
 /// them off): `super::ops`' entries of `When::GiUltraReflect` (`by_hash/reflections.rs`: the two
 /// temporal resolves' cache of reflection texels made to hold what a group reads at the screen's

@@ -1458,6 +1458,12 @@ mod tests {
         // A again: applied.
         act_on(&mut s, CONFIRM);
         assert_eq!((s.menu.edit, s.opts[o].wanted, s.menu.note.is_none()), (None, Some(1), true));
+        if larp_shader::emit::lamp_shadow_unpack() {
+            assert!(matches!(s.opts[o].when(true, s.hdr), When::Restart(_)));
+            assert_eq!(s.opts[o].queued, None, "lamp passes stay at their startup setting");
+        } else {
+            assert_eq!(s.opts[o].when(true, s.hdr), When::Now);
+        }
         // Once a setting a session: High (the same #244) applies at once.
         act_on(&mut s, RIGHT);
         assert_eq!(s.opts[o].shown(s.menu.edit.and_then(pick)), "high (known issue)");

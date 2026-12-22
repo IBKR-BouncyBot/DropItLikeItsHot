@@ -504,6 +504,11 @@ branch `port/larpcity-130`, for 1.3), read from its source and ported by hand, a
 - #3196 by staticman256 (from ReVIctory c8e29fa): `sampler_in_views` (`crates/larp-gpu/src/descriptor/host.rs`);
 - #2389: the sync scope rules in `crates/larp-gpu/src/barriers.rs` `side`.
 
+The tiled lighting read of linear lamp visibility (`LARP_LAMP_SHADOW_UNPACK`,
+`crates/larp-shader/src/emit/lower/lamp.rs` and `valu.rs`) adapts Zedjones'
+[vodka PR #4057](https://github.com/skuza-oss/vodka/pull/4057) (GPL-3.0-or-later).
+The instruction spacing and shared image value checks are local to this port.
+
 From vodka by skuza-oss (github.com/skuza-oss/vodka, v0.5.2 9ce1d88 to v0.5.4 901ec6c and 490597c; GPL-3.0-or-later;
 branch `fix/vodka-053-132`, for 1.3.3 and 1.4), read from its source and ported by hand. Most are vodka's ports of upstream larp
 fixes (larpcity/larp, GPL-3.0-or-later), credited here by their PRs; Clancy's copies were not used:

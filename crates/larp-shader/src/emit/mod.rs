@@ -106,7 +106,8 @@ mod bitcode;
 mod buffer_tests;
 pub(crate) mod by_hash;
 pub use by_hash::{
-    NativeRules, NativeSpeed, code_key, lamp_shadow_fix, native_fast, native_rules, native_speed, rules_for, shadow_atlas_layout, sun_leaf_alpha,
+    NativeRules, NativeSpeed, code_key, lamp_shadow_fix, lamp_shadow_unpack, lamp_shadow_unpack_for,
+    native_fast, native_rules, native_speed, rules_for, shadow_atlas_layout, sun_leaf_alpha,
     tiled_cb_local, tiled_cb_local_changes, with_native_rules, with_test_code, without_tiled_cb_local,
 };
 pub mod sites;

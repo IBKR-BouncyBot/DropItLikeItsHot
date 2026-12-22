@@ -56,6 +56,7 @@ mod perm;
 /// The vector ALU's operations (`valu_op` and its helpers), a child module likewise.
 #[path = "lower/valu.rs"]
 mod valu;
+mod lamp;
 /// The reciprocal read by a rounding, moved to the rounded one (`v_rcp_f32`), a child module likewise.
 #[path = "lower/rcp.rs"]
 mod rcp;
