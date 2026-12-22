@@ -471,6 +471,11 @@ ray-tracing switches, the ports from other larp forks and the tester package are
 **[docs/SWITCHES.md](docs/SWITCHES.md)**. Put a switch in Settings > Advanced > **Further switches**, one
 `NAME=value` a line (the `LARP_` prefix is optional). Test switches are off by default; some need Developer mode.
 
+To test the RC8 rendering changes, add `LARP_RC8_VISUALS=1`, restart and let shaders prepare.
+The switch changes water reflections, texture and cube filtering, fog and shadow handling.
+Use the full native rules with replacement shaders unset. Remove the switch and restart to
+compare with the default picture.
+
 Also in docs/: [asset-policy.md](docs/asset-policy.md) (what the repository may hold) and
 [vendor-support.md](docs/vendor-support.md) (AMD, NVIDIA and Intel cards; AMD and Intel processors).
 
