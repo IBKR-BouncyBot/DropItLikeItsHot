@@ -119,6 +119,7 @@ mod f16native;
 #[cfg(all(test, windows))]
 mod f16host_tests;
 mod interphigh;
+pub(crate) mod local_lights;
 mod lower;
 mod made;
 mod meshprune;

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // `LARP_FAST_HEAP_PASS`, `LARP_HEAP_HELD_SNAP`: the heap pass's index and lists beside `Picks`.
 #[path = "heappass.rs"]
 mod heappass;
+mod water;
 
 use larp_shader::{ResourceType, RootType, UsedResource};
 
@@ -7542,6 +7543,7 @@ impl State {
         (kind, stride, max): (u32, u32, u32),
         arguments: u64,
         count: Option<u64>,
+        buffer_start: u64,
     ) -> bool {
         // (nothing to run: done)
         if emptywork::skip(emptywork::INDIRECT, max == 0) {
@@ -7630,6 +7632,15 @@ impl State {
             why("no host signature");
             return dropped("no host command signature");
         };
+        // Select the full-size record before refresh, bounds checks and execution.
+        // Only a single, uncounted compute dispatch has this record layout.
+        let water = if kind == DISPATCH && max == 1 && count.is_none() && larp_shader::rc8_visuals() {
+            let records = water::Records { address: arguments, bytes: len, buffer_start };
+            self.water_arguments(p, &records, args.span())
+        } else {
+            None
+        };
+        let arguments = water.as_ref().map_or(arguments, |r| r.address);
         let offset = args.offset(arguments);
         // A dispatch by a program that takes the number of its first group,
         // which may have more groups than the host runs in one dimension:
@@ -7642,7 +7653,8 @@ impl State {
         };
         let exempt = based
             .and(p.stages.first())
-            .and_then(|stage| crate::indirect::bounded(stage.shader.hash.as_str()));
+            .and_then(|stage| crate::indirect::bounded(stage.shader.hash.as_str()))
+            .filter(|_| !water.as_ref().is_some_and(|r| r.needs_split));
         let parts = based
             .filter(|_| exempt.is_none())
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));

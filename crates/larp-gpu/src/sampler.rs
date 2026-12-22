@@ -27,9 +27,13 @@ struct Fields {
 }
 
 impl Fields {
-    fn host(&self) -> D3D12_SAMPLER_DESC {
+    fn host(&self, visuals: bool) -> D3D12_SAMPLER_DESC {
         let linear = |f: u32| u32::from(f == 1 || f == 3);
-        let aniso = self.mag >= 2 || self.min >= 2;
+        // Legend[FAC] (FiXaFAiL), fixafail/Legend dcb4c7f, GPL-3.0-or-later.
+        // ANISO_POINT at 1x is a single point tap. Classify it before
+        // LARP_ANISO_16 so the override only promotes anisotropic filters.
+        let point = visuals && self.mag == 2 && self.min == 2 && self.anisotropy == 1;
+        let aniso = !point && (self.mag >= 2 || self.min >= 2);
         // The console compares when the instruction says so, with the
         // sampler's function; the host needs a comparison sampler for that.
         // A sampler given a real test (less ... greater-or-equal) is one;
@@ -47,6 +51,8 @@ impl Fields {
         } else {
             linear(self.min) << 4 | linear(self.mag) << 2 | u32::from(self.mip == 2)
         };
+        // MIP_FILTER_NONE uses the view's base level even with MinLOD > 0.
+        let min_lod = if visuals && self.mip == 0 { 0.0 } else { self.min_lod };
         D3D12_SAMPLER_DESC {
             Filter: D3D12_FILTER((reduction << 7 | filter) as i32),
             AddressU: D3D12_TEXTURE_ADDRESS_MODE(self.address[0] as i32),
@@ -60,13 +66,8 @@ impl Fields {
             },
             ComparisonFunc: D3D12_COMPARISON_FUNC(self.compare.max(1) as i32),
             BorderColor: self.border,
-            MinLOD: self.min_lod,
-            // Without a mip filter the console samples mip 0 only.
-            MaxLOD: if self.mip == 0 {
-                self.min_lod
-            } else {
-                self.max_lod
-            },
+            MinLOD: min_lod,
+            MaxLOD: if self.mip == 0 { min_lod } else { self.max_lod },
         }
     }
 }
@@ -115,12 +116,46 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
     }
-    .host()
+    .host(larp_shader::rc8_visuals())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::with_secondary;
+    use super::*;
+
+    #[test]
+    fn rc8_visuals_point_filter_matches_immediate_sampler_before_aniso_override() {
+        let mut f = Fields {
+            mag: 2, min: 2, mip: 1, mode: 0, address: [1; 3], anisotropy: 1,
+            compare: 1, min_lod: 2.0, max_lod: 12.0, bias: 0.0, border: [0.0; 4],
+        };
+        assert_eq!(f.host(false).Filter, D3D12_FILTER_ANISOTROPIC);
+        for mip in 0..=2 {
+            f.mip = mip;
+            for (mode, reduction) in [(0, 0), (1, 0x100), (2, 0x180)] {
+                f.mode = mode;
+                let desc = f.host(true);
+                assert_eq!(desc.Filter.0 as u32, reduction | u32::from(mip == 2));
+                assert_eq!(desc.MaxAnisotropy, 1);
+                let w = [mode << 29, 0x00c0_0200, mip << 26 | 0x00a0_0000, 0];
+                let s = larp_shader::emit::StaticSampler::from_words(w);
+                let dynamic = f.host(larp_shader::rc8_visuals());
+                assert_eq!(s.filter, dynamic.Filter.0 as u32);
+                assert_eq!((desc.MinLOD, desc.MaxLOD), (s.min_lod, s.max_lod));
+            }
+        }
+        f.mode = 0;
+        f.mip = 1;
+        f.compare = D3D12_COMPARISON_FUNC_LESS_EQUAL.0 as u32;
+        assert_eq!(f.host(true).Filter, D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT);
+        f.compare = 1;
+        for (mag, min, ratio) in [(3, 3, 1), (2, 3, 1), (2, 2, 2), (2, 2, 16)] {
+            f.mag = mag;
+            f.min = min;
+            f.anisotropy = ratio;
+            assert_eq!(f.host(true).Filter, D3D12_FILTER_ANISOTROPIC);
+        }
+    }
 
     #[test]
     fn the_secondary_bias_is_added_in_sixteenths_and_held_in_range() {

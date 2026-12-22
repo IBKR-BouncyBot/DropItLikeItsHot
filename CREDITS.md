@@ -6,6 +6,9 @@ larp is GPL-3.0-or-later (`LICENSE`) and is based on VIctory by Marvisak and its
 Changes made at import: the `xtask` policy check and hook, `LARP_SHADERS_DIR` in `apps/larp/build.rs`, this file. Later changes are the commits on top.
 
 Third-party code shipped by larp:
+- `LARP_RC8_VISUALS` adapts native graphics corrections from [Legend by Legend[FAC] (FiXaFAiL)](https://github.com/fixafail/Legend/tree/dcb4c7fffb3650f20ffca131c4e3297e224e14c5), GPL-3.0-or-later.
+  The water resolve originates with Nerr/larp-nerr f73e22b via aqu1nex (VODKA #533),
+  skuza-oss/vodka 8ae22b0 and PoolBoyVI (VODKA #1285).
 - D3D12 Memory Allocator (AMD, MIT): `crates/larp-gpu/d3d12ma/` (`LICENSE.txt`, `NOTICES.txt`).
 - NVIDIA Image Scaling (NVIDIA, MIT): `crates/larp-gpu/src/nis/NIS_Scaler.h`.
 - AMD FidelityFX CAS 1.20190610 (AMD, MIT): `crates/larp-gpu/src/cas/ffx_a.h`, `ffx_cas.h` (`cas/LICENSE.txt`),

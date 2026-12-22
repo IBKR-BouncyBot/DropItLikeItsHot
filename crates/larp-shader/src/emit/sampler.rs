@@ -36,6 +36,10 @@ impl Eq for StaticSampler {}
 impl StaticSampler {
     /// Decodes the four sampler words.
     pub fn from_words(w: [u32; 4]) -> Self {
+        Self::decode(w, crate::rc8_visuals())
+    }
+
+    fn decode(w: [u32; 4], visuals: bool) -> Self {
         let bits = |word: u32, at: u32, n: u32| word >> at & ((1 << n) - 1);
         // wrap, mirror, clamp, mirror once; the half-border modes have no
         // D3D form and become their nearest.
@@ -46,7 +50,12 @@ impl StaticSampler {
             2 => 3,
             _ => 0,
         };
-        let filter = if mag >= 2 || min >= 2 {
+        // Legend[FAC] (FiXaFAiL), fixafail/Legend dcb4c7f, GPL-3.0-or-later.
+        // Match CreateSamplerX before the optional 16x promotion. Anisotropic
+        // point at 1x is one point tap with the requested mip filter.
+        let max_anisotropy = 1 << bits(w[0], 9, 3).min(4);
+        let point = visuals && mag == 2 && min == 2 && max_anisotropy == 1;
+        let filter = if !point && (mag >= 2 || min >= 2) {
             0x55 | reduction << 7
         } else {
             (min & 1) << 4 | (mag & 1) << 2 | u32::from(mip == 2) | reduction << 7
@@ -62,13 +71,33 @@ impl StaticSampler {
             filter,
             address: [0, 3, 6].map(|at| address(bits(w[0], at, 3))),
             mip_lod_bias: ((bits(w[2], 0, 14) << 18) as i32 >> 18) as f32 / 256.0,
-            max_anisotropy: 1 << bits(w[0], 9, 3).min(4),
+            max_anisotropy,
             comparison: bits(w[0], 12, 3) + 1,
             // shortcut: a custom border colour (type 3, a table entry) becomes
             // transparent black; upgrade when a title uses one.
             border: bits(w[3], 30, 2) % 3,
             min_lod,
             max_lod,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc8_visuals_one_tap_point_preserves_mip_and_reduction() {
+        for (mode, reduction) in [(0, 0), (1, 0x100), (2, 0x180)] {
+            for mip in 0..=2 {
+                let mut w = [mode << 29, 0x00c0_0000, mip << 26 | 0x00a0_0000, 0];
+                assert_eq!(StaticSampler::decode(w, false).filter, reduction | 0x55);
+                let tap = StaticSampler::decode(w, true);
+                assert_eq!(tap.filter, reduction | u32::from(mip == 2));
+                assert_eq!(tap.max_anisotropy, 1);
+                w[0] |= 1 << 9;
+                assert_eq!(StaticSampler::decode(w, true), StaticSampler::decode(w, false));
+            }
         }
     }
 }

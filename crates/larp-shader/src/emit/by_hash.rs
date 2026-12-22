@@ -288,18 +288,26 @@ pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
     lds_rule(code).unwrap_or_else(|| cs.lds_bytes())
 }
 
-/// The rules of [`OWN_CODE`] (and, switched on, [`NO_VIGNETTE`],
-/// [`NO_SCREEN_GRADIENT_DM`], [`NO_LENS_FLARE`], [`SHADOW_ATLAS`] and [`LAMP_SHADOW`]) for a program's GFX10 code as stored, on this host, in the table's order:
+/// Padding checks for the compacted fog tile lists, and the paired water rules.
+/// Like the other code tables, each keys the shader cache only where it applies.
+const FOG_TILE_BOUNDS: &[Code] = include!("by_hash/fog_tile_bounds.rs");
+const WATER: &[Code] = include!("by_hash/water.rs");
+
+/// The rules of [`OWN_CODE`] and the switched tables for a program's GFX10
+/// code as stored, on this host, in the tables' order:
 /// a program may have several, each a stretch of its own.
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
     let asked = super::postfx::asked();
-    let opt_in: [(bool, &'static [Code]); 5] = [
+    let visuals = crate::rc8_visuals();
+    let opt_in: [(bool, &'static [Code]); 7] = [
         (super::postfx::vignette() != super::postfx::Vignette::Game, NO_VIGNETTE),
         (asked.gradient, NO_SCREEN_GRADIENT_DM),
         (no_lens_flare(), NO_LENS_FLARE),
         (shadow_atlas_layout(), SHADOW_ATLAS),
         (lamp_shadow_fix(), LAMP_SHADOW),
+        (visuals, FOG_TILE_BOUNDS),
+        (visuals, WATER),
     ];
     // (`LARP_NATIVE_RULES`, by the hash of the program being translated on this thread)
     let native = native(current_hash());
@@ -691,6 +699,8 @@ pub(super) struct Lowering {
     pub ordered_views: bool,
     /// [`EXCHANGED_ADDS`].
     pub exchanged_adds: bool,
+    /// Round texel-edge point samples in the sun shadow min/max pyramid.
+    pub rounded_points: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
@@ -719,6 +729,10 @@ fn lowering_of(h: u64) -> Lowering {
         own_barriers: OWN_BARRIERS.iter().find(|e| e.0 == h).map(|e| e.1),
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
+        // Legend dcb4c7f (GPL-3.0-or-later). CS_MinMaxGenerateMipMaps samples
+        // exact texel edges in a non-power-of-two atlas. Other programs keep
+        // their original coordinates, including the classifier itself.
+        rounded_points: h == 0x52a8_6f2c_41d1_882b && crate::rc8_visuals(),
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
             .then_some((4, 480)),
@@ -737,6 +751,7 @@ thread_local! {
             own_barriers: None,
             ordered_views: false,
             exchanged_adds: false,
+            rounded_points: false,
             uint_buffer: None,
         }) };
 }
@@ -1287,7 +1302,7 @@ fn rule_of(h: u64) -> Option<Rule> {
 /// translation goes on as before if it does not take. larpcity/larp PR #2941 (BenjaminEmag).
 const LOCAL_SHADOW_CLASSIFIER: u64 = 0x2620_6188_6907_2a85;
 
-fn local_shadow_classifier() -> bool {
+pub(super) fn local_shadow_classifier() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| dilih_core::switch::on("LARP_LOCAL_SHADOW_CLASSIFIER"))
 }
@@ -1743,7 +1758,7 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
     let l = lowering_of(h);
     if l != Lowering::default() {
         let Lowering {
-            alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds, uint_buffer,
+            alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds, rounded_points, uint_buffer,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -1758,6 +1773,9 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
         }
         f.bool(ordered_views);
         f.bool(exchanged_adds);
+        if rounded_points {
+            f.u64(0x524f_554e_4450_5453); // ROUNDPTS
+        }
         if let Some((user_data, dword)) = uint_buffer {
             f.u64(8);
             f.u64(u64::from(user_data));
@@ -1898,6 +1916,54 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rc8_visuals_only_rounds_the_shadow_pyramid() {
+        let h = 0x52a8_6f2c_41d1_882b;
+        with_native_rules(NativeRules::All, || {
+            assert_eq!(lowering_of(h).rounded_points, crate::rc8_visuals());
+            assert!(!lowering_of(h ^ 1).rounded_points);
+        });
+        with_native_rules(NativeRules::None, || assert!(!lowering_of(h).rounded_points));
+    }
+
+    #[test]
+    fn rc8_visuals_code_stretches_fit_and_do_not_overlap() {
+        let all: Vec<_> = FOG_TILE_BOUNDS.iter().chain(WATER).collect();
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.from < a.to && a.to <= a.len && (a.from | a.to).is_multiple_of(4));
+            assert!(a.words.len() * 4 <= a.to - a.from);
+            let others = all[i + 1..].iter().copied().chain(OWN_CODE).chain(NO_VIGNETTE)
+                .chain(NO_SCREEN_GRADIENT_DM).chain(NO_LENS_FLARE).chain(SHADOW_ATLAS).chain(LAMP_SHADOW);
+            for b in others.filter(|b| (b.len, b.fnv) == (a.len, a.fnv)) {
+                assert!(a.to <= b.from || b.to <= a.from, "{:#018x}: {:#x} and {:#x} overlap", a.fnv, a.from, b.from);
+            }
+            for at in crate::emit::ops::places(a.len, a.fnv) {
+                assert!(at < a.from || a.to <= at, "{:#018x}: operation at {at:#x}", a.fnv);
+            }
+        }
+    }
+
+    #[test]
+    fn rc8_visuals_fog_padding_skips_both_lists_without_moving_the_exit() {
+        let mut code = S_NOP.to_le_bytes().repeat(2240 / 4);
+        for rule in FOG_TILE_BOUNDS {
+            assert_eq!((rule.len, rule.fnv), (2240, 0x344d_95a2_00f6_26b7));
+            apply(&mut code, rule);
+        }
+        code[0x7b4..0x7b8].copy_from_slice(&0xBF81_0000u32.to_le_bytes());
+        let decoded = crate::gfx10::decode(&code).expect("fog bounds decode");
+        for at in [0x708, 0x758] {
+            let branch = decoded.iter().find(|i| i.offset == at).unwrap();
+            assert_eq!(branch.name(), Some("s_cbranch_execz"));
+            let rel = branch.words[0] & 0xffff;
+            assert_eq!(at + 4 + rel as usize * 4, 0x7b4);
+        }
+        for at in [0x750, 0x754] {
+            let cmp = decoded.iter().find(|i| i.offset == at).unwrap();
+            assert_eq!(cmp.name(), Some("v_cmpx_gt_u32"));
+        }
+    }
 
     /// The code swaps of the fixes of every run: [`OWN_CODE`].
     fn own_code() -> impl Iterator<Item = &'static Code> {

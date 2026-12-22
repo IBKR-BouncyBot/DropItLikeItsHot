@@ -4,6 +4,8 @@
 
 ### New in RC8
 
+- Experimental water reflections, texture and cube filtering, fog, sun and local shadow changes.
+  Try `LARP_RC8_VISUALS=1`.
 - Upscaler quality names past 4K's width (#448): at outputs wider than 3840 (5120x2880, 5120x2160, 7680x4320 ...)
   the launcher now shows the render size larp really uses, held at 3840 wide, marked "(capped)", e.g. "DLAA (capped)
   75% · 3840x2160". The picture itself is unchanged.

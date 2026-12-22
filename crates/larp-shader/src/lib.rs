@@ -19,6 +19,26 @@ pub mod spill;
 pub mod structure;
 mod tile_alloc;
 
+/// Water dispatch and the resolve's coordinate rules must be switched together.
+/// Decline partial native rules and replacement directories for this mode.
+pub fn rc8_visuals() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if !dilih_core::switch::on("LARP_RC8_VISUALS") {
+            return false;
+        }
+        let replacements = dilih_core::env::var_os("LARP_SHADER_REPLACE");
+        let enabled = emit::native_rules().0 == emit::NativeRules::All
+            && replacements.as_deref().is_none_or(|v| v.to_str().is_some_and(|s| matches!(s.trim(), "" | "0" | "none" | "off")));
+        if enabled {
+            eprintln!("NATIVE-OPS LARP_RC8_VISUALS: water, sampler, fog and shadow corrections enabled");
+        } else {
+            eprintln!("NATIVE-OPS LARP_RC8_VISUALS: skipped with restricted native rules or replacement shaders");
+        }
+        enabled
+    })
+}
+
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
 pub use native::{
@@ -109,6 +129,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/meshprune.rs"),
         include_str!("emit/meshexact.rs"),
         include_str!("emit/mod.rs"),
+        include_str!("emit/local_lights.rs"),
         include_str!("emit/ops.rs"),
         include_str!("emit/ordered_entry.rs"),
         include_str!("emit/own_bits.rs"),

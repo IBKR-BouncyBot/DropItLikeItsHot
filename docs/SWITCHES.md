@@ -1484,6 +1484,17 @@ What larp-frontier calls experimental ray tracing (off by default there too) is 
 High's 32 march steps and 32 probe atlas are `gi_high_plus` (the same two values, High's roughness cutoff kept), and
 GI Ultra's decoupled probes at 32 px (32 / 4 / 2.0) are `LARP_GI_ULTRA_PROBES=32`. GI Ultra is not held at High.
 
+LARP_RC8_VISUALS=1 enables the full-resolution water resolve on matching buffers,
+cube mip and texture sampler corrections, fog bounds and sun shadow rounding.
+The matching wave64 local shadow classifier can consider up to 64 lights per tile
+when the group has room. Partial and crowded tiles keep lower limits. Turning
+LARP_LOCAL_SHADOW_CLASSIFIER off also disables the extension.
+
+Restart after changing the switch and allow shader preparation to finish. Use the
+full native rules and leave replacement shaders unset. Otherwise the visual changes
+are skipped so that dispatches and shaders stay paired. Rendering water at full
+resolution and keeping more lights can increase frame time.
+
 Not here yet: passing a single denoise pass through (reflections' SVGF, variance and history passes, the sun shadow
 mask denoiser, the GI probe filters) so Ray Reconstruction gets the raw signal. Each needs its noisy input copied to
 its output, which needs recordings of the passes' bindings first.
@@ -3592,6 +3603,7 @@ read alike; what changed for which is in `docs/dev/SWITCH-QUIRKS.md`.
 | `LARP_RATE_FLOOR` | on/off | 1 | - | at start | larp-gpu | The frame clock never ticks faster than the frame-rate cap the title is given (a cap of 40: 25 ms ticks, not 60 Hz ones); acts only where the title asks for a shorter interval than its cap (40, 45, 50); 0 restores the 60 Hz ticks |
 | `LARP_RAWINPUT_THREAD` | on/off | 1 | - | at start | larp-hle | Raw mouse input is read on its own thread; 0, off, false or no puts it on the game window |
 | `LARP_RAY_TILES_DXIL` | Path | - | a file | at start | larp-gpu | Test only: the compiled replacement of the ray tile sort, for an ignored test that needs a card |
+| `LARP_RC8_VISUALS` | on/off | 0 | - | by the translation (in the shader cache's key) | larp-shader | Experimental water reflections, cube and texture filtering, fog and sun sampling and extended local light classification with native rules |
 | `LARP_RCP_ROUNDED` | on/off | 1 | - | by the translation (in the shader cache's key) | larp-shader | A reciprocal that a rounding to a whole number reads is moved to the rounded reciprocal; 0 turns it off |
 | `LARP_RECORD` | List | - | <hash>[:c],... (8 or 16 hex digits, optional 0x, :c = constants only) | at start | larp-gpu | Pass recorder: the shader programs whose passes are recorded; unset, the recorder is off |
 | `LARP_RECORD_BACKLOG_MB` | Int | 1536 | >=1 clamped | at start | larp-gpu | Pass recorder: the most MiB of records waiting to be written |

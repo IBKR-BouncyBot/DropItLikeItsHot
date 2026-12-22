@@ -2627,7 +2627,8 @@ extern "system" fn execute_indirect(
     let Some((stride, args)) = crate::signature::layout(signature) else {
         return;
     };
-    let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
+    let buffer = crate::resource::buffer_bytes(arguments);
+    let address = buffer.and_then(|(p, _)| (p as u64).checked_add(offset));
     let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
     let mut ran = false;
     let _ = crate::draw::indirect_why();
@@ -2637,7 +2638,8 @@ extern "system" fn execute_indirect(
         const DISPATCH: u32 = 2;
         let kind = host_kind(*kind);
         with_state(this, |list, s| {
-            ran = s.execute_indirect(list, (kind, stride, max), address, counter);
+            let buffer_start = address - offset;
+            ran = s.execute_indirect(list, (kind, stride, max), address, counter, buffer_start);
             if kind != DISPATCH {
                 s.queried(list, ran);
             }

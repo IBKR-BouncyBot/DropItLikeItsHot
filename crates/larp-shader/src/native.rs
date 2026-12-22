@@ -188,6 +188,9 @@ impl NativeProgram {
             code[at..at + 4].copy_from_slice(&word.to_le_bytes());
         }
         crate::tile_alloc::patch_on(self.stage, self.wave64, &mut code);
+        if self.stage == HwStage::Cs && self.wave64 && self.vgprs == 117 {
+            crate::emit::local_lights::extend(&mut code);
+        }
         if let StageIo::Ps { patches, .. } = &self.io {
             for p in patches {
                 let at = p.offset as usize * 4;

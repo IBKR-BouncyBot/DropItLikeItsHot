@@ -342,6 +342,70 @@ mod gpu {
         build_valu_cs(&body)
     }
 
+    // Synthetic compute samples adapted from Legend[FAC] (FiXaFAiL),
+    // fixafail/Legend dcb4c7f, GPL-3.0-or-later. RC8 packs each pair of
+    // 16-bit derivatives in one VGPR, then the face with the LOD floor.
+    fn rc8_sampler_body(w0: u32, w2: u32) -> Vec<u32> {
+        let mut body = vec![s_mov_b32(7, 0x80)];
+        body.extend([0x3D << 26 | 0x03 << 18 | 12 << 6 | 6 >> 1, 3 << 25]);
+        for (reg, word) in [(20, w0), (21, 4 << 20), (22, w2)] {
+            body.extend([s_mov_b32(reg, 0xff), word]);
+        }
+        body.push(s_mov_b32(23, 0x80));
+        body
+    }
+
+    #[test]
+    fn rc8_visuals_cube_grad_clamp_is_only_used_for_the_clamped_opcode() {
+        for a16 in [false, true] {
+            for wave64 in [false, true] {
+                for clamped in [false, true] {
+                    let mut body = rc8_sampler_body(0x92, 1 << 26);
+                    body.extend([vop1(1, 0, sgpr(0)), vop1(1, 1, 128)]);
+                    if a16 {
+                        body.extend([vop1(1, 2, 255), 0x3e00_3e00, vop1(1, 3, sgpr(1))]);
+                    } else {
+                        body.extend([vop1(1, 2, 128), vop1(1, 3, 128)]);
+                        for reg in [4, 5] {
+                            body.extend([vop1(1, reg, 255), 1.5f32.to_bits()]);
+                        }
+                        body.extend([vop1(1, 6, sgpr(1)), vop1(1, 7, sgpr(2))]);
+                    }
+                    let op = if clamped { 0x23 } else { 0x22 };
+                    body.extend([0x3C << 26 | op << 18 | 0x118, 3 << 16 | 5 << 21 | u32::from(a16) << 30]);
+                    let (_, ops) = super::super::shader::recording(|| build_cs_with(&body, true, [1, 1, 1], wave64, false));
+                    let samples: Vec<_> = ops.iter().filter(|s| s.starts_with("sample")).map(String::as_str).collect();
+                    let grad = clamped && crate::rc8_visuals();
+                    assert_eq!(samples, [if grad { "sampleGrad.f32" } else { "sampleLevel.f32" }]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rc8_visuals_only_moves_rounded_point_samples_in_the_sun_shadow_pyramid() {
+        use super::super::by_hash::{Lowering, enter_lowering};
+        for (listed, w0, w2, moved) in [
+            (true, 0, 1 << 26, true),
+            (true, 0, 0, true),
+            (false, 0, 1 << 26, false),
+            (true, 1 << 27, 1 << 26, false),
+            (true, 0, 2 << 26, false),
+            (true, 0, 1 << 20, false),
+            (true, 0, 1 << 22, false),
+        ] {
+            let _guard = enter_lowering(Lowering { rounded_points: listed, ..Lowering::default() });
+            for op in [0x24, 0x27] {
+                let mut body = rc8_sampler_body(w0 | 0x92, w2);
+                // image_sample_l or image_sample_lz. Coordinates in v1,v2 and mip in v3.
+                body.extend([0x3C << 26 | op << 18 | 0x108, 1 | 3 << 16 | 5 << 21]);
+                let (_, ops) = super::super::shader::recording(|| build_cs(&body, true));
+                let sizes = ops.iter().filter(|s| *s == "getDimensions").count();
+                assert_eq!(sizes, if !moved { 0 } else if op == 0x24 && w2 != 0 { 2 } else { 1 });
+            }
+        }
+    }
+
     #[test]
     fn scalar_uint_table_uav_emits_integer_load_and_full_mask_store() {
         use super::super::by_hash::{Lowering, enter_lowering};

@@ -33,7 +33,7 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 855] = [
+pub static REGISTRY: [Switch; 856] = [
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),
@@ -624,6 +624,7 @@ pub static REGISTRY: [Switch; 855] = [
     sw("LARP_RATE_FLOOR", Bool(CoreOn), "1", "", Startup, 0, "larp-gpu", "The frame clock never ticks faster than the frame-rate cap the title is given (a cap of 40: 25 ms ticks, not 60 Hz ones); acts only where the title asks for a shorter interval than its cap (40, 45, 50); 0 restores the 60 Hz ticks"),
     sw("LARP_RAWINPUT_THREAD", Bool(CoreOn), "1", "", Startup, 0, "larp-hle", "Raw mouse input is read on its own thread; 0, off, false or no puts it on the game window"),
     sw("LARP_RAY_TILES_DXIL", Path, "", "a file", Startup, 0, "larp-gpu", "Test only: the compiled replacement of the ray tile sort, for an ignored test that needs a card"),
+    sw("LARP_RC8_VISUALS", Bool(Core), "0", "", Translate, 79, "larp-shader", "Experimental water reflections, cube and texture filtering, fog and sun sampling and extended local light classification with native rules"),
     sw("LARP_RCP_ROUNDED", Bool(CoreOn), "1", "", Translate, 37, "larp-shader", "A reciprocal that a rounding to a whole number reads is moved to the rounded reciprocal; 0 turns it off"),
     sw("LARP_RECORD", List, "", "<hash>[:c],... (8 or 16 hex digits, optional 0x, :c = constants only)", Startup, 0, "larp-gpu", "Pass recorder: the shader programs whose passes are recorded; unset, the recorder is off"),
     sw("LARP_RECORD_BACKLOG_MB", Int, "1536", ">=1 clamped", Startup, 0, "larp-gpu", "Pass recorder: the most MiB of records waiting to be written"),
