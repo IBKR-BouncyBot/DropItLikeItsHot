@@ -2034,6 +2034,70 @@ thread_local! {
     pub(super) static WIDENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+// Register waterfall check and synthetic test adapted from fixafail/Legend
+// a3be0e2, Copyright (C) 2026 Legend[FAC] (FiXaFAiL), GPL-3.0-or-later.
+// Both halves can reach the first read together yet disagree on a later
+// EXEC retry.
+// The first-lane exchange uses group barriers. Vote across the 64 lanes
+// on the backedge, keeping EXEC itself per lane to protect served lanes.
+pub(crate) fn local_shadow_single_pass() -> bool {
+    by_hash::local_shadow_retry(by_hash::current_hash())
+}
+
+fn indexed_retry(p: &ir::Program, b: usize, op: &str) -> bool {
+    let block = &p.blocks[b];
+    // resource::track proves the mask and operand dependencies. Exclude
+    // any additional work that could depend on the iteration count.
+    matches!(block.exit, ir::Exit::Branch { taken, not_taken } if taken == b && not_taken != b)
+        && block.insts.iter().map(|i| i.name()).eq([
+            "v_readfirstlane_b32", "v_cmp_eq_u32", "s_and_saveexec_b64",
+            "s_mov_b32", op, "s_xor_b64", "s_cbranch_execnz",
+        ])
+}
+
+pub(crate) fn shadow_mask_retry(p: &ir::Program, b: usize) -> bool {
+    match p.blocks[b].offset {
+        0x168 | 0x230 | 0x2f8 | 0x3c0 | 0x488 | 0x550 => indexed_retry(p, b, "v_movreld_b32"),
+        0xb68 | 0x2510 => indexed_retry(p, b, "v_movrels_b32"),
+        _ => false,
+    }
+}
+
+fn needs_shadow_vote(p: &ir::Program, b: usize, proof: &resource::Waterfall) -> bool {
+    matches!(p.blocks[b].offset, 0xb68 | 0x2510) && shadow_mask_retry(p, b)
+        && !proof.compares.contains(&(b, 1))
+}
+
+#[test]
+fn local_shadow_indexed_retry_uses_the_entire_wave() {
+    // Synthetic wave64 case adapted from Legend a3be0e2. Group by v0,
+    // read one vector register per distinct index and restore EXEC.
+    let build = |move_op: u32| {
+        let words = [
+            0xbe88_047e, 0x7e0c_0500, 0xd4c2_0002, 0x0002_0006,
+            0xbe82_2402, 0xbefc_0306, move_op, 0x89fe_027e,
+            0xbf89_fff8, 0xbefe_0408, 0xbf81_0000,
+        ];
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        ir::build(&bytes, true, 8).unwrap()
+    };
+    let mut p = build(0x7e02_8702);
+    let header = p.blocks.iter().position(|b| b.offset == 4).unwrap();
+    assert!(!shadow_mask_retry(&p, header));
+    p.blocks[header].offset = 0x168;
+    assert!(!shadow_mask_retry(&p, header));
+    p.blocks[header].offset = 0x2510;
+    assert!(shadow_mask_retry(&p, header));
+    let mut proof = resource::Waterfall::default();
+    assert!(needs_shadow_vote(&p, header, &proof));
+    proof.compares.push((header, 1));
+    assert!(!needs_shadow_vote(&p, header, &proof));
+    let st = structure::structure_wide(&p, &[header].into_iter().collect()).unwrap();
+    assert!(st.wide.contains(&header));
+    assert_eq!(st.wave_any[header], Some(true));
+    assert!(!indexed_retry(&build(0x7e02_0302), header, "v_movrels_b32"));
+}
+
 /// `p` (a console wave64 compute program on a host of 32-lane waves) with the per-lane
 /// branches around its cross-lane code taken wave-wide ([`structure::structure_wide`]): the
 /// lowering names the blocks where the two host waves must meet and could not
@@ -2067,6 +2131,7 @@ fn widen(
         _ => return Err(NOT),
     }
     let mut wide = std::collections::HashSet::new();
+    let shadow_retry = !per_lane_resources && native.wave64 && local_shadow_single_pass();
     let per_lane = if per_lane_resources {
         let st = structure::structure(p)?;
         Some(resource::track(p, &native.layout, native.stage, Some(&st))?)
@@ -2084,6 +2149,19 @@ fn widen(
                 &tracked
             }
         };
+        if shadow_retry {
+            // Only a remaining first-lane read needs group communication.
+            // Rebuild the structured form if a retry must be widened.
+            let before = wide.len();
+            for b in 0..p.blocks.len() {
+                if needs_shadow_vote(p, b, &res.waterfall) {
+                    wide.insert(b);
+                }
+            }
+            if wide.len() != before {
+                continue;
+            }
+        }
         lower::take_needs();
         let r = emit_program(c, native, p, &st, &io, res);
         let needs = lower::take_needs();

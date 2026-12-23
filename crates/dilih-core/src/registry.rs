@@ -33,7 +33,7 @@ const fn sw(
 
 /// Every switch, sorted by name.
 #[rustfmt::skip]
-pub static REGISTRY: [Switch; 864] = [
+pub static REGISTRY: [Switch; 865] = [
     sw("LARP_ACCENT", Enum, "", "default|orange|blue|green|purple|red|pink", Startup, 0, "larp-hle", "The in-game panels' accent colour at the start; unset keeps the settings file's; fixes nothing"),
     sw("LARP_AFTERMATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder for the card driver's fault dumps (NVIDIA Aftermath, Windows only); unset: off"),
     sw("LARP_AFTERMATH_PATH", Path, "", "a folder; empty reads as unset", Startup, 0, "larp-gpu", "Folder the Aftermath library is loaded from; unset: the usual library search"),
@@ -457,6 +457,7 @@ pub static REGISTRY: [Switch; 864] = [
     sw("LARP_LMB_PASSES_LIVE", Bool(CoreOn), "1", "", Live, 0, "larp-core", "0: binds run the plain twins of the programs the LARP_LMB_ passes changed (live A/B of those passes)"),
     sw("LARP_LMB_SINK", Bool(Core), "0", "", Translate, 59, "larp-shader", "Shader clean-up pass: an instruction without an effect moves down to the block all its readers are in or below"),
     sw("LARP_LOCAL_SHADOW_CLASSIFIER", Bool(CoreOn), "1", "", Startup, 0, "larp-shader", "The whole-wave rule for the ray-traced local shadows' tile classifier; 0 turns it off"),
+    sw("LARP_LOCAL_SHADOW_RETRY", Bool(Core), "0", "", Startup, 0, "larp-shader", "Try one pass per lane for indexed mask operations in the local shadow classifier, with whole-wave retries for unproven reads (experimental)"),
     sw("LARP_LOCK_TRIMS", Bool(Core), "0", "", Live, 0, "larp-core", "Small trims of shared locks on the draw path: host copies found without their lock, draw counts per thread"),
     sw("LARP_LOD_HOLD", Bool(Core), "0", "", Startup, 0, "larp", "1 holds the world LOD scale at the lod_scale of the settings; off: the game keeps its own"),
     sw("LARP_LOG", Text, "minimal", "minimal, full or warn (trimmed, any case); any other value is a tracing filter taken as written", Startup, 0, "larp-core", "How much the log keeps: minimal, full, warn, or a filter such as warn,target=info; diagnostics builds default to full"),

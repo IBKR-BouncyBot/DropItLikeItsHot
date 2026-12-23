@@ -4,6 +4,8 @@
 
 ### New in RC9
 
+- Ray-traced local shadows have an optional per-lane path for tile mask lookups on Wave32 cards.
+  Set `LARP_LOCAL_SHADOW_RETRY=1` before starting to try it. It is off by default.
 - Fog: the blocky patches that could show in the sky while panning (the RC8 known issue) are fixed again, by a
   rewritten fix that is on by default. `LARP_FOG_TILE_CLAMP=0` in Settings > Advanced > Further switches turns it
   off.

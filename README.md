@@ -471,6 +471,10 @@ ray-tracing switches, the ports from other larp forks and the tester package are
 **[docs/SWITCHES.md](docs/SWITCHES.md)**. Put a switch in Settings > Advanced > **Further switches**, one
 `NAME=value` a line (the `LARP_` prefix is optional). Test switches are off by default; some need Developer mode.
 
+For a test of ray-traced local shadows, set `LARP_LOCAL_SHADOW_RETRY=1` before starting. On Wave32 cards the
+tile classifier can then read and write indexed mask registers per lane when the translator proves it is safe.
+This needs the default `LARP_LOCAL_SHADOW_CLASSIFIER` rule. Remove the switch and restart to undo the test.
+
 Also in docs/: [asset-policy.md](docs/asset-policy.md) (what the repository may hold) and
 [vendor-support.md](docs/vendor-support.md) (AMD, NVIDIA and Intel cards; AMD and Intel processors).
 

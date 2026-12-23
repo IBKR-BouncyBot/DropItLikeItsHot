@@ -1305,6 +1305,14 @@ fn rule_of(h: u64) -> Option<Rule> {
 /// translation goes on as before if it does not take. larpcity/larp PR #2941 (BenjaminEmag).
 const LOCAL_SHADOW_CLASSIFIER: u64 = 0x2620_6188_6907_2a85;
 
+pub(super) fn local_shadow_retry(h: u64) -> bool {
+    // A wave64 host can also request an alternate wave32 form. Keep
+    // that translation and its cache key unchanged together.
+    h == LOCAL_SHADOW_CLASSIFIER && super::host_uses_wave32() && !super::lower::host_runs_wave64()
+        && local_shadow_classifier()
+        && dilih_core::switch::on("LARP_LOCAL_SHADOW_RETRY")
+}
+
 fn local_shadow_classifier() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| dilih_core::switch::on("LARP_LOCAL_SHADOW_CLASSIFIER"))
@@ -1750,6 +1758,10 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
     if let Some(rule) = rule_of(h) {
         f.u64(3);
         f.u64(rule_code(rule));
+        any = true;
+    }
+    if local_shadow_retry(h) {
+        f.u64(0x4c53_5245_5452_5932); // LSRETRY2
         any = true;
     }
     // `LARP_DECAL_WHOLE`: the rule's form first ([`DECAL_RESOLVE`])

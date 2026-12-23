@@ -377,9 +377,15 @@ pub fn track(
     // descriptor's loop, one pass serves every lane instead of one pass per distinct index,
     // each a select over the whole register range (CS_ShadowTileBalanceRTCost: 7 such loops
     // over 87 registers). Unproven, the loop is lowered as it stands.
-    if movrel_waterfall_on() {
+    // Reuse the existing Darner proof for the local shadow classifier
+    // without enabling this translation option for unrelated programs.
+    let all_movrel = movrel_waterfall_on();
+    if all_movrel || crate::emit::local_shadow_single_pass() {
         let mut movrel_at = std::collections::BTreeMap::<usize, (Vec<usize>, Vec<Value>)>::new();
         for (b, block) in p.blocks.iter().enumerate() {
+            if !all_movrel && !crate::emit::shadow_mask_retry(p, b) {
+                continue;
+            }
             for (i, inst) in block.insts.iter().enumerate() {
                 if !inst.name().starts_with("v_movrel") {
                     continue;

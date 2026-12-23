@@ -1,5 +1,7 @@
 ﻿# Credits
 
+- Local shadow register retry guard and synthetic regression case adapted from [Legend](https://github.com/fixafail/Legend/commit/a3be0e2af40f0fe043045a3d6410fec4953d9cd0) by Legend[FAC] (FiXaFAiL), GPL-3.0-or-later. The single-pass path uses the existing Darner register waterfall proof.
+
 This branch (`larp-base`) is **larp** by CNF, imported on 2026-12-05 from the
 source archive the owner provided (`src.zip`); updated the same day from a newer archive (SHA-256 `936c4c11afc04b820ba17ac63f12114678adad36cccf2d78339cf5ce776a193b`).
 larp is GPL-3.0-or-later (`LICENSE`) and is based on VIctory by Marvisak and its contributors (GPL-3.0).

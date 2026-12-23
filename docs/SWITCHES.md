@@ -3446,6 +3446,7 @@ read alike; what changed for which is in `docs/dev/SWITCH-QUIRKS.md`.
 | `LARP_LMB_PASSES_LIVE` | on/off | 1 | - | live | larp-core | 0: binds run the plain twins of the programs the LARP_LMB_ passes changed (live A/B of those passes) |
 | `LARP_LMB_SINK` | on/off | 0 | - | by the translation (in the shader cache's key) | larp-shader | Shader clean-up pass: an instruction without an effect moves down to the block all its readers are in or below |
 | `LARP_LOCAL_SHADOW_CLASSIFIER` | on/off | 1 | - | at start | larp-shader | The whole-wave rule for the ray-traced local shadows' tile classifier; 0 turns it off |
+| `LARP_LOCAL_SHADOW_RETRY` | on/off | 0 | - | at start | larp-shader | Try one pass per lane for indexed mask operations in the local shadow classifier, with whole-wave retries for unproven reads (experimental) |
 | `LARP_LOCK_TRIMS` | on/off | 0 | - | live | larp-core | Small trims of shared locks on the draw path: host copies found without their lock, draw counts per thread |
 | `LARP_LOD_HOLD` | on/off | 0 | - | at start | larp | 1 holds the world LOD scale at the lod_scale of the settings; off: the game keeps its own |
 | `LARP_LOG` | Text | minimal | minimal, full or warn (trimmed, any case); any other value is a tracing filter taken as written | at start | larp-core | How much the log keeps: minimal, full, warn, or a filter such as warn,target=info; diagnostics builds default to full |
