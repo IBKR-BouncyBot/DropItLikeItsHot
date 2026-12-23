@@ -36,6 +36,25 @@ use crate::dxbc::{Container, FourCC};
 /// Vertices emitted per rectangle: two triangles.
 const VERTICES: u32 = 6;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_RECT_STRIP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_RECT_STRIP=1` (off by default; read once; after larp-more-better v0.8.1's rectangles
+/// without a geometry stage, `LARP_ZERO_GS_RECT`, which this does not port): the geometry
+/// stage emits each rectangle as one strip of four vertices, not two triangles of three, a
+/// third less for the stage to write and the rasterizer to read. The same triangles, the same
+/// turning; flat values are the first vertex's at every vertex.
+fn rect_strip() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_RECT_STRIP.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_RECT_STRIP"))
+}
+
 /// The scalars a geometry shader may emit per invocation (vertices times
 /// output components).
 const MAX_SCALARS: u32 = 1024;
@@ -88,8 +107,9 @@ fn build(mut outputs: Vec<SigElement>, ps_inputs: &[SigElement]) -> Result<Vec<u
         e.usage = (1 << e.cols) - 1;
     }
     let mut s = Shader::new(false);
+    // (`LARP_RECT_STRIP`: one strip of four)
     s.geometry = Some(Geometry {
-        max_vertices: VERTICES,
+        max_vertices: if rect_strip() { 4 } else { VERTICES },
     });
     s.inputs = outputs.clone();
     // The primitive id the pixel shader declares, as one more output.
@@ -210,6 +230,59 @@ fn build(mut outputs: Vec<SigElement>, ps_inputs: &[SigElement]) -> Result<Vec<u
         number = Some((id, n));
     }
     let stream = s.m.i8(0);
+    if rect_strip() {
+        // `LARP_RECT_STRIP`: the rectangle as one strip of four vertices, the same two
+        // triangles with the same turning (a strip's second triangle is `s2, s1, s3`): corner
+        // first `p1, v3, p0, p2`; second `p1, p2, p0, v3`; third (or none) `p2, p0, p1, v3`.
+        // A strip's second triangle starts at its second vertex, so every value the pixel
+        // shader takes flat (constant interpolation, and the rectangle's number) is the first
+        // vertex's at all four.
+        let mut strips: Vec<Vec<[V; 4]>> = Vec::new();
+        for (id, columns) in corners.iter().enumerate() {
+            let flat = s.outputs[id].interp == 1;
+            let mut out = Vec::new();
+            for &[p0, p1, p2] in columns {
+                if flat {
+                    out.push([p0; 4]);
+                    continue;
+                }
+                // (the fourth vertex as above: `a + b - corner`, or the first vertex's value)
+                let mut fourth = p0;
+                if s.inputs[id].comp == 9 {
+                    for (k, (a, c, at)) in [(p1, p2, p0), (p2, p0, p1), (p0, p1, p2)].into_iter().enumerate() {
+                        let sum = s.m.bin(b, Bin::Add, a, c);
+                        let opposite = s.m.bin(b, Bin::Sub, sum, at);
+                        fourth = s.m.select(b, corner[k], opposite, fourth);
+                    }
+                }
+                let s0 = s.m.select(b, corner[0], p1, p2);
+                let s0 = s.m.select(b, corner[1], p1, s0);
+                let s1 = s.m.select(b, corner[1], p2, p0);
+                let s1 = s.m.select(b, corner[0], fourth, s1);
+                let s2 = s.m.select(b, corner[0], p0, p1);
+                let s2 = s.m.select(b, corner[1], p0, s2);
+                let s3 = s.m.select(b, corner[0], p2, fourth);
+                out.push([s0, s1, s2, s3]);
+            }
+            strips.push(out);
+        }
+        for vertex in 0..4 {
+            for (id, columns) in strips.iter().enumerate() {
+                let name = if s.outputs[id].comp == 9 { "storeOutput.f32" } else { "storeOutput.i32" };
+                for (col, values) in columns.iter().enumerate() {
+                    let args = [s.m.i32(id as u32), s.m.i32(0), s.m.i8(col as u8), values[vertex]];
+                    s.op(b, name, Attr::NoUnwind, s.t.void, 5, &args);
+                }
+            }
+            if let Some((id, n)) = number {
+                let args = [s.m.i32(id as u32), s.m.i32(0), s.m.i8(0), n];
+                s.op(b, "storeOutput.i32", Attr::NoUnwind, s.t.void, 5, &args);
+            }
+            s.op(b, "emitStream", Attr::NoUnwind, s.t.void, 97, &[stream]);
+        }
+        s.m.terminate(b, Term::Ret);
+        return Ok(s.finish());
+    }
     for vertex in 0..VERTICES as usize {
         for (id, columns) in emitted.iter().enumerate() {
             let name = if s.outputs[id].comp == 9 {
@@ -277,4 +350,54 @@ fn either(s: &mut Shader, a: V, b: V) -> V {
 fn not(s: &mut Shader, a: V) -> V {
     let (entry, on) = (s.entry, s.m.bool(true));
     s.m.bin(entry, Bin::Xor, a, on)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn element(name: &str, index: u32, kind: u8, comp: u8, row: u32, cols: u8) -> SigElement {
+        SigElement {
+            name: name.into(),
+            index,
+            kind,
+            comp,
+            interp: 0,
+            row: Some(row),
+            col: 0,
+            cols,
+            usage: (1 << cols) - 1,
+            half: false,
+        }
+    }
+
+    /// `LARP_RECT_STRIP`: four vertices a rectangle in one strip, not six in two; both forms
+    /// validate where the SDK's validator is there.
+    #[test]
+    fn a_strip_emits_four_vertices_and_validates() {
+        let outputs = vec![
+            element("SV_Position", 0, 3, 9, 0, 4),
+            element("TEXCOORD", 0, 0, 9, 1, 2),
+            element("TEXCOORD", 1, 0, 5, 2, 1),
+        ];
+        let make = |strip: bool| {
+            TEST_RECT_STRIP.set(Some(strip));
+            let (gs, ops) = crate::emit::shader::recording(|| build(outputs.clone(), &[]).expect("a geometry stage"));
+            TEST_RECT_STRIP.set(None);
+            (gs, ops)
+        };
+        let (six, six_ops) = make(false);
+        let (four, four_ops) = make(true);
+        let count = |ops: &[String], name: &str| ops.iter().filter(|o| *o == name).count();
+        assert_eq!(count(&six_ops, "emitStream"), 6);
+        assert_eq!(count(&four_ops, "emitStream"), 4);
+        assert_eq!(count(&four_ops, "cutStream"), 0);
+        assert_eq!(count(&four_ops, "storeOutput.f32"), 4 * 6);
+        assert_eq!(count(&four_ops, "storeOutput.i32"), 4);
+        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+            for mut dxil in [six, four] {
+                v.validate(&mut dxil).expect("DXIL validation failed");
+            }
+        }
+    }
 }

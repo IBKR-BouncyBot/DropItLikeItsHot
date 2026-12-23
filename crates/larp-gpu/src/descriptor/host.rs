@@ -1189,6 +1189,15 @@ impl HostHeap {
         write_shift(self.shifts.as_ref().map(|s| &*s.1), index, shift);
     }
 
+    /// The shift host slot `index` holds now ([`Self::set_shift`]; 0 without a table or past
+    /// it), from our copy of the table (`LARP_PACKED_SHIFT`: a list word carries it).
+    pub(crate) fn shift_of(&self, index: u32) -> u32 {
+        self.shifts
+            .as_ref()
+            .and_then(|s| s.1.held.get(index as usize))
+            .map_or(0, |held| u32::from(held.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
     /// The table's buffer, for a list to hold.
     pub(crate) fn strides_buffer(&self) -> Option<&ID3D12Resource> {
         self.strides.as_ref().map(|s| &s.0)

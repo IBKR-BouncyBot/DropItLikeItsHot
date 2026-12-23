@@ -433,6 +433,14 @@ pub(crate) fn host_shader_conservative(container: &[u8]) -> Result<HostShader, S
     translation(container, "shader-conservative.dxil", build(), translate)
 }
 
+/// The translation without the view tables' root constant buffers
+/// (`larp_shader::emit::translate_untabled`), for a pipeline the host refused with them: an
+/// entry of its own.
+pub(crate) fn host_shader_untabled(container: &[u8]) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| larp_shader::emit::translate_untabled(c).map_err(|e| e.to_string());
+    translation(container, "shader-untabled.dxil", build(), translate)
+}
+
 fn translation(
     container: &[u8],
     id: &'static str,
@@ -947,6 +955,8 @@ fn the_registry_keys_the_cache_as_the_hand_kept_list_did() {
         "LARP_LANE_PAIRS_LDS",
         "LARP_AMD_LIVE_QUADS",
         "LARP_GLC_COHERENT",
+        "LARP_PACKED_SHIFT",
+        "LARP_FLM3_FAST",
     ];
     // (the switches a plain twin's key leaves out are all among them)
     assert_eq!(&ADDED_SINCE_1_4_1[5..11], &larp_shader::emit::LMB_SWITCHES[..6]);

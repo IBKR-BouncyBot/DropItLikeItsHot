@@ -352,6 +352,7 @@ impl Host {
                 record(&list)?;
                 // SAFETY: our queue and a closed list of its type.
                 unsafe { self.copy_queue.ExecuteCommandLists(&[Some(list.cast()?)]) };
+                super::fencewait::sent(super::fencewait::COPY, 1);
                 Ok(())
             });
             if let Err(e) = sent {
@@ -396,18 +397,18 @@ impl Host {
                 record(&list)?;
                 if COPIES_UNSIGNALLED.swap(false, Ordering::Relaxed) {
                     let value = self.copy_sent.load(Ordering::Acquire) + 1;
-                    self.copy_queue.Signal(&self.copy_fence, value)?;
+                    super::fencewait::signal(super::fencewait::COPY, &self.copy_queue, &self.copy_fence, "copy", value)?;
                     self.copy_sent.store(value, Ordering::Release);
                     COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
                 }
                 let behind = self.copy_sent.load(Ordering::Acquire);
                 if behind > 0 {
-                    own.queue.Wait(&self.copy_fence, behind)?;
+                    super::fencewait::wait(super::fencewait::SCATTER, &own.queue, &self.copy_fence, "copy", behind)?;
                 }
                 own.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                 let value = own.sent.fetch_add(1, Ordering::Relaxed) + 1;
-                own.queue.Signal(&own.fence, value)?;
-                self.copy_queue.Wait(&own.fence, value)?;
+                super::fencewait::signal(super::fencewait::SCATTER, &own.queue, &own.fence, "scatter", value)?;
+                super::fencewait::wait(super::fencewait::COPY, &self.copy_queue, &own.fence, "scatter", value)?;
                 Ok((allocator, list))
             }
         });

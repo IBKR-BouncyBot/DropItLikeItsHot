@@ -397,6 +397,7 @@ impl Meter {
             crate::allocators::log(frames5);
             crate::rt::log_switches(frames5);
             crate::queue::submit_line::log(frames5);
+            crate::hangguard::line(frames5);
             crate::submitahead::line(frames5);
             crate::viewpass::catch_up_line(frames5);
             {

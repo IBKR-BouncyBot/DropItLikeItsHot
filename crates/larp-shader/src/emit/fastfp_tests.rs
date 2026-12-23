@@ -465,3 +465,34 @@ fn class_tests_of_a_known_mask_are_spans() {
     let loaded = [vopc(CMP_CLASS, V1, 2), vop2(CNDMASK, 1, K0, 3)];
     assert_eq!(with(Some(true), &loaded).0, with(Some(false), &loaded).0);
 }
+
+/// `LARP_FLM3_FAST` (on by default): a legacy multiply of a reciprocal and a sum over it
+/// (neither found finite by `LARP_LMB_FLM3`'s analysis, the sum finite by `LARP_FAST_FP`'s
+/// three-step reading) tests the sum alone, also in a program that tests a float class
+/// elsewhere; where its product is what the class test reads, it keeps both tests. Off: the
+/// two tests of before.
+#[test]
+fn flm3_fast_tests_one_factor_outside_the_class_cone() {
+    use crate::emit::bitcode::opt::lmb;
+    let with = |fast: bool, body: &[u32]| {
+        lmb::TEST_PASSES.set(Some(lmb::FLM3));
+        lmb::TEST_FLM3_CLASS.set(Some(true));
+        crate::emit::TEST_FLM3_FAST.set(Some(fast));
+        let dxil = lowered(body, true).0;
+        crate::emit::TEST_FLM3_FAST.set(None);
+        lmb::TEST_FLM3_CLASS.set(None);
+        lmb::TEST_PASSES.set(None);
+        dxil
+    };
+    let mul = [vop1(RCP, 2, V2), vop2(ADD, 3, V3, 2), vop2(MUL_LEGACY, 1, V3, 2)];
+    let (off, on) = (with(false, &mul), with(true, &mul));
+    assert_ne!(on, off);
+    assert!(on.len() < off.len(), "{} -> {} bytes", off.len(), on.len());
+    // A class test of a root constant before it: the product is outside its cone.
+    let class = vopc(CMP_CLASS, V1, 4);
+    let before = [class, vop1(RCP, 2, V2), vop2(ADD, 3, V3, 2), vop2(MUL_LEGACY, 1, V3, 2)];
+    assert!(with(true, &before).len() < with(false, &before).len());
+    // The product's own class tested: kept as it was.
+    let after = [vop1(RCP, 2, V2), vop2(ADD, 3, V3, 2), vop2(MUL_LEGACY, 1, V3, 2), vopc(CMP_CLASS, V1, 4)];
+    assert_eq!(with(true, &after), with(false, &after));
+}

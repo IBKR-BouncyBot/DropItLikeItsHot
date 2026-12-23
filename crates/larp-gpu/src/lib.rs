@@ -141,6 +141,7 @@ mod finals;
 pub mod cardzones;
 mod cardstamp;
 mod gpuprof;
+mod gpumarks;
 // cnf-extras (GPL-3.0-or-later): `LARP_COPY_SLABS=0|report|verify|1` (on by default),
 // `LARP_ONE_MAKER=0|report|1` (on by default) (small host copies from standing heaps; one maker
 // per new copy), `LARP_BUFFER_AHEAD=report|1` (buffer host copies made by a
@@ -160,6 +161,7 @@ mod mvfg;
 mod hostcaps;
 pub mod nvapi;
 mod indirect;
+mod hangguard;
 
 /// Enables or disables indirect dispatch splitting for GI Ultra (Q3) full-res
 /// stochastic reflection and ScreenProbes shaders (`indirect::OVER_Q3`). Off by

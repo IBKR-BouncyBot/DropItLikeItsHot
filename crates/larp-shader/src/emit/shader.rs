@@ -152,6 +152,25 @@ pub const CONSTANTS_IN_HEAP: u32 = 1 << 31;
 /// [`super::HostShader::slot_views`].
 pub const BYTES_IN_HEAP: u32 = CONSTANTS_IN_HEAP;
 
+/// `LARP_PACKED_SHIFT` ([`super::packed_shift`]): the bits of a view's dword in a table's list
+/// ([`SLOT_TABLES`]) that hold its raw view shift ([`SLOT_SHIFTS`]) over 4, where the top bit
+/// is clear: bits 29 and 30, so `(word >> 27) & 12` is the shift and `word & !PACKED_SHIFT_BITS`
+/// the heap slot (heap slots lie below 2^29). A word with its top bit set
+/// ([`CONSTANTS_IN_HEAP`], [`BYTES_IN_HEAP`]) has them clear.
+pub const PACKED_SHIFT_BITS: u32 = 0x6000_0000;
+
+/// A list word with the raw view `shift` (0, 4, 8 or 12 bytes) of its slot put into its
+/// [`PACKED_SHIFT_BITS`] (`LARP_PACKED_SHIFT`, the host's side). Unchanged where its top bit is
+/// set (no slot), where the slot would reach the bits (no heap is that large), or where the
+/// shift is no raw view's ([`SHIFT_STRUCTURE`]: a slot never read as a raw view, so the 0 a
+/// program then takes is never used).
+pub const fn pack_shift(word: u32, shift: u32) -> u32 {
+    if word & CONSTANTS_IN_HEAP != 0 || word & PACKED_SHIFT_BITS != 0 || shift > 12 || shift & 3 != 0 {
+        return word;
+    }
+    word | (shift >> 2) << 29
+}
+
 /// The most bytes the view at [`heap_view_slot`] may show: a list's dword
 /// names an offset in 28 bits of 16 bytes ([`CONSTANTS_IN_HEAP`]), and the
 /// translation keeps the byte offset of every raw load below 2^31 - 64.

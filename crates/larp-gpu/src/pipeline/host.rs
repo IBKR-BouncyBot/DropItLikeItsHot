@@ -17,6 +17,45 @@ use windows::core::PCSTR;
 use super::{Shader, Translated};
 use crate::host::host;
 
+/// `LARP_STATIC_LAYER_ROOTS=1` (off by default): the root views of the layer's own tables a
+/// stage reads at every view it takes are declared as data that stays as it is while a draw
+/// or dispatch runs (`DATA_STATIC_WHILE_SET_AT_EXECUTE`), not as volatile data: the table
+/// lists (`t<SLOT_TABLES>`, a range of one view) and the tables' root constant buffers
+/// (`LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`), all written into the list's scratch while
+/// it is recorded, and the raw view shifts and strides (`t<SLOT_SHIFTS>`, `t<SLOT_STRIDES>`),
+/// whose dword of a slot is written when a view is made there, before any list that reads it
+/// is sent. The driver may then read them as data that does not change under a draw. The
+/// title's own root views stay volatile. (larp-more-better marks its flat tables' constant
+/// views so; GPL-3.0-or-later, CREDITS.md.)
+pub(crate) fn static_layer_roots() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = dilih_core::switch::on("LARP_STATIC_LAYER_ROOTS");
+        if on {
+            tracing::info!("LARP_STATIC_LAYER_ROOTS (off by default): the layer's table lists, shifts and strides bound as data static while a draw runs");
+        }
+        on
+    })
+}
+
+/// The flags of a root view the translated stage asks for at `slot` (`kind`: SRV, UAV or
+/// constant buffer view): static while set for the layer's shift and stride tables under
+/// [`static_layer_roots`], volatile for everything else.
+fn layer_root_flags(kind: D3D12_ROOT_PARAMETER_TYPE, slot: u8) -> D3D12_ROOT_DESCRIPTOR_FLAGS {
+    if static_layer_roots() && layer_table_srv(kind, slot) {
+        D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+    } else {
+        D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+    }
+}
+
+/// Whether a root view is one of the layer's shift or stride tables (`t253`, `t255`); a root
+/// UAV or constant view at those numbers is another thing (`u<SLOT_FAULTS>` is 253).
+fn layer_table_srv(kind: D3D12_ROOT_PARAMETER_TYPE, slot: u8) -> bool {
+    kind == D3D12_ROOT_PARAMETER_TYPE_SRV
+        && (slot == larp_shader::emit::SLOT_SHIFTS || slot == larp_shader::emit::SLOT_STRIDES)
+}
+
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
 pub(crate) struct GraphicsState {
@@ -421,6 +460,10 @@ pub(crate) struct Stage {
     /// of a pipeline with a program those passes changed (`LARP_LMB_PASSES_LIVE`,
     /// `Shader::unlmb_translated`).
     pub(crate) unlmb: bool,
+    /// The stage runs its program as translated without the view tables' root constant buffers,
+    /// in a pipeline the host refused with them (`LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`,
+    /// `Shader::untabled_translated`).
+    pub(crate) untabled: bool,
     /// The root parameter of the layer's constants (`crate::tonemap`), where
     /// its replacement binds them.
     pub(crate) layer_constants: Option<u32>,
@@ -602,6 +645,8 @@ impl Stage {
             self.shader.unlocal_translated()
         } else if self.unlmb {
             self.shader.unlmb_translated()
+        } else if self.untabled {
+            self.shader.untabled_translated()
         } else {
             self.shader.translated()
         }
@@ -697,6 +742,16 @@ enum Code {
     /// For those the `LARP_LMB_*` passes changed, their translation without them
     /// (`LARP_LMB_PASSES_LIVE`).
     Unlmb,
+    /// For those that read view tables through root constant buffers, their translation
+    /// without them: the pipeline the host refused with them made again
+    /// (`LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`).
+    Untabled,
+}
+
+/// Whether a stage of `shaders` reads view tables through root constant buffers (its
+/// translation's; a quad variant's pixel stage is its program's too).
+fn tabled(shaders: &[Arc<Shader>]) -> bool {
+    shaders.iter().any(|s| s.translated().is_some_and(|t| !t.replaced && !t.host.table_roots.is_empty()))
 }
 
 /// `LARP_REFUSE_PIPELINES=<hash>[:all],...` (a test switch): the compute programs whose
@@ -892,6 +947,12 @@ impl HostPipeline {
                 && shaders.iter().any(|s| s.translated().is_some_and(|t| t.replaced))
             {
                 return Self::made(shaders, g, quad, dynamic, Code::Unreplaced);
+            }
+            // `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: refused with a program's tables read
+            // through root constant buffers (a driver ran out of memory compiling one,
+            // PERF-NOTES G8-ESTACK): made again with those programs translated without them.
+            if made.is_none() && !super::blobs::passed_over() && tabled(shaders) {
+                return Self::made(shaders, g, quad, dynamic, Code::Untabled);
             }
             made
         };
@@ -1142,6 +1203,8 @@ impl HostPipeline {
                 s.unlocal_translated()
             } else if which == Code::Unlmb && s.unlmb_translated().is_some() {
                 s.unlmb_translated()
+            } else if which == Code::Untabled && s.untabled_translated().is_some() {
+                s.untabled_translated()
             } else {
                 s.translated()
             }
@@ -1202,6 +1265,7 @@ impl HostPipeline {
                 unfolded: which == Code::Unfolded && !quad && shader.unfolded_translated().is_some(),
                 unlocal: which == Code::Unlocal && shader.unlocal_translated().is_some(),
                 unlmb: which == Code::Unlmb && !quad && shader.unlmb_translated().is_some(),
+                untabled: which == Code::Untabled && shader.untabled_translated().is_some(),
                 layer_constants: None,
                 const_roots: Vec::new(),
                 table_roots: Vec::new(),
@@ -1286,7 +1350,13 @@ impl HostPipeline {
                             BaseShaderRegister: u32::from(slot),
                             RegisterSpace: ROOT_CBV_SPACE,
                             Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
-                                | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                                | if !uav && static_layer_roots() {
+                                    // (`LARP_STATIC_LAYER_ROOTS`: the lists are written while the
+                                    // list is recorded and never during its run)
+                                    D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+                                } else {
+                                    D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE
+                                },
                             OffsetInDescriptorsFromTableStart: 0,
                         }));
                         let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last()?;
@@ -1310,7 +1380,7 @@ impl HostPipeline {
                             Descriptor: D3D12_ROOT_DESCRIPTOR1 {
                                 ShaderRegister: u32::from(slot),
                                 RegisterSpace: ROOT_CBV_SPACE,
-                                Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                                Flags: layer_root_flags(kind, slot),
                             },
                         },
                         ShaderVisibility: visibility,
@@ -1354,7 +1424,12 @@ impl HostPipeline {
                         Descriptor: D3D12_ROOT_DESCRIPTOR1 {
                             ShaderRegister: u32::from(table),
                             RegisterSpace: larp_shader::emit::TABLE_ROOT_SPACE,
-                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                            // (the table's words, written while the list is recorded)
+                            Flags: if static_layer_roots() {
+                                D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+                            } else {
+                                D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+                            },
                         },
                     },
                     ShaderVisibility: visibility,
@@ -1448,6 +1523,13 @@ impl HostPipeline {
                 // words, or with the `LARP_LMB_*` passes, in both arms, counted `twinless`); give
                 // the retry the twin's translation if a run ever counts one.
                 Err(_) if which == Code::Unworded || which == Code::Unlmb => return None,
+                // A program with its tables read through root constant buffers: no conservative
+                // retry (it keeps them); `HostPipeline::new` makes it without them.
+                Err(e) if which == Code::Run && tabled(shaders) => {
+                    tracing::warn!(error = %e, ?shaders, "host pipeline: refused with table root constant buffers");
+                    host.log_messages();
+                    return None;
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                     host.log_messages();
@@ -2089,6 +2171,20 @@ mod tests {
         g.inputs.clear();
         g.targets.NumRenderTargets = 0;
         assert!(!g.screen_pass(), "no target: a depth-only pass");
+    }
+
+    #[test]
+    fn only_the_layers_shift_and_stride_tables_count_as_its_tables() {
+        use larp_shader::emit::{SLOT_FAULTS, SLOT_MEMORY, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES};
+        assert!(layer_table_srv(D3D12_ROOT_PARAMETER_TYPE_SRV, SLOT_SHIFTS));
+        assert!(layer_table_srv(D3D12_ROOT_PARAMETER_TYPE_SRV, SLOT_STRIDES));
+        // The memory directory and the lists (a table of one view) are not root views of this kind.
+        assert!(!layer_table_srv(D3D12_ROOT_PARAMETER_TYPE_SRV, SLOT_MEMORY));
+        assert!(!layer_table_srv(D3D12_ROOT_PARAMETER_TYPE_SRV, SLOT_TABLES));
+        // The fault notes share the shifts' number as a UAV; a title view at that number is the title's.
+        assert!(!layer_table_srv(D3D12_ROOT_PARAMETER_TYPE_UAV, SLOT_FAULTS));
+        assert!(!layer_table_srv(D3D12_ROOT_PARAMETER_TYPE_CBV, SLOT_SHIFTS));
+        assert!(!layer_table_srv(D3D12_ROOT_PARAMETER_TYPE_SRV, 0));
     }
 }
 

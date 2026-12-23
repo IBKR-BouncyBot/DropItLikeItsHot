@@ -112,10 +112,15 @@ pub fn vignette_of(variable: Option<&str>, settings_off: bool) -> Vignette {
     }
 }
 
-/// The vignette's conditional skip, and our unconditional branch of the same length that
-/// replaces it.
-const GUARD: u32 = 0xbf85_0053;
-const ALWAYS: u32 = 0xbf82_0053;
+/// How far the vignette's conditional skip jumps, in dwords: over the inline block it guards.
+/// Our unconditional branch of the same length replaces it ([`branch_always`]).
+const VIGNETTE_SKIP: u16 = 83;
+
+/// Our unconditional branch (`s_branch`) of `imm` dwords past the next instruction: the SOPP
+/// encoding (bits 31..23 `0x17f`), opcode 2, the offset in the low 16 bits (ISA manual layout).
+const fn branch_always(imm: u16) -> u32 {
+    0x17f << 23 | 2 << 16 | imm as u32
+}
 
 /// The vignette's guard (`PS_Composite*` and `PS_LateComposite` share an
 /// inline `ApplyVignette` block behind one constant): the four constant dwords from byte 544
@@ -132,7 +137,7 @@ fn vignette_branch(native: &NativeProgram) -> Option<(usize, u32)> {
             || wait.name() != Some("s_waitcnt")
             || cmp.name() != Some("s_cmp_eq_u32")
             || branch.name() != Some("s_cbranch_scc1")
-            || branch.words.first().copied() != Some(GUARD)
+            || !matches!(branch.fields(native.wave64), Fields::Sopp { imm: VIGNETTE_SKIP })
         {
             return None;
         }
@@ -142,7 +147,7 @@ fn vignette_branch(native: &NativeProgram) -> Option<(usize, u32)> {
         };
         let Fields::Sop { src, .. } = cmp.fields(native.wave64) else { return None };
         let weight = [Operand::Scalar { code: d.saturating_add(3), dwords: 1 }, Operand::Const(128)];
-        (src.as_slice() == weight).then_some((branch.offset, ALWAYS))
+        (src.as_slice() == weight).then_some((branch.offset, branch_always(VIGNETTE_SKIP)))
     })
 }
 
@@ -178,7 +183,7 @@ fn find_postfx_overlay_branch(native: &NativeProgram) -> Option<(usize, u32)> {
         match i.name() {
             Some("s_cbranch_scc1") => {
                 let word = *i.words.first()?;
-                return Some((i.offset, 0xbf82_0000 | (word & 0xffff)));
+                return Some((i.offset, branch_always(word as u16)));
             }
             Some(name) if name.starts_with("v_") || name == "s_waitcnt" || name == "s_nop" => {}
             _ => return None,
@@ -542,11 +547,11 @@ mod tests {
         [0xf400_0000 | op << 18 | sdata << 6, 0xfa00_0000 | offset]
     }
 
-    /// A guard: the load, the wait, `s_cmp_eq_u32 s11, 0`, a branch of
+    /// A guard: the load, the wait, a compare of s11 with 0 for equality, a branch of
     /// `skip` dwords, and room for it to land in.
     fn guarded(offset: u32, skip: u32) -> NativeProgram {
         let mut words = load(10, 8, offset).to_vec();
-        words.extend([WAIT, 0xbf06_800b, SCC1 | skip]);
+        words.extend([WAIT, 0x17e << 23 | 6 << 16 | 128 << 8 | 11, SCC1 | skip]);
         words.resize(words.len() + skip as usize, NOP);
         words.push(ENDPGM);
         program(HwStage::Ps, &words)
@@ -604,7 +609,7 @@ mod tests {
         apply(&mut p, OVERLAY);
         assert_eq!(p.code, original);
         apply(&mut p, VIGNETTE);
-        assert_eq!(p.code[16..20], ALWAYS.to_le_bytes());
+        assert_eq!(p.code[16..20], branch_always(VIGNETTE_SKIP).to_le_bytes());
         assert_eq!(p.code[..16], original[..16]);
         assert_eq!(p.code[20..], original[20..]);
         assert_eq!(gfx10::decode(&p.code).unwrap()[3].name(), Some("s_branch"));

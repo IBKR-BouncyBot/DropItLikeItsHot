@@ -136,6 +136,7 @@ pub fn run(
         println!("title dll      {name} at {:#x}", dll.base());
         larp_hle::runtime::set_image_path(dll.base(), &title_dir.join(name));
     }
+    stand_in_dlls(dlls.iter().map(|(name, _)| name.as_str()), title_dir);
 
     let policy = match unimplemented {
         Unimplemented::Trap => UnimplementedPolicy::Trap,
@@ -493,6 +494,55 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
 fn diagnostics() {
     larp_loader::dump_stacks_on_schedule();
     larp_hle::modules::audio::timing_probe();
+}
+
+/// The title's DLLs among `names` that a mod in the game's folder stands in for: `x.dll` with the
+/// game's own beside it as `x_original.dll` (truekeys puts itself in as the FidelityFX loader so).
+/// Each as (the stand-in, the game's own).
+fn stand_ins<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Vec<(&'a str, &'a str)> {
+    names
+        .clone()
+        .filter_map(|original| {
+            let stem = original.strip_suffix("_original.dll")?;
+            names.clone().find(|n| n.strip_suffix(".dll") == Some(stem)).map(|stand_in| (stand_in, original))
+        })
+        .collect()
+}
+
+/// Says in the log and on the console which of the title's DLLs a mod in the game's folder stands
+/// in for (issue #450: truekeys 0.1.3 there; its keys kept the controller's buttons in Controller
+/// mode while the sticks still worked). With `LARP_NO_MODS=1` the loader maps the game's own file
+/// under the stand-in's name (`larp_loader`'s `game_own_beside`), so no pair is loaded to say.
+fn stand_in_dlls<'a>(names: impl Iterator<Item = &'a str> + Clone, title_dir: &Path) {
+    let truekeys = title_dir.join("truekeys.ini").is_file();
+    let pad = dilih_core::env::var("LARP_CONTROLS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("pad"));
+    for (stand_in, original) in stand_ins(names) {
+        let who = if truekeys { "truekeys (truekeys.ini is beside it)" } else { "a mod" };
+        tracing::warn!(
+            stand_in,
+            original,
+            "title dll: {stand_in} in the game's folder is {who}, standing in for the game's own ({original}); it runs inside the game with every start (LARP_NO_MODS=1 loads the game's own in its place; its own installer takes it out){}",
+            if truekeys && pad {
+                ". Controller mode with truekeys: its keys keep the controller's buttons unless truekeys.ini has host_pad = auto (an older truekeys: update it, or take it out)"
+            } else {
+                ""
+            }
+        );
+        println!("mods           {stand_in} in the game's folder is {who} (the game's own is {original}); LARP_NO_MODS=1 loads the game's own in its place");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_dll_with_its_original_beside_it_is_a_stand_in() {
+    // Issue #450's log: truekeys as the FidelityFX loader.
+    let names = ["xboxbvhbuilder.dll", "amd_fidelityfx_loader_xbox_original.dll", "amd_fidelityfx_loader_xbox.dll", "bink2scarlett.dll"];
+    assert_eq!(
+        stand_ins(names.iter().copied()),
+        [("amd_fidelityfx_loader_xbox.dll", "amd_fidelityfx_loader_xbox_original.dll")]
+    );
+    assert!(stand_ins(["amd_fidelityfx_loader_xbox.dll", "bink2scarlett.dll"].iter().copied()).is_empty(), "the game's own");
+    assert!(stand_ins(["x_original.dll"].iter().copied()).is_empty(), "no stand-in loaded");
 }
 
 /// DLLs the host or our runtime provide are never taken from the title.

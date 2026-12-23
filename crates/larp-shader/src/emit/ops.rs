@@ -58,6 +58,9 @@ pub(crate) enum When {
     /// `LARP_GI_ULTRA_REFLECT_FIX` (on unless `=0`): reflections traced at the screen's
     /// resolution (global illumination Ultra).
     GiUltraReflect,
+    /// `LARP_FOG_TILE_CLAMP` (on unless `=0`): the fog reconstruction's tile classifier keeps
+    /// the lanes past its tile grid out of its work lists (`by_hash/fixes.rs`).
+    FogTileClamp,
 }
 
 impl When {
@@ -68,6 +71,7 @@ impl When {
             When::LampShadowFix => by_hash::lamp_shadow_fix(),
             When::Wave32 => super::host_uses_wave32(),
             When::GiUltraReflect => by_hash::gi_ultra_reflect_fix(),
+            When::FogTileClamp => by_hash::fog_tile_clamp(),
         }
     }
 
@@ -78,6 +82,7 @@ impl When {
             When::LampShadowFix => 2,
             When::Wave32 => 3,
             When::GiUltraReflect => 4,
+            When::FogTileClamp => 5,
         }
     }
 }
@@ -926,6 +931,18 @@ fn encoded(words: &[u32], offset: usize, wave64: bool, vgprs: u16) -> Result<Ins
         .ok_or_else(|| "an instruction of the operation is dropped by the IR".to_owned())
 }
 
+/// Whether `words` are one wait (`s_waitcnt*`): planted for the hardware, whose scalar loads
+/// are not ready without one; the IR drops the program's own waits, its loads having none.
+fn waits(words: &[u32]) -> bool {
+    one(words, 0).is_ok_and(|i| i.name().is_some_and(|n| n.starts_with("s_waitcnt")))
+}
+
+/// Our instructions `list` as the IR has them, at `offset`: [`encoded`] of each, the waits left
+/// out as the IR leaves out the program's own ([`waits`]).
+fn encoded_each(list: &[Vec<u32>], offset: usize, wave64: bool, vgprs: u16) -> Result<Vec<Inst>, String> {
+    list.iter().filter(|w| !waits(w)).map(|w| encoded(w, offset, wave64, vgprs)).collect()
+}
+
 /// `p` with our instructions `words` before its first one, at the entry block's offset, in SSA
 /// form anew (`super::ordered_entry`: a value the hardware would have loaded at the start).
 pub(crate) fn at_entry(p: &Program, words: &[u32]) -> Result<Program, String> {
@@ -964,7 +981,7 @@ pub(crate) fn planted(ops: &[Op], p: &Program) -> Result<Program, String> {
         }
         let edit = op.edit(inst, spare, p.wave64)?;
         let make = |words: &Vec<u32>| encoded(words, at, p.wave64, p.vgprs);
-        let mut insts = edit.before.iter().map(make).collect::<Result<Vec<Inst>, String>>()?;
+        let mut insts = encoded_each(&edit.before, at, p.wave64, p.vgprs)?;
         match &edit.own {
             Own::Words(words) => {
                 let own = make(words)?;
@@ -976,9 +993,7 @@ pub(crate) fn planted(ops: &[Op], p: &Program) -> Result<Program, String> {
             Own::Kept => insts.push(inst.clone()),
             Own::Gone => {}
         }
-        for words in &edit.after {
-            insts.push(make(words)?);
-        }
+        insts.extend(encoded_each(&edit.after, at, p.wave64, p.vgprs)?);
         edits.push((at, insts));
     }
     ir::rebuilt(p, |blocks: &mut Vec<Block>| {
@@ -1128,7 +1143,9 @@ mod tests {
             for op in e.ops {
                 if let Op::Plant { words, .. } | Op::PlantIn { words, .. } | Op::Replace { words, .. } | Op::Put { words, .. } = *op {
                     for w in split(words).unwrap_or_else(|e| panic!("entry {i}: {e}")) {
-                        encoded(&w, 0, true, 256).unwrap_or_else(|e| panic!("entry {i}: {e}"));
+                        if !waits(&w) {
+                            encoded(&w, 0, true, 256).unwrap_or_else(|e| panic!("entry {i}: {e}"));
+                        }
                     }
                 }
                 if let Op::Set { to, .. } | Op::SetEach { to, .. } | Op::Swap { to, .. } = *op {
@@ -1628,5 +1645,300 @@ mod tests {
         // a packing by another shift: nothing of the entry
         let other = spread(32896, &[(0x6ccc, &[ROOT]), (0x6ce4, &[CVT5]), (0x6f94, &[0xD76F_0007, 0x0425_0B08])]);
         assert!(planted(e.ops, &ir::build(&other, true, 16).unwrap()).unwrap_err().contains("does not read K(134)"));
+    }
+
+    // The fog reconstruction's tile classifier (`When::FogTileClamp`, `by_hash/fixes.rs`).
+
+    /// The key of the classifier's code: its length and FNV-1a.
+    const FOG_TILES: (usize, u64) = (2240, 0x344d_95a2_00f6_26b7);
+    /// The hash of the classifier's container.
+    const FOG_TILES_HASH: u64 = 0x022e_b453_1da1_421b;
+
+    /// The classifier's entry and its one operation's words, split.
+    fn fog_tiles() -> (&'static Entry, Vec<Vec<u32>>) {
+        let e = entry_of(FOG_TILES.0, FOG_TILES.1);
+        let Op::PlantIn { words, .. } = e.ops[0] else { panic!("a plant: {:?}", e.ops[0]) };
+        (e, split(words).expect("straight-line"))
+    }
+
+    /// The instructions of ours the classifier's tests stand in for the program's with:
+    /// `v_lshl_add_u32 v0, v1, 3, s6` (tile x) and `v_lshl_add_u32 v5, v1, 3, s7` (tile y).
+    const TILE_X: [u32; 2] = [0xD746_0000, 0x0019_0701];
+    const TILE_Y: [u32; 2] = [0xD746_0005, 0x001D_0701];
+
+    /// What the planted compares keep, of a tile (x, y) of a grid (width, height): each compare,
+    /// a `v_cmpx_<relation>_u32` of a scalar first and a VGPR second, as the relation it names
+    /// between the bound its scalar holds (s12 the width, s13 the height) and the coordinate its
+    /// VGPR holds (v0 x, v5 y), unsigned; a lane is kept where every compare holds.
+    fn clamp_keeps() -> impl Fn(u32, u32, u32, u32) -> bool {
+        let (_, words) = fog_tiles();
+        let mut tests: Vec<(fn(u32, u32) -> bool, u8, u8)> = Vec::new();
+        for w in &words {
+            let inst = one(w, 0).unwrap();
+            let name = inst.name().unwrap();
+            let Some(rest) = name.strip_prefix("v_cmpx_") else { continue };
+            let relation: fn(u32, u32) -> bool = match rest {
+                "gt_u32" => |a, b| a > b,
+                "ge_u32" => |a, b| a >= b,
+                "lt_u32" => |a, b| a < b,
+                "le_u32" => |a, b| a <= b,
+                "eq_u32" => |a, b| a == b,
+                "ne_u32" => |a, b| a != b,
+                other => panic!("an unsigned compare of 32 bits, not {other}"),
+            };
+            let (_, src) = operands(&inst.fields(false));
+            let [Operand::Scalar { code, .. }, Operand::Vector { reg, .. }] = src[..] else { panic!("a scalar, then a VGPR: {src:?}") };
+            tests.push((relation, code, reg));
+        }
+        assert_eq!(tests.len(), 2);
+        move |x, y, width, height| {
+            tests.iter().all(|&(relation, s, v)| {
+                let bound = match s {
+                    12 => width,
+                    13 => height,
+                    _ => panic!("s{s}"),
+                };
+                let coordinate = match v {
+                    0 => x,
+                    5 => y,
+                    _ => panic!("v{v}"),
+                };
+                relation(bound, coordinate)
+            })
+        }
+    }
+
+    /// Test 1: the switch's arm has a tag of its own, and the entry is under it.
+    #[test]
+    fn the_fog_tile_clamp_is_an_arm_of_its_own() {
+        let all = [When::Always, When::AtlasLayout, When::LampShadowFix, When::Wave32, When::GiUltraReflect, When::FogTileClamp];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a.tag(), b.tag(), "{a:?} and {b:?}");
+            }
+        }
+        assert!(has_entry(FOG_TILES.0, FOG_TILES.1, When::FogTileClamp));
+        let (e, _) = fog_tiles();
+        assert_eq!(e.ops.len(), 1);
+        assert!(!e.ops.iter().all(Op::on_words), "an entry on the IR");
+        let was = by_hash::TEST_FOG_TILE_CLAMP.replace(Some(true));
+        assert!(When::FogTileClamp.on());
+        by_hash::TEST_FOG_TILE_CLAMP.set(Some(false));
+        assert!(!When::FogTileClamp.on());
+        by_hash::TEST_FOG_TILE_CLAMP.set(was);
+    }
+
+    /// Test 2: the planted words are a two-dword scalar load of the grid's size through the
+    /// constant buffer s[48:51] at 0xb90 into s[12:13], a wait for the scalar loads, and two
+    /// unsigned compares that write EXEC: the width above x, the height above y.
+    #[test]
+    fn the_fog_tile_clamp_words_are_what_they_say() {
+        let (e, words) = fog_tiles();
+        let Op::PlantIn { from, to, is, .. } = e.ops[0] else { unreachable!() };
+        assert_eq!((from, to), (0x740, 0x750));
+        assert_eq!(is, Is { name: "v_lshl_add_u32", dst: Arg::V(5), src: &[Arg::S(7)] });
+        assert_eq!(words.len(), 4);
+        let insts: Vec<Instruction> = words.iter().map(|w| one(w, 0).unwrap()).collect();
+        assert_eq!(insts[0].name(), Some("s_buffer_load_dwordx2"));
+        let Fields::Smem { data, base, offset, soffset, .. } = insts[0].fields(false) else { panic!("a scalar load") };
+        assert_eq!(data, Some(Operand::Scalar { code: 12, dwords: 2 }));
+        assert!(matches!(base, Operand::Scalar { code: 48, .. }), "{base:?}");
+        assert_eq!(offset, 0xb90);
+        assert!(!matches!(soffset, Operand::Scalar { code, .. } if code < 106), "no register offset: {soffset:?}");
+        assert!(waits(&words[1]));
+        assert_eq!(insts[1].text(false), "s_waitcnt lgkmcnt(0)");
+        for (inst, s, v) in [(&insts[2], 12u8, 0u8), (&insts[3], 13, 5)] {
+            assert_eq!(inst.name(), Some("v_cmpx_gt_u32"));
+            let (_, src) = operands(&inst.fields(false));
+            assert_eq!(src, [Operand::Scalar { code: s, dwords: 1 }, Operand::Vector { reg: v, dwords: 1 }]);
+        }
+        // "the bound is above the coordinate" is "the coordinate is below the bound"
+        let keeps = clamp_keeps();
+        assert!(keeps(9, 9, 10, 10) && !keeps(10, 9, 10, 10) && !keeps(9, 10, 10, 10));
+    }
+
+    /// Test 3: groups of 2 x 2 tiles over a grid, with each axis's last group partly past the
+    /// grid where the axis is odd and one more group wholly past it; each group's four lanes
+    /// in one list (as the program's group-wide test gives), the boundary between the lists
+    /// swept over the groups. With the compares every tile of the grid is listed once, no other,
+    /// and neither list takes more than its room; without, lists overflow (the defect).
+    #[test]
+    fn the_fog_tile_clamp_lists_every_visible_tile_once() {
+        let keeps = clamp_keeps();
+        let sizes = [1u32, 2, 159, 160, 161];
+        let mut overflowed = 0;
+        for &width in &sizes {
+            for &height in &sizes {
+                let groups_x = width.div_ceil(2) + 1;
+                let groups_y = height.div_ceil(2) + 1;
+                let groups = groups_x * groups_y;
+                let stride = (width * height) as usize;
+                for boundary in [0, 1, 2, groups - 1, groups, groups + 1] {
+                    for clamped in [true, false] {
+                        let mut lists: [Vec<(u32, u32)>; 2] = [Vec::new(), Vec::new()];
+                        for gy in 0..groups_y {
+                            for gx in 0..groups_x {
+                                let list = usize::from(gy * groups_x + gx >= boundary);
+                                for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                                    let (x, y) = (2 * gx + i, 2 * gy + j);
+                                    if !clamped || keeps(x, y, width, height) {
+                                        lists[list].push((x, y));
+                                    }
+                                }
+                            }
+                        }
+                        let room = lists.iter().all(|l| l.len() <= stride);
+                        if !clamped {
+                            overflowed += usize::from(!room);
+                            continue;
+                        }
+                        let what = format!("{width} x {height}, boundary {boundary}");
+                        assert!(room, "{what}: a list past its room");
+                        assert_eq!(lists[0].len() + lists[1].len(), stride, "{what}");
+                        let mut seen = std::collections::HashSet::new();
+                        for &(x, y) in lists.iter().flatten() {
+                            assert!(x < width && y < height, "{what}: ({x}, {y}) listed");
+                            assert!(seen.insert((x, y)), "{what}: ({x}, {y}) twice");
+                        }
+                        assert_eq!(seen.len(), stride, "{what}");
+                    }
+                }
+            }
+        }
+        // (the defect the compares are for: lists overflowed without them)
+        assert!(overflowed > 0);
+    }
+
+    /// Test 4: the compares are unsigned and strict, each axis on its own.
+    #[test]
+    fn the_fog_tile_clamp_compares_are_unsigned() {
+        let keeps = clamp_keeps();
+        let x = |c: u32, bound: u32| keeps(c, 0, bound, 1);
+        let y = |c: u32, bound: u32| keeps(0, c, 1, bound);
+        for axis in [&x as &dyn Fn(u32, u32) -> bool, &y] {
+            assert!(axis(159, 160));
+            for c in [160, 0x8000_0000, u32::MAX] {
+                assert!(!axis(c, 160), "{c:#x} of 160");
+            }
+            assert!(axis(0x7fff_ffff, 0x8000_0000));
+            assert!(!axis(0x8000_0000, 0x8000_0000));
+            assert!(axis(u32::MAX - 1, u32::MAX));
+            assert!(!axis(u32::MAX, u32::MAX));
+            for c in [0, 1, 160, 0x8000_0000, u32::MAX] {
+                assert!(!axis(c, 0), "{c:#x} of 0");
+            }
+        }
+        // the other axis out alone rejects too
+        assert!(!keeps(0, 1, 1, 1) && !keeps(1, 0, 1, 1) && keeps(0, 0, 1, 1));
+    }
+
+    /// The plant on our own code with the two coordinates at the program's places (wave of 32):
+    /// after the y coordinate, the load and the two compares (the wait left out, as the IR leaves
+    /// out the program's own); the compares read the loaded sizes and the coordinates, and the
+    /// second narrows the EXEC the first wrote. A place that is not the one the spec names leaves
+    /// the program.
+    #[test]
+    fn the_fog_tile_clamp_plants_after_the_y_coordinate() {
+        let (e, _) = fog_tiles();
+        let build = |put: &[(usize, &[u32])]| ir::build(&spread(FOG_TILES.0, put), false, 16).expect("builds");
+        let p = build(&[(0x740, &TILE_X), (0x748, &TILE_Y)]);
+        let q = planted(e.ops, &p).expect("fits");
+        let t = at(&q, 0x748);
+        assert_eq!(t.len(), 4, "{t:?}");
+        assert_eq!(t[0], "v_lshl_add_u32 v5, v1, 3, s7");
+        assert!(t[1].starts_with("s_buffer_load_dwordx2 s[12:13], s[48:51], ") && t[1].ends_with("b90"), "{}", t[1]);
+        assert!(t[2].starts_with("v_cmpx_gt_u32") && t[2].ends_with("s12, v0"), "{}", t[2]);
+        assert!(t[3].starts_with("v_cmpx_gt_u32") && t[3].ends_with("s13, v5"), "{}", t[3]);
+        assert_eq!(at(&q, 0x740), ["v_lshl_add_u32 v0, v1, 3, s6"]);
+        let insts: Vec<&Inst> = q.blocks.iter().flat_map(|b| b.insts.iter()).filter(|i| i.machine.offset == 0x748 || i.machine.offset == 0x740).collect();
+        let (xi, yi, load, first, second) = (insts[0], insts[1], insts[2], insts[3], insts[4]);
+        assert!(load.write(Reg::S(12)).is_some() && load.write(Reg::S(13)).is_some());
+        assert_eq!(first.read(Reg::S(12)), load.write(Reg::S(12)));
+        assert_eq!(second.read(Reg::S(13)), load.write(Reg::S(13)));
+        assert_eq!(first.read(Reg::V(0)), xi.write(Reg::V(0)));
+        assert_eq!(second.read(Reg::V(5)), yi.write(Reg::V(5)));
+        assert!(first.write(Reg::S(ir::EXEC)).is_some());
+        assert_eq!(second.read(Reg::S(ir::EXEC)), first.write(Reg::S(ir::EXEC)));
+        assert!(first.write(Reg::S(ir::VCC)).is_none() && second.write(Reg::S(ir::VCC)).is_none());
+        // misfits: no such instruction in the stretch, two, another register, outside the stretch
+        let other_src = [0xD746_0005, 0x0021_0701]; // v_lshl_add_u32 v5, v1, 3, s8
+        let other_dst = [0xD746_0006, 0x001D_0701]; // v_lshl_add_u32 v6, v1, 3, s7
+        for (put, why) in [
+            (vec![(0x740, &TILE_X[..])], "no v_lshl_add_u32 writing V(5)"),
+            (vec![(0x740, &TILE_Y[..]), (0x748, &TILE_Y[..])], "2 instructions"),
+            (vec![(0x740, &TILE_X[..]), (0x748, &other_src[..])], "no v_lshl_add_u32 writing V(5)"),
+            (vec![(0x740, &TILE_X[..]), (0x748, &other_dst[..])], "no v_lshl_add_u32 writing V(5)"),
+            (vec![(0x740, &TILE_X[..]), (0x750, &TILE_Y[..])], "no v_lshl_add_u32 writing V(5)"),
+        ] {
+            let refused = planted(e.ops, &build(&put)).expect_err("a misfit");
+            assert!(refused.contains(why), "{put:x?}: {refused}");
+        }
+    }
+
+    /// The containers of a `created-shaders.bin` (length-prefixed after `VICPSHD1`), else none.
+    fn created(data: &[u8]) -> Vec<&[u8]> {
+        let mut out = Vec::new();
+        let Some(mut rest) = data.strip_prefix(b"VICPSHD1") else { return out };
+        while rest.len() >= 4 {
+            let n = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
+            let Some(c) = rest.get(4..4 + n) else { break };
+            out.push(c);
+            rest = &rest[4 + n..];
+        }
+        out
+    }
+
+    /// The environment variable naming the test harness's own `created-shaders.bin`, the only
+    /// file test 5 reads.
+    const TEST_CREATED_SHADERS: &str = "LARP_TEST_CREATED_SHADERS";
+
+    /// Test 5: the classifier itself, from the test harness's `created-shaders.bin`
+    /// (named by [`TEST_CREATED_SHADERS`]; skipped where that is unset or the file or the program
+    /// is absent; the program is never in the repository): no barrier from 0x6c0 on; the
+    /// operation applies at its place (with the switch, through `applied`, as a translation
+    /// builds its IR); no code swap applies to it; and the program translates with the plant,
+    /// and without it.
+    #[test]
+    fn the_fog_tile_clamp_fits_the_real_program() {
+        let Some(path) = std::env::var_os(TEST_CREATED_SHADERS) else {
+            eprintln!("skipped: {TEST_CREATED_SHADERS} is not set");
+            return;
+        };
+        let Ok(data) = std::fs::read(&path) else {
+            eprintln!("skipped: no {}", path.to_string_lossy());
+            return;
+        };
+        let Some(raw) = created(&data).into_iter().find(|raw| {
+            crate::dxbc::Container::parse(raw).is_ok_and(|c| by_hash::hash(&c) == FOG_TILES_HASH)
+        }) else {
+            eprintln!("skipped: {FOG_TILES_HASH:016x} is not in {}", path.to_string_lossy());
+            return;
+        };
+        let c = crate::dxbc::Container::parse(raw).unwrap();
+        let native = super::super::translated_program(&c).expect("the program");
+        assert_eq!((native.code.len(), by_hash::code_key(&native.code)), FOG_TILES);
+        assert!(!native.wave64, "a console wave of 32 lanes");
+        let list = gfx10::decode(&native.code).expect("decodes");
+        assert!(list.iter().all(|i| i.offset < 0x6c0 || i.name() != Some("s_barrier")), "a barrier from 0x6c0 on");
+        let _hash = by_hash::enter_hash(FOG_TILES_HASH);
+        let was = by_hash::TEST_FOG_TILE_CLAMP.replace(Some(false));
+        assert!(entries(&native.code).is_empty());
+        by_hash::TEST_FOG_TILE_CLAMP.set(Some(true));
+        assert_eq!(entries(&native.code).len(), 1);
+        let mut swapped = native.code.clone();
+        by_hash::replace_code(&mut swapped);
+        assert!(swapped == native.code, "the code swap applied with the switch on");
+        let built = crate::spill::build(&native).expect("builds");
+        let t = at(&built, 0x748);
+        assert_eq!(t.len(), 4, "the operation at its place");
+        assert!(t[1].starts_with("s_buffer_load_dwordx2 s[12:13], s[48:51], "), "{}", t[1]);
+        assert!(t[2..].iter().all(|t| t.starts_with("v_cmpx_gt_u32")));
+        assert!(any(&native.code));
+        let with = super::super::translate_with_ops(raw);
+        by_hash::TEST_FOG_TILE_CLAMP.set(Some(false));
+        let without = super::super::translate_with_ops(raw);
+        by_hash::TEST_FOG_TILE_CLAMP.set(was);
+        assert!(with.is_ok(), "with the plant: {:?}", with.err());
+        assert!(without.is_ok(), "without: {:?}", without.err());
     }
 }

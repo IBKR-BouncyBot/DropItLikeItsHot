@@ -512,7 +512,9 @@ pub fn root_signature_blob(stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)]) ->
                 ShaderVisibility: vis,
             });
         }
-        // `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: the view tables' root constant buffers.
+        // `LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`: the view tables' root constant buffers,
+        // with the host's flags (`larp-gpu` `pipeline::host`: static while set with
+        // `LARP_STATIC_LAYER_ROOTS`), so `larp translate --pipelines` makes what the host makes.
         for &table in &s.table_roots {
             params.push(D3D12_ROOT_PARAMETER1 {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
@@ -520,7 +522,11 @@ pub fn root_signature_blob(stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)]) ->
                     Descriptor: D3D12_ROOT_DESCRIPTOR1 {
                         ShaderRegister: u32::from(table),
                         RegisterSpace: super::TABLE_ROOT_SPACE,
-                        Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                        Flags: if dilih_core::switch::on("LARP_STATIC_LAYER_ROOTS") {
+                            D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE
+                        } else {
+                            D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE
+                        },
                     },
                 },
                 ShaderVisibility: vis,

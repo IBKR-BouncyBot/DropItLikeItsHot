@@ -346,6 +346,7 @@ pub(super) fn try_send(host: &Host, number: u64, copies: &[CopyRef<'_>], runs: &
     }
     // SAFETY: closed copy lists of ours; live buffers (the caller's).
     crate::submitzones::host(|| unsafe { host.copy_queue.ExecuteCommandLists(&lists) });
+    super::fencewait::sent(super::fencewait::COPY, lists.len());
     for small in kept {
         keep_copy(number, small);
     }

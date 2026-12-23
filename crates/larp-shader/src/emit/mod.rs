@@ -156,6 +156,7 @@ pub use shader::{
 };
 pub use shader::{LOOP_REPORT_ENTRIES, loop_report_read, loop_report_slot};
 pub use shader::{CONST_ROOT_REACH, CONST_ROOT_SPACE, CONST_ROOTS_MAX, TABLE_ROOT_SPACE, TABLE_ROOTS_MAX, USER_CONST_ROOT, USER_TABLE_ROOT};
+pub use shader::{PACKED_SHIFT_BITS, pack_shift};
 
 /// The loop limit without an override: 2^20.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
@@ -163,21 +164,20 @@ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 /// The iteration count after which a translated loop is left, per lane and
 /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
 ///
-/// With the `diagnostics` feature, `LARP_SHADER_LOOP_LIMIT` (decimal or
-/// `0x` hex, at least 1) sets it instead. A loop that hits the limit in
-/// every lane of a full-screen pass still runs for seconds (2^20 times a
-/// 4K screen is about 10^13 iterations); a much lower limit shows whether
-/// such loops are what makes a frame slow. The value is part of the
-/// translation, so the shader cache must key on it (`larp-gpu`'s does).
+/// `LARP_SHADER_LOOP_LIMIT` (decimal or `0x` hex, at least 1) sets it
+/// instead, for every loop of every stage alike (unset, the lowering takes
+/// 128 in pixel programs, 256 in vertex and mesh programs and 4,096 in
+/// compute, or a program's own). A loop that hits the limit in every lane
+/// of a full-screen pass still runs for seconds (2^20 times a 4K screen is
+/// about 10^13 iterations); a much lower limit shows whether such loops are
+/// what makes a frame slow, or what holds an AMD card past the driver's
+/// timeout (#444: the device hung at the first frames of the world). Read
+/// in every build since RC9 (diagnostics builds only before); unset, the
+/// translation is the one before. The value is part of the translation, so
+/// the shader cache must key on it (`larp-gpu`'s does).
 pub fn loop_limit() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        if cfg!(feature = "diagnostics") {
-            parse_loop_limit(dilih_core::env::var("LARP_SHADER_LOOP_LIMIT").ok().as_deref())
-        } else {
-            lower::LOOP_LIMIT
-        }
-    })
+    *LIMIT.get_or_init(|| parse_loop_limit(dilih_core::env::var("LARP_SHADER_LOOP_LIMIT").ok().as_deref()))
 }
 
 /// Whether a lane stopped by the iteration limit ([`loop_limit`]) says so:
@@ -728,6 +728,21 @@ fn vodka_passes_are_not_in_the_default_passes() {
     assert_eq!(bitcode::opt::VODKA & 0x0FFF, 0);
 }
 
+/// `LARP_SHADER_LOOP_LIMIT` ([`loop_limit`], read in every build): a count, decimal or hex, at
+/// least 1; unset, 0 or a word that is no count leave the default, the lowering's per-stage
+/// limits.
+#[cfg(test)]
+#[test]
+fn loop_limit_reads_a_count() {
+    assert_eq!(parse_loop_limit(None), DEFAULT_LOOP_LIMIT);
+    assert_eq!(parse_loop_limit(Some("64")), 64);
+    assert_eq!(parse_loop_limit(Some(" 64 ")), 64);
+    assert_eq!(parse_loop_limit(Some("0x40")), 64);
+    assert_eq!(parse_loop_limit(Some("0")), DEFAULT_LOOP_LIMIT);
+    assert_eq!(parse_loop_limit(Some("off")), DEFAULT_LOOP_LIMIT);
+    assert_eq!(parse_loop_limit(Some("")), DEFAULT_LOOP_LIMIT);
+}
+
 /// `LARP_SHADER_D2=1` (Atlas Loom C47/C64/C65B, adapted from jaylikesbunda/VIKit): the exact
 /// D2 DXIL passes (`BARRIER`, `LDSRANGE`, `WAVESPLIT`, `DESCHOIST`, `MEMFENCE`) in
 /// `bitcode::d2`, after the passes `LARP_SHADER_OPT` and `LARP_VODKA_PASSES` give. On by
@@ -809,6 +824,50 @@ pub fn gfx_table_roots() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| dilih_core::switch::on("LARP_GFX_TABLE_ROOTS"))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_FLM3_FAST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_FLM3_FAST` (on unless `=0`, since 1.5 RC9; read once; larp-more-better v0.8.1's `LARP_FLM3_FAST`,
+/// after vodka's three-step reading): the legacy multiply guards (`0 x anything = 0`) that
+/// `LARP_LMB_FLM3`'s analysis leaves are asked again with `LARP_FAST_FP`'s reading (four steps
+/// deep) outside the cone of the program's float class tests, where a program that tests a
+/// class kept every guard before: both factors finite (or one finite and never zero), the
+/// plain product; one finite, the guard tests it alone (`bitcode::opt::lmb::flm3`). The
+/// multiplies a class test reads keep both tests. Part of the translation: in
+/// [`crate::SWITCHES`], so the shader cache keys on it.
+pub fn flm3_fast() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FLM3_FAST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_FLM3_FAST"))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_PACKED_SHIFT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_PACKED_SHIFT=1` (off by default; read once; larp-more-better v0.8.1's packed shifts):
+/// the host puts a view's raw shift over 4 into bits 29 and 30 of its word in a view table's
+/// list ([`shader::PACKED_SHIFT_BITS`]), and a translated program takes the shift from the word
+/// it read (`Lower::unpacked_word`) instead of reading the host's table of shifts
+/// (`t<SLOT_SHIFTS>`) at the slot: one dependent read less in front of every raw access
+/// through a table's view. The host's table is kept as before for every other reader. Exact.
+/// Part of the translation, and the host reads it too: in [`crate::SWITCHES`], so the shader
+/// cache keys on it.
+pub fn packed_shift() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_PACKED_SHIFT.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_PACKED_SHIFT"))
 }
 
 #[cfg(test)]
@@ -1080,6 +1139,15 @@ pub fn translate_conservative(container: &[u8]) -> Result<HostShader, ShaderErro
     conservatively(|| translate(container))
 }
 
+/// [`translate`] without the view tables' root constant buffers (`LARP_CS_TABLE_ROOTS`,
+/// `LARP_GFX_TABLE_ROOTS`), whatever the switches say: for a pipeline the host refused with
+/// them (`larp-gpu`'s `HostPipeline::new`; a driver ran out of memory compiling one program
+/// with them, `CS_ShadowRenderTiledCascadesAlpha`, PERF-NOTES G8-ESTACK). The same bytes as
+/// [`translate`]'s for a program that reads no table through one.
+pub fn translate_untabled(container: &[u8]) -> Result<HostShader, ShaderError> {
+    lower::without_table_roots(|| translate(container))
+}
+
 /// Runs `f` (translations on this thread) as [`translate_conservative`] translates.
 pub fn conservatively<R>(f: impl FnOnce() -> R) -> R {
     lower::with_unpinned(f)
@@ -1164,8 +1232,7 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
 /// Whether [`translate`] of `container` can differ between builds with and without the
 /// `diagnostics` feature: in a diagnostics build, for a program with a site with a candidate body
 /// in [`sites`]' table, which such a build counts ([`sites::counted`], for no other program).
-/// The translation reads the feature nowhere else but in [`loop_limit`], whose value is a setting
-/// of its own. The shader cache keys on it.
+/// The translation reads the feature nowhere else. The shader cache keys on it.
 pub fn differs_by_diagnostics(container: &[u8]) -> bool {
     sites::counted() && Container::parse(container).is_ok_and(|c| sites::has_bodies(by_hash::hash(&c)))
 }

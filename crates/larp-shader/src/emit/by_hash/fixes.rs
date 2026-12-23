@@ -135,4 +135,35 @@
             },
         ],
     },
+    // 022eb4531da1421b, CS_GenerateRayCoords (code of 2,240 bytes), the fog reconstruction's tile
+    // classifier (`LARP_FOG_TILE_CLAMP`; written from a clean-room spec of the program's behaviour).
+    // A group of 8 x 8 lanes stands for a 2 x 2 block of tiles; after its last barrier four lanes
+    // of a group, one a tile, each reserve a slot in one of two work lists (an atomic add on a
+    // counter) and store their tile's packed coordinates there. Each list has room for exactly
+    // width x height entries of the tile grid (two dwords of the constant buffer at byte 0xb90,
+    // width first). Where the grid's width or height is odd, the last group of a row or column
+    // has lanes one tile past the grid, and they reserve slots too: a list that takes (almost)
+    // every tile overflows, and visible tiles lose their slot and keep last frame's sky colour
+    // (rectangles of sky on poles, trees and people while the camera pans past a bright sky).
+    // Here, after the tile y coordinate is made (v5, from the group's y id in s7; the x
+    // coordinate is in v0 already), the two grid sizes are loaded into s12:s13, which phase B
+    // does not read again, and EXEC keeps only the lanes whose x is below the width and y below
+    // the height (unsigned). Inactive lanes reserve no slot and store nothing; visible lanes are
+    // as before. No barrier follows, and nothing after the place reads VCC.
+    Entry {
+        len: 2240,
+        fnv: 0x344d_95a2_00f6_26b7,
+        when: When::FogTileClamp,
+        ops: &[Op::PlantIn {
+            from: 0x740,
+            to: 0x750,
+            is: Is { name: "v_lshl_add_u32", dst: Arg::V(5), src: &[Arg::S(7)] },
+            words: &[
+                0xF424_0318, 0xFA00_0B90, // s_buffer_load_dwordx2 s[12:13], s[48:51], 0xb90
+                0xBF8C_C07F, // s_waitcnt lgkmcnt(0) (for the hardware; the IR has no use for it)
+                0x7DA8_000C, // v_cmpx_gt_u32 s12, v0 (width > x)
+                0x7DA8_0A0D, // v_cmpx_gt_u32 s13, v5 (height > y)
+            ],
+        }],
+    },
 ]

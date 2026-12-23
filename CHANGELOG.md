@@ -2,6 +2,28 @@
 
 ## dilih-stable 1.5 (unreleased)
 
+### New in RC9
+
+- Fog: the blocky patches that could show in the sky while panning (the RC8 known issue) are fixed again, by a
+  rewritten fix that is on by default. `LARP_FOG_TILE_CLAMP=0` in Settings > Advanced > Further switches turns it
+  off.
+- Graphics internals update: more of the shader math the game guards against unusual numbers is prepared in its
+  plain form where those numbers cannot occur. The picture is unchanged; `LARP_FLM3_FAST=0` in Further switches goes
+  back to the old form.
+- Controller buttons doing nothing while the sticks work (#450): when a mod has put itself in place of one of the
+  game's own DLLs (keeping the game's file beside it as `name_original.dll`), the log and the console now say which
+  DLL that is. With `LARP_NO_MODS=1` larp loads the game's own DLL in its place for that start; nothing in the game
+  folder is changed.
+- Some AMD cards stopping with "device removed" or hanging at world load (#444): new test options in Further
+  switches. `LARP_HANG_GUARD=1` (or `wait`, `clamp`, `clamp-all`) changes how the card's queues are let on when one
+  of them is still waiting at a present; `LARP_FENCE_WAIT_CHECK=1` checks and logs the waits between the card's
+  queues; `LARP_GPU_MARKS=1` makes the crash report name the draws and dispatches the card had begun and not
+  finished. The crash report now also lists each queue's last wait and signal. `LARP_SHADER_LOOP_LIMIT` now works in
+  every build. All are off by default; if your AMD card crashes, please try them and tell us in the issue.
+- With the test options `LARP_CS_TABLE_ROOTS` or `LARP_GFX_TABLE_ROOTS`, a shader the graphics driver refuses is now
+  prepared again without them instead of being left out.
+- The first start after the update prepares the shaders again.
+
 ### New in RC8
 
 - Upscaler quality names past 4K's width (#448): at outputs wider than 3840 (5120x2880, 5120x2160, 7680x4320 ...)

@@ -651,6 +651,21 @@ idea of reading a compute program's most-read constant views at fixed table plac
 on 256 bytes. Here `crates/larp-shader/src/emit/lower/roots.rs`, `crates/larp-gpu/src/constroots.rs` and
 `State::const_roots` in `crates/larp-gpu/src/draw.rs`; the readable-row bound, the zeros for a view with no known
 bytes and the root budget's retry are ours.
+Branch `rework/lmb081-gap`, from a read of larp-more-better v0.8.1 (tag `v0.8.1`, commit 82a3657, engine ec5b73a;
+GPL-3.0-or-later), off by default: `LARP_STATIC_LAYER_ROOTS`, the idea of binding views whose data a draw cannot
+change as data static while set rather than volatile (its flat tables' constant views,
+`DATA_STATIC_WHILE_SET_AT_EXECUTE` in `crates/larp-gpu/src/pipeline/gfx_canon.rs` and `cs_canon.rs`); here the
+layer's own table lists, shifts and strides, `crates/larp-gpu/src/pipeline/host.rs`, no code of theirs; and
+`LARP_PACKED_SHIFT`, its packed shifts: a list word carries its raw view's shift over 4 in bits 29 and 30, read back
+as `(word >> 27) & 12` (`pack_shift_into_word` of its `crates/larp-gpu/src/draw.rs`, `listed_shift_bounded` of its
+`crates/larp-shader/src/emit/lower.rs`, after the "Pack C3" ABI it names); here `pack_shift` in
+`crates/larp-shader/src/emit/shader.rs`, `Lower::unpacked_word` in `emit/lower.rs` and `write_words` in
+`crates/larp-gpu/src/draw.rs`, with the host's table of shifts kept for every other reader; and `LARP_FLM3_FAST`,
+its legacy multiply guards under `LARP_FLM3_FAST`: the cone of a program's float class tests (`class_check_cone`) and
+the narrowing of a two-test guard to its one finite factor (`narrow_single_finite_guards`), both of its
+`crates/larp-shader/src/emit/bitcode/opt/flm3.rs`, which names vodka's depth-3 finite reading as its origin; here
+`class_test_cone` and `narrow_fast_guards` in `crates/larp-shader/src/emit/bitcode/opt/lmb/flm3.rs`, on our own
+`LARP_FAST_FP` reading.
 The plain twin and the live arm (`LARP_LMB_PASSES_LIVE`, `crates/larp-gpu/src/lmbpasses.rs`) are ours. larp-more-better's
 own README credits upstream larp, Marvisak/VIctory, larpcity/larp, cuddlyblanket/larp-frontier, LarpCeption, sov87,
 dasidk/bandaid, RicerBoy/DropItLikeItsHot and fxceless/bbc-mods.

@@ -147,9 +147,21 @@ fn map_dll(
     loaded: &mut Vec<(String, LoadedImage)>,
 ) -> Result<()> {
     let name = name.to_ascii_lowercase();
-    let path = dirs.0.join(&name);
+    let mut path = dirs.0.join(&name);
     if !seen.insert(name.clone()) || !wanted(&name) || !path.is_file() {
         return Ok(());
+    }
+    // The image keeps the name the title asked for (`name`), so its imports of `name` bind to the
+    // game's own exports and `LoadLibrary(name)` finds it mapped; only the bytes come from the
+    // game's renamed file.
+    if dilih_core::switch::on("LARP_NO_MODS")
+        && let Some(own) = game_own_beside(dirs.0, &name)
+    {
+        let file = own.file_name().unwrap_or_default().to_string_lossy();
+        tracing::info!(
+            "LARP_NO_MODS: loading the game's own {name} ({file}) instead of the mod standing in for it"
+        );
+        path = own;
     }
     let original = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
     let prepared = prepare(&original).with_context(|| format!("preparing {}", path.display()))?;
@@ -157,6 +169,118 @@ fn map_dll(
     map_imports(&image.info, dirs, wanted, seen, loaded)?;
     loaded.push((name, image));
     Ok(())
+}
+
+/// The game's own `x.dll` in `dir` when a third-party mod stands in for it: the mod's installer
+/// renamed the game's file to `x_original.dll` and put itself in as `x.dll` (truekeys as the
+/// FidelityFX loader, issue #450). The original's path, only when both files are in `dir`;
+/// names compare as Windows' do (any case). `LARP_NO_MODS=1` loads it in the stand-in's place.
+fn game_own_beside(dir: &Path, name: &str) -> Option<PathBuf> {
+    let files: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    original_of(name, files.iter().map(String::as_str)).map(|file| dir.join(file))
+}
+
+/// The rule of [`game_own_beside`] over a folder's file names: `name`'s `_original.dll` twin
+/// among `files` (as it is spelled there), when `name` is among them too.
+fn original_of<'a>(
+    name: &str,
+    mut files: impl Iterator<Item = &'a str> + Clone,
+) -> Option<&'a str> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    if !extension.eq_ignore_ascii_case("dll")
+        || !files.clone().any(|f| f.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    let twin = format!("{stem}_original.dll");
+    files.find(|f| f.eq_ignore_ascii_case(&twin))
+}
+
+#[cfg(test)]
+mod stand_in_tests {
+    use super::{game_own_beside, original_of};
+
+    #[test]
+    fn the_original_beside_a_stand_in_is_the_games_own() {
+        // Issue #450's folder: truekeys as the FidelityFX loader.
+        let files = [
+            "amd_fidelityfx_loader_xbox.dll",
+            "amd_fidelityfx_loader_xbox_original.dll",
+            "bink2scarlett.dll",
+            "truekeys.ini",
+        ];
+        assert_eq!(
+            original_of("amd_fidelityfx_loader_xbox.dll", files.iter().copied()),
+            Some("amd_fidelityfx_loader_xbox_original.dll")
+        );
+        // A DLL with no twin, a twin with no stand-in, not a DLL: untouched.
+        assert_eq!(
+            original_of("bink2scarlett.dll", files.iter().copied()),
+            None
+        );
+        assert_eq!(
+            original_of("x.dll", ["x_original.dll"].iter().copied()),
+            None,
+            "no x.dll beside it"
+        );
+        assert_eq!(
+            original_of("x.dll", ["x.dll"].iter().copied()),
+            None,
+            "a single file"
+        );
+        assert_eq!(original_of("truekeys.ini", files.iter().copied()), None);
+        assert_eq!(
+            original_of("dll", ["dll", "_original.dll"].iter().copied()),
+            None
+        );
+    }
+
+    #[test]
+    fn names_compare_in_any_case() {
+        let files = [
+            "AMD_FidelityFX_Loader_Xbox.DLL",
+            "amd_fidelityfx_loader_xbox_ORIGINAL.dll",
+        ];
+        // As spelled in the folder.
+        assert_eq!(
+            original_of("amd_fidelityfx_loader_xbox.dll", files.iter().copied()),
+            Some("amd_fidelityfx_loader_xbox_ORIGINAL.dll")
+        );
+        assert_eq!(
+            original_of("Amd_FidelityFX_Loader_Xbox.Dll", files.iter().copied()),
+            Some(files[1])
+        );
+    }
+
+    #[test]
+    fn a_folder_with_both_files_gives_the_original() {
+        let dir = std::env::temp_dir().join(format!("larp-stand-in-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in [
+            "Mod.DLL",
+            "mod_Original.dll",
+            "alone.dll",
+            "lone_original.dll",
+        ] {
+            std::fs::write(dir.join(file), b"dummy").unwrap();
+        }
+        let found = [
+            game_own_beside(&dir, "mod.dll"),
+            game_own_beside(&dir, "alone.dll"),
+            game_own_beside(&dir, "lone.dll"),
+            game_own_beside(&dir.join("missing"), "mod.dll"),
+        ];
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            found,
+            [Some(dir.join("mod_Original.dll")), None, None, None]
+        );
+    }
 }
 
 /// Resolves through `inner`, then through the exports of the title's DLLs.
@@ -210,7 +334,10 @@ fn per_writer_staging() -> bool {
 
 fn write_staged_per_writer(path: &Path, bytes: &[u8]) -> Result<()> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("image");
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("image");
     let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let staging = path.with_file_name(format!(".{name}.{}.{sequence}.tmp", std::process::id()));
     std::fs::write(&staging, bytes).with_context(|| format!("writing {}", staging.display()))?;
@@ -241,7 +368,11 @@ mod staging_tests {
             t.join().unwrap().unwrap();
         }
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.path() != path).collect();
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path() != path)
+            .collect();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(left.is_empty(), "{left:?}");
     }
@@ -344,7 +475,9 @@ impl LoadedImage {
             .iter()
             .filter(|m| m.dll.to_ascii_lowercase().contains(&dll))
             .flat_map(|m| &m.entries)
-            .find(|e| matches!(&e.symbol, ImportSymbol::Name { name, .. } if name.contains(symbol)))?;
+            .find(
+                |e| matches!(&e.symbol, ImportSymbol::Name { name, .. } if name.contains(symbol)),
+            )?;
         let slot = (self.base() + entry.iat_slot_rva as usize) as *const u64;
         // SAFETY: the parser only yields slots inside the image, which are
         // readable once mapped.

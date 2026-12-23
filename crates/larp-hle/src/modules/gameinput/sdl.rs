@@ -131,6 +131,11 @@ const BUTTONS: [(c_int, u32); 15] = [
     (14, RIGHT),
     (20, VIEW), // touchpad press: the map
 ];
+/// Our button bits for the `SDL_GamepadButton`s `down` says are held.
+fn buttons(mut down: impl FnMut(c_int) -> bool) -> u32 {
+    BUTTONS.iter().filter(|&&(button, _)| down(button)).fold(0, |all, (_, bit)| all | bit)
+}
+
 /// `SDL_GamepadAxis`: left x and y, right x and y, left and right trigger.
 const AXES: usize = 6;
 
@@ -461,10 +466,7 @@ impl Raw {
         // SAFETY: an open gamepad and SDL's button and axis numbers.
         unsafe {
             Raw {
-                buttons: BUTTONS
-                    .iter()
-                    .filter(|&&(button, _)| (api.get_gamepad_button)(gamepad, button))
-                    .fold(0, |all, (_, bit)| all | bit),
+                buttons: buttons(|button| (api.get_gamepad_button)(gamepad, button)),
                 axes: std::array::from_fn(|axis| (api.get_gamepad_axis)(gamepad, axis as c_int)),
             }
         }
@@ -1016,8 +1018,32 @@ fn pump() {
     }
 }
 
+/// The state the poll reads for an SDL pad holding the `SDL_GamepadButton`s `held`, with `axes`.
+#[cfg(test)]
+pub(super) fn state_of(held: &[c_int], axes: [i16; AXES]) -> PadState {
+    Raw { buttons: buttons(|b| held.contains(&b)), axes }.state()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::{A, B, MENU, VIEW, Y};
+    use super::{Raw, buttons, state_of};
+
+    /// Issue #450: an Xbox 360 pad (SDL type "xbox360"; south A, east B, north Y, back, start)
+    /// gives GameInput's A, B, Y, View and Menu bits, and XInput's own bits in the edge lines
+    /// (A 0x1000, START 0x0010, as the reporter's raw XInput capture of the same pad).
+    #[test]
+    fn an_xbox360_pads_buttons_are_gameinputs() {
+        assert_eq!(buttons(|b| b == 0), A, "south");
+        assert_eq!(buttons(|b| b == 6), MENU, "start");
+        assert_eq!(buttons(|b| [1, 3, 4].contains(&b)), B | Y | VIEW);
+        let pad = state_of(&[0, 6], [0, -32768, 0, 0, 0, 0]);
+        assert_eq!(pad.buttons, A | MENU);
+        assert_eq!(pad.left_y, 1.0, "SDL's up is negative, the title's positive");
+        let raw = Raw { buttons: A | MENU, axes: [0; 6] };
+        assert_eq!(raw.down(), 0x1000 | 0x0010);
+    }
+
     #[test]
     fn playstation_pads_are_known_by_type_or_name() {
         use super::{TYPE_PS4, TYPE_PS5, playstation_pad};

@@ -80,6 +80,9 @@ pub(crate) struct Shader {
     /// A program the `LARP_LMB_*` passes changed: its translation as without them
     /// (`LARP_LMB_PASSES_LIVE`, [`Shader::unlmb_translated`]).
     unlmb: OnceLock<Option<Translated>>,
+    /// A program read its view tables through root constant buffers and the host refused a
+    /// pipeline with it: its translation without them ([`Shader::untabled_translated`]).
+    untabled: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
     /// Part of the title's culling chain, by its program's name (`crate::cullfirst`).
@@ -152,6 +155,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 unfolded: OnceLock::new(),
                 unlocal: OnceLock::new(),
                 unlmb: OnceLock::new(),
+                untabled: OnceLock::new(),
                 quad: OnceLock::new(),
                 cull: crate::cullfirst::of_container(stage, bytes),
                 ambient: crate::ambient::role_of(bytes),
@@ -422,6 +426,28 @@ impl Shader {
         })
     }
 
+    /// A program whose translation reads view tables through root constant buffers
+    /// (`LARP_CS_TABLE_ROOTS`, `LARP_GFX_TABLE_ROOTS`): its translation without them, made on
+    /// first use, for a pipeline the host refused with them (`host::HostPipeline::new`). None for
+    /// every other program, and where it does not translate so. Said once a program.
+    pub(crate) fn untabled_translated(&self) -> Option<&Translated> {
+        timed(&self.untabled, || {
+            let t = self.translated().filter(|t| !t.replaced && !t.host.table_roots.is_empty())?;
+            let plain = translate_with(&self.container, crate::shader_cache::host_shader_untabled).ok()?;
+            if plain.host.table_roots.is_empty() && plain.host.dxil != t.host.dxil {
+                tracing::warn!(
+                    stage = self.stage,
+                    hash = %self.hash,
+                    "table roots (LARP_CS_TABLE_ROOTS / LARP_GFX_TABLE_ROOTS): the host refused a pipeline with the \
+                     program's tables read through root constant buffers; it is made with its translation without them"
+                );
+                Some(plain)
+            } else {
+                None
+            }
+        })
+    }
+
     /// A pixel program's quad mask variant, made on first use: its translation
     /// that begins by killing the pixels the draw's quad sample mask leaves out
     /// and is depth-tested after it runs
@@ -556,6 +582,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         unfolded: OnceLock::new(),
         unlocal: OnceLock::new(),
         unlmb: OnceLock::new(),
+        untabled: OnceLock::new(),
         quad: OnceLock::new(),
         cull: first.cull,
         composite: first.composite,

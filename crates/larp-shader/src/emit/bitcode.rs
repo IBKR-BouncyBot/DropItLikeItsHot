@@ -323,6 +323,9 @@ pub(crate) struct Module {
     /// The selects of the legacy multiplies' guards (`opt::lmb::FLM3`, on by default:
     /// empty without it).
     legacy_mul_guards: Vec<u32>,
+    /// The values whose float class the program tests (`v_cmp_class_*`, as the lowering reads
+    /// the source): `LARP_FLM3_FAST` keeps the legacy multiplies they are made of exact.
+    class_tested: Vec<V>,
     /// A pixel program (`opt::lmb::BOUNDED_LOOPS`: a first-lane loop's bound does not hold
     /// where helper lanes run).
     pixel: bool,

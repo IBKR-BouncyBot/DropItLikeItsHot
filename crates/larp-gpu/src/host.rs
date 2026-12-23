@@ -2502,6 +2502,9 @@ pub(crate) struct HostList {
     notes: Mutex<Vec<Note>>,
     /// The last program noted and the names copied (`notes::Programs`).
     programs: notes::Programs,
+    /// `LARP_GPU_MARKS`: each draw and dispatch's begin and end, for the removal report
+    /// (`crate::gpumarks`).
+    marks: crate::gpumarks::OnList,
     /// The title barriers' Loom state (`crate::barriers` `loom`, off by default).
     pub(crate) loom: crate::barriers::LoomState,
     /// `LARP_DRAIN_COUNT` (`crate::drains`): the list's work, summed at submission.
@@ -3152,120 +3155,7 @@ fn dred_removed_without(env: Option<&str>, folder: Option<&std::path::Path>) -> 
 }
 
 #[cfg(test)]
-mod dred_tests {
-    use super::{DRED_MARK, DRED_MARK_STARTS, dred_captured, dred_removed_without, dred_start, dred_wanted};
-    use std::path::PathBuf;
-
-    /// A fresh `pipelines` folder (not made yet) under a temp folder of this test's own.
-    fn folder(test: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("larp-dred-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        (dir.clone(), dir.join("pipelines"))
-    }
-
-    fn marked(folder: &std::path::Path) -> bool {
-        folder.join(DRED_MARK).exists()
-    }
-
-    #[test]
-    fn device_removed_data_follows_the_switch_then_the_mark() {
-        assert!(dred_wanted(Some("1"), false));
-        assert!(!dred_wanted(Some("0"), true));
-        assert!(!dred_wanted(Some("0 "), true), "cmd's `set LARP_D3D12_DRED=0 && ...`");
-        assert!(!dred_wanted(Some("off"), true));
-        assert!(dred_wanted(None, true));
-        assert!(!dred_wanted(None, false));
-    }
-
-    /// A removal without the data marks the next starts (the folder is made if it is not there);
-    /// the report says so. No folder to write in: said, not panicked.
-    #[test]
-    fn dred_mark_is_set_after_a_crash_without_data() {
-        let (dir, folder) = folder("set");
-        let text = dred_removed_without(None, Some(&folder));
-        assert!(marked(&folder));
-        assert!(text.contains("the next starts turn it on until a crash is captured (at most 5)"), "{text}");
-        assert!(dred_removed_without(None, None).contains("LARP_D3D12_DRED=1 turns it on"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The start after the removal has the data on and keeps the mark, so a start that does not
-    /// crash does not spend it; the next start has it on again. A process that does not play the
-    /// title (`larp precompile`, no folder) neither takes the mark nor turns the data on.
-    #[test]
-    fn dred_mark_is_kept_across_a_start() {
-        let (dir, folder) = folder("kept");
-        dred_removed_without(None, Some(&folder));
-        assert_eq!(dred_start(None, None), (false, None), "the precompile");
-        assert!(marked(&folder));
-        assert_eq!(dred_start(None, Some(&folder)), (true, Some(1)));
-        assert!(marked(&folder), "kept after a start without a crash");
-        assert_eq!(dred_start(None, Some(&folder)), (true, Some(2)));
-        assert!(marked(&folder));
-        // A 1.3 mark (empty) counts as no starts yet.
-        std::fs::write(folder.join(DRED_MARK), b"").expect("written");
-        assert_eq!(dred_start(None, Some(&folder)), (true, Some(1)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A removal reported with the data on deletes the mark: the next start is off.
-    #[test]
-    fn dred_mark_is_cleared_after_a_crash_with_data() {
-        let (dir, folder) = folder("captured");
-        dred_removed_without(None, Some(&folder));
-        assert_eq!(dred_start(None, Some(&folder)), (true, Some(1)));
-        dred_captured(Some(&folder));
-        assert!(!marked(&folder));
-        assert_eq!(dred_start(None, Some(&folder)), (false, None));
-        // Nothing to delete, or no folder: no harm.
-        dred_captured(Some(&folder));
-        dred_captured(None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Without a crash the mark turns the data on for 5 starts, the last of which deletes it.
-    #[test]
-    fn dred_mark_is_cleared_after_five_starts() {
-        let (dir, folder) = folder("five");
-        dred_removed_without(None, Some(&folder));
-        for n in 1..=DRED_MARK_STARTS {
-            assert_eq!(dred_start(None, Some(&folder)), (true, Some(n)));
-            assert_eq!(marked(&folder), n < DRED_MARK_STARTS, "after start {n}");
-        }
-        assert_eq!(dred_start(None, Some(&folder)), (false, None), "the sixth start");
-        // A new removal without the data starts the count again.
-        dred_removed_without(None, Some(&folder));
-        assert_eq!(dred_start(None, Some(&folder)), (true, Some(1)));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// `LARP_D3D12_DRED=0`: off whatever the mark, which a start neither takes nor counts, and a
-    /// removal leaves no mark.
-    #[test]
-    fn dred_switch_zero_keeps_it_off_and_writes_no_mark() {
-        let (dir, folder) = folder("zero");
-        let text = dred_removed_without(Some("0"), Some(&folder));
-        assert!(!marked(&folder));
-        assert!(text.contains("off by LARP_D3D12_DRED=0"), "{text}");
-        dred_removed_without(None, Some(&folder));
-        assert_eq!(dred_start(Some("0"), Some(&folder)), (false, None));
-        assert_eq!(std::fs::read_to_string(folder.join(DRED_MARK)).expect("kept"), "0", "not counted");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// `LARP_D3D12_DRED=1`: on every start, with or without a mark, which it neither takes nor
-    /// counts.
-    #[test]
-    fn dred_switch_one_keeps_it_on() {
-        let (dir, folder) = folder("one");
-        assert_eq!(dred_start(Some("1"), Some(&folder)), (true, None));
-        assert_eq!(dred_start(Some("1"), None), (true, None));
-        dred_removed_without(None, Some(&folder));
-        assert_eq!(dred_start(Some("1"), Some(&folder)), (true, None));
-        assert_eq!(std::fs::read_to_string(folder.join(DRED_MARK)).expect("kept"), "0", "not counted");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod dred_tests;
 
 /// Indirect mesh dispatches since the last frame line: the largest group
 /// count a record asked for, and the groups asked in all (from the lists'
@@ -6783,6 +6673,7 @@ impl Host {
                 zones: crate::cardzones::OnList::default(),
                 notes: Mutex::default(),
                 programs: notes::Programs::default(),
+                marks: crate::gpumarks::OnList::default(),
                 loom: Default::default(),
                 work: Default::default(),
                 #[cfg(feature = "diagnostics")]
@@ -7376,6 +7267,7 @@ impl Host {
                         }
                         list.Close()?;
                         queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+                        fencewait::sent(if direct { fencewait::GRAPHICS } else { fencewait::COPY }, 1);
                         Ok(())
                     })
                 };
@@ -7410,6 +7302,7 @@ impl Host {
                     }
                     list.Close()?;
                     queue.ExecuteCommandLists(&[Some(list.cast()?)]);
+                    fencewait::sent(if direct { fencewait::GRAPHICS } else { fencewait::COPY }, 1);
                     Ok(())
                 })
             };
@@ -7426,7 +7319,7 @@ impl Host {
         if COPIES_UNSIGNALLED.swap(false, Ordering::Relaxed) {
             let value = self.copy_sent.load(Ordering::Acquire) + 1;
             // SAFETY: our queue and its fence.
-            if let Err(e) = unsafe { self.copy_queue.Signal(&self.copy_fence, value) } {
+            if let Err(e) = unsafe { fencewait::signal(fencewait::COPY, &self.copy_queue, &self.copy_fence, "copy", value) } {
                 fail(format_args!("the copy queue's fence could not be signalled ({e})"));
             }
             self.copy_sent.store(value, Ordering::Release);
@@ -7458,7 +7351,7 @@ impl Host {
         }
         // SAFETY: our queue and the copy queue's fence, at a value whose
         // signal is on the copy queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.copy_fence, value) } {
+        if let Err(e) = unsafe { fencewait::wait(fencewait::of_host(queue), &self.queues[queue], &self.copy_fence, "copy", value) } {
             fail(format_args!("a host queue could not be told to wait for the copy queue ({e})"));
         }
         COPY_WAITS[1].fetch_add(1, Ordering::Relaxed);
@@ -8756,7 +8649,8 @@ impl Host {
                     crate::queues::WHY_SEND,
                 );
                 graphics.ExecuteCommandLists(&lists);
-                graphics.Signal(&fence, sent)?;
+                fencewait::sent(fencewait::GRAPHICS, lists.len());
+                fencewait::signal(fencewait::GRAPHICS, graphics, &fence, "relay fetch", sent)?;
                 {
                     let mut mark = RELAY_FETCH.lock().unwrap_or_else(|e| e.into_inner());
                     let told = mark.as_ref().map_or(0, |m| m.told);
@@ -9002,10 +8896,11 @@ impl Host {
                     say_flights(&flights, "landing at the removal", 3, true);
                     let runs: Vec<&HostList> = flights.iter().flat_map(|f| f.order.iter().map(|&i| f.lists[i].host())).collect();
                     fail(format_args!(
-                        "host GPU device removed after {} submissions sent ahead of {} lists{}{}",
+                        "host GPU device removed after {} submissions sent ahead of {} lists{}{}{}",
                         flights.len(),
                         runs.len(),
                         self.removal_data(&runs),
+                        marks_report(&runs),
                         last_notes(&runs)
                     ));
                 }
@@ -9258,7 +9153,9 @@ impl Host {
         }
         // SAFETY: our queue and the other queue's fence, at a value whose
         // signal is on that queue.
-        if let Err(e) = unsafe { self.queues[queue].Wait(&self.fences[crate::queues::other(queue)], value) } {
+        let other = crate::queues::other(queue);
+        let name = crate::queues::name(other);
+        if let Err(e) = unsafe { fencewait::wait(fencewait::of_host(queue), &self.queues[queue], &self.fences[other], name, value) } {
             fail(format_args!("a host queue could not be told to wait for the other ({e})"));
         }
         waited[queue] = value;
@@ -9346,7 +9243,7 @@ impl Host {
         submitted[queue] += 1;
         let value = submitted[queue];
         // SAFETY: our queue and its fence.
-        unsafe { self.queues[queue].Signal(&self.fences[queue], value) }?;
+        unsafe { fencewait::signal(fencewait::of_host(queue), &self.queues[queue], &self.fences[queue], crate::queues::name(queue), value) }?;
         self.signalled[queue].store(value, Ordering::Release);
         Ok(value)
     }
@@ -9367,6 +9264,7 @@ impl Host {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
             unsafe { self.queues[queue].ExecuteCommandLists(lists) };
+            fencewait::sent(fencewait::of_host(queue), lists.len());
             crate::queue::submit_line::called(lists.len());
         }
         #[cfg(feature = "diagnostics")]
@@ -9403,6 +9301,7 @@ impl Host {
             crate::cardzones::sending(self, queue);
             // SAFETY: closed lists and our queue.
             unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
+            fencewait::sent(fencewait::of_host(queue), end - start);
             crate::queue::submit_line::called(end - start);
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
@@ -9498,6 +9397,7 @@ impl Host {
         } else {
             self.sends_made.store(true, Ordering::Relaxed);
         }
+        fencewait::tiles(unmaps);
         crate::submitzones::host(|| send(&self.queues[crate::queues::GRAPHICS]));
     }
 
@@ -9509,7 +9409,7 @@ impl Host {
     pub(crate) fn geometry_tiles_sent(&self) {
         let value = self.tiles_sent.load(Ordering::Relaxed) + 1;
         // SAFETY: our queue and a fence of ours.
-        if let Err(e) = unsafe { self.queues[crate::queues::GRAPHICS].Signal(&self.tiles_fence, value) } {
+        if let Err(e) = unsafe { fencewait::signal(fencewait::GRAPHICS, &self.queues[crate::queues::GRAPHICS], &self.tiles_fence, "tiles", value) } {
             fail(format_args!("the tile mappings' fence could not be signalled on the graphics queue ({e})"));
         }
         self.tiles_sent.store(value, Ordering::Relaxed);
@@ -9536,10 +9436,17 @@ impl Host {
         }
         // SAFETY: our queue and a fence of ours, at a value whose signal is
         // on the graphics queue.
-        if let Err(e) = unsafe { self.copy_queue.Wait(&self.tiles_fence, value) } {
+        if let Err(e) = unsafe { fencewait::wait(fencewait::COPY, &self.copy_queue, &self.tiles_fence, "tiles", value) } {
             fail(format_args!("the copy queue could not be told to wait for the tile mappings ({e})"));
         }
         crate::pieces::copies_waited();
+    }
+
+    /// Per host queue (`crate::queues`), the last fence value signalled behind what was sent to
+    /// it: a submission behind these marks ([`Host::execute_late`]'s `after`) runs behind
+    /// everything sent so far (`crate::queue`'s waits passed by `LARP_HANG_GUARD`).
+    pub(crate) fn sent_marks(&self) -> [u64; 2] {
+        [0, 1].map(|q| self.signalled[q].load(Ordering::Acquire))
     }
 
     /// The title's waits put a submission to host queue `queue` behind the
@@ -9646,7 +9553,7 @@ impl Host {
         }
         // SAFETY: our queue and the relay's fence, at a value whose signal
         // is on the graphics queue.
-        if let Err(e) = unsafe { self.queues[crate::queues::COMPUTE].Wait(&fence, value) } {
+        if let Err(e) = unsafe { fencewait::wait(fencewait::COMPUTE, &self.queues[crate::queues::COMPUTE], &fence, "relay fetch", value) } {
             fail(format_args!("the compute queue could not be told to wait for the relay's fetch ({e})"));
         }
         crate::queues::waited(crate::queues::COMPUTE, crate::queues::WHY_FETCH);
@@ -10530,9 +10437,10 @@ impl Host {
                 tracing::error!("the submission at the removal, list {n} of {}: pipelines {pipelines:?}", runs.len());
             }
             fail(format_args!(
-                "host GPU device removed after a submission of {} lists{}{}",
+                "host GPU device removed after a submission of {} lists{}{}{}",
                 runs.len(),
                 self.removal_data(runs),
+                marks_report(runs),
                 last_notes(runs)
             ));
         }
@@ -10602,6 +10510,28 @@ impl Host {
     /// command in a diagnostics build, the program in one without; or, in
     /// lists that never started, the pipelines they bind).
     fn removal_data(&self, runs: &[&HostList]) -> String {
+        // Per host queue the last fence wait and signal, whatever DRED says (issue #444).
+        let mut text = self.removal_dred(runs);
+        text.push_str(&fencewait::report());
+        text
+    }
+
+    /// The host queue a DRED node's list was sent to, by name.
+    fn queue_named(&self, queue: Option<&ID3D12CommandQueue>) -> &'static str {
+        let Some(queue) = queue.map(Interface::as_raw) else { return "no queue" };
+        if queue == self.queues[crate::queues::GRAPHICS].as_raw() {
+            "graphics"
+        } else if queue == self.queues[crate::queues::COMPUTE].as_raw() {
+            "compute"
+        } else if queue == self.copy_queue.as_raw() {
+            "copy"
+        } else {
+            "another queue"
+        }
+    }
+
+    /// [`Host::removal_data`]'s device-removed data (DRED).
+    fn removal_dred(&self, runs: &[&HostList]) -> String {
         if !dred_on() {
             return dred_next_start().to_owned();
         }
@@ -10671,7 +10601,12 @@ impl Host {
                 let done = p.pLastBreadcrumbValue.as_ref().copied().unwrap_or(0);
                 let ours = p.pCommandList.as_ref().map(|l| l.as_raw());
                 let index = runs.iter().position(|r| Some(r.list.as_raw()) == ours);
-                progress.push(format!("{done}/{} {index:?}", p.BreadcrumbCount));
+                // (the graphics queue's unsaid, the others' named)
+                let on = match self.queue_named(p.pCommandQueue.as_ref()) {
+                    "graphics" => String::new(),
+                    other => format!(" {other}"),
+                };
+                progress.push(format!("{done}/{} {index:?}{on}", p.BreadcrumbCount));
                 node = p.pNext;
             }
             text.push_str(&format!("; breadcrumbs (done/count, list) {progress:?}"));
@@ -10691,9 +10626,12 @@ impl Host {
                 if done < p.BreadcrumbCount && !p.pCommandHistory.is_null() {
                     let history =
                         std::slice::from_raw_parts(p.pCommandHistory, p.BreadcrumbCount as usize);
+                    let op = history[done as usize].0;
                     text.push_str(&format!(
-                        "; a list stopped at command {done} of {} (op {})",
-                        p.BreadcrumbCount, history[done as usize].0
+                        "; a list stopped at command {done} of {} (op {op}{}) on the {} queue",
+                        p.BreadcrumbCount,
+                        breadcrumb_op_name(op),
+                        self.queue_named(p.pCommandQueue.as_ref())
                     ));
                     let list = p.pCommandList.as_ref().map(|l| l.as_raw());
                     let run = runs.iter().find(|r| Some(r.list.as_raw()) == list);
@@ -10954,6 +10892,8 @@ impl HostList {
                 self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
             }
         }
+        // `LARP_GPU_MARKS`: the last command marked has finished.
+        self.marks.close(&self.list7);
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
             fail(format_args!(
@@ -11072,6 +11012,7 @@ impl HostList {
         }
         self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.programs.clear();
+        self.marks.reset();
         {
             let _zone = larp_tracy::zone!("list reset: scratch chunks");
             let mut scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
@@ -11499,6 +11440,13 @@ impl HostList {
         }
     }
 
+    /// `LARP_GPU_MARKS` (`crate::gpumarks`, off by default): the draw or dispatch about to be
+    /// recorded, `kind` running the title's `pipeline` (`name` its host pipeline's name, asked
+    /// at the list's first command with it), gets its begin and the last one's end marked.
+    pub(crate) fn mark_command<'a>(&self, kind: &'static str, pipeline: usize, name: impl FnOnce() -> Option<&'a str>) {
+        self.marks.command(&self.list7, kind, pipeline, name);
+    }
+
     /// A marker command (its text a number) with `what` kept in the
     /// order recorded: the runtime's history of a list has the marker
     /// commands and not their texts, so the k-th marker is the k-th note.
@@ -11908,6 +11856,12 @@ impl HostList {
     /// Stores `what` (`bytes` of it) at `dst` once the list has run.
     pub(crate) fn defer_write(&self, dst: *mut u8, what: crate::queue::Written, bytes: usize) {
         self.deferred().writes.push((dst as usize, what, bytes));
+    }
+
+    /// Whether a bottom-of-pipe write of the list ([`HostList::defer_write`]) touches the
+    /// `bytes` at `address` (`crate::hangguard`: a held part that would meet a value wait).
+    pub(crate) fn writes_into(&self, address: usize, bytes: usize) -> bool {
+        self.deferred().writes.iter().any(|&(at, _, n)| crate::hangguard::overlaps((at, n), (address, bytes)))
     }
 
     /// The list ends at a bottom-of-pipe value write a queue may wait for
@@ -12887,6 +12841,7 @@ impl Batch {
 
 mod sparse;
 mod mapped;
+pub(crate) mod fencewait;
 pub(crate) use mapped::{copy_mapped, write_mapped};
 use sparse::read_sparse;
 
@@ -13582,6 +13537,12 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
         .fold(state, |s, &(_, _, bits)| s & !bits)
 }
 
+/// `LARP_GPU_MARKS` (`crate::gpumarks::report`): the lists of `runs` by their progress marks,
+/// named by their place in `runs` as [`last_notes`] names them; empty without the switch.
+fn marks_report(runs: &[&HostList]) -> String {
+    crate::gpumarks::report(runs.iter().enumerate().map(|(i, r)| (i, &r.marks)))
+}
+
 /// For adapters without device-removed data (the software one): the last
 /// commands each list of the failed submission noted (with
 /// `LARP_D3D12_DRED`).
@@ -13594,6 +13555,28 @@ fn last_notes(runs: &[&HostList]) -> String {
         }
     }
     text
+}
+
+/// The words for a DRED breadcrumb op (`D3D12_AUTO_BREADCRUMB_OP`) the removal report names
+/// (issue #444 asked what 46 and 6 were), with a leading ", "; empty for the others.
+fn breadcrumb_op_name(op: i32) -> &'static str {
+    match op {
+        x if x == D3D12_AUTO_BREADCRUMB_OP_BEGIN_COMMAND_LIST.0 => ", the list's beginning: it never started",
+        x if x == D3D12_AUTO_BREADCRUMB_OP_DISPATCH.0 => ", a dispatch",
+        x if x == D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT.0 => ", an indirect execution",
+        x if x == D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED.0 || x == D3D12_AUTO_BREADCRUMB_OP_DRAWINDEXEDINSTANCED.0 => ", a draw",
+        x if x == D3D12_AUTO_BREADCRUMB_OP_DISPATCHMESH.0 => ", a mesh dispatch",
+        x if x == D3D12_AUTO_BREADCRUMB_OP_BUILDRAYTRACINGACCELERATIONSTRUCTURE.0 => ", a structure build",
+        x if x == D3D12_AUTO_BREADCRUMB_OP_COPYRAYTRACINGACCELERATIONSTRUCTURE.0 => ", a structure copy",
+        x if x == D3D12_AUTO_BREADCRUMB_OP_RESOURCEBARRIER.0 || x == D3D12_AUTO_BREADCRUMB_OP_BARRIER.0 => ", a barrier",
+        x if x == D3D12_AUTO_BREADCRUMB_OP_COPYBUFFERREGION.0
+            || x == D3D12_AUTO_BREADCRUMB_OP_COPYTEXTUREREGION.0
+            || x == D3D12_AUTO_BREADCRUMB_OP_COPYRESOURCE.0 =>
+        {
+            ", a copy"
+        }
+        _ => "",
+    }
 }
 
 /// Where the faulting address `va` lies against a range `(start, bytes)` a

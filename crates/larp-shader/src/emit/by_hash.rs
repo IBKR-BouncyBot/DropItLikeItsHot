@@ -238,6 +238,24 @@ pub fn lamp_shadow_fix() -> bool {
     *ON.get_or_init(|| shadow_atlas_layout() && dilih_core::switch::on("LARP_LAMP_SHADOW_FIX"))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// [`fog_tile_clamp`] as a test of this thread has it (none: the switch).
+    pub(crate) static TEST_FOG_TILE_CLAMP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the fog tile clamp applies (`LARP_FOG_TILE_CLAMP`, on unless `=0`): an entry of
+/// `super::ops` (`by_hash/fixes.rs`, `When::FogTileClamp`) written from a clean-room spec that
+/// keeps the padding lanes of the fog reconstruction's tile classifier out of its work lists.
+pub fn fog_tile_clamp() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FOG_TILE_CLAMP.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| dilih_core::switch::on("LARP_FOG_TILE_CLAMP"))
+}
+
 /// Whether GI Ultra's reflection fixes apply (`LARP_GI_ULTRA_REFLECT_FIX`, on since 1.4; `=0` turns
 /// them off): `super::ops`' entries of `When::GiUltraReflect` (`by_hash/reflections.rs`: the two
 /// temporal resolves' cache of reflection texels made to hold what a group reads at the screen's
@@ -2355,24 +2373,26 @@ mod tests {
         assert!(!rt_spatial_filter_bypass_of(RT_OPAQUE_SPATIAL_FILTER));
     }
 
-    /// Each [`NO_VIGNETTE`] entry turns the vignette's strength test into our `s_cmp_eq_u32 0, 0`,
-    /// a compare that always sets SCC, in a program no [`OWN_CODE`] entry touches.
+    /// Each [`NO_VIGNETTE`] entry turns the vignette's strength test into our compare of the
+    /// inline constant 0 with itself for equality, which always sets SCC, in a program no
+    /// [`OWN_CODE`] entry touches.
     #[test]
     fn no_vignette_only_makes_the_strength_test_pass() {
-        // (An `s_endpgm` after it, as a program ends.)
-        let decode = |w: u32| {
-            let code: Vec<u8> = [w, 0xBF81_0000].iter().flat_map(|w| w.to_le_bytes()).collect();
-            crate::gfx10::decode(&code).expect("decodes").remove(0)
-        };
-        let title = decode(0xBF06_800B); // a compare of a scalar with 0
-        assert_eq!(title.name(), Some("s_cmp_eq_u32"));
+        // Our word from the ISA manual's scalar compare layout: encoding bits 31..23 `0x17e`,
+        // opcode 6 (unsigned equal), both sources the inline constant 0 (128).
+        const ZERO_EQ_ZERO: u32 = 0x17e << 23 | 6 << 16 | 128 << 8 | 128;
+        // (the program's end after it, SOPP opcode 1, so the decoder stops there)
+        let code: Vec<u8> = [ZERO_EQ_ZERO, 0x17f << 23 | 1 << 16].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let ours = crate::gfx10::decode(&code).expect("decodes").remove(0);
+        assert_eq!(ours.encoding, crate::gfx10::Encoding::Sopc);
+        let crate::gfx10::Fields::Sop { src, .. } = ours.fields(false) else { panic!("scalar fields") };
+        let zero = crate::gfx10::Operand::Const(128);
+        assert_eq!(src, [zero, zero]);
         for (i, r) in NO_VIGNETTE.iter().enumerate() {
             assert_eq!((r.to - r.from, r.words.len()), (4, 1));
             assert_eq!(r.from % 4, 0);
             assert!(r.to <= r.len);
-            let ours = decode(r.words[0]);
-            assert_eq!((ours.encoding, ours.opcode), (title.encoding, title.opcode));
-            assert_eq!(r.words[0] & 0xFFFF, 0x8080, "both operands the inline constant 0");
+            assert_eq!(r.words[0], ZERO_EQ_ZERO);
             assert!(!own_code().any(|c| (c.len, c.fnv) == (r.len, r.fnv)));
             assert!(!NO_VIGNETTE[..i].iter().any(|c| (c.len, c.fnv) == (r.len, r.fnv)));
         }

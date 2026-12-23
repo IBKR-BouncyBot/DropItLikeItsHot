@@ -622,7 +622,8 @@ fn hold(this: This, what: impl FnOnce() -> Held) -> bool {
     true
 }
 
-fn drain_held(all: bool) {
+/// Whether a queue is left standing at an unmet memory value (never with `all`).
+fn drain_held(all: bool) -> bool {
     // Whether a queue is left standing at a memory value: the last pass
     // over the queues says (it moves nothing).
     let mut at_value;
@@ -668,6 +669,8 @@ fn drain_held(all: bool) {
                         // Passed at a present without being met: what the
                         // queue stood at.
                         if all && met.is_none() {
+                            // (Counted for `LARP_HANG_GUARD`'s line, switch on or off.)
+                            crate::hangguard::forced(false);
                             static SEEN: AtomicU64 = AtomicU64::new(0);
                             if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
                                 tracing::warn!(
@@ -771,6 +774,7 @@ fn drain_held(all: bool) {
         }
     }
     stands_at_value(at_value);
+    at_value
 }
 
 /// Runs what waiting queues hold as far as their fences have been reached
@@ -821,6 +825,11 @@ fn release_held_at_present(late: bool) {
         return;
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
+    // `LARP_HANG_GUARD` (wait, 1): the waits are honoured in order instead.
+    if crate::hangguard::waits() {
+        present_in_order();
+        return;
+    }
     let guard = releasing(Releaser::Present);
     RECHECK.store(false, Ordering::SeqCst);
     if late {
@@ -831,6 +840,149 @@ fn release_held_at_present(late: bool) {
     if crate::perf_flags::opt_release_held() && RECHECK.load(Ordering::SeqCst) {
         release_held(false, Releaser::Present);
     }
+}
+
+/// `LARP_HANG_GUARD` (wait, 1; `crate::hangguard`, #444): the present's pass over what queues
+/// hold, the waits honoured in order. [`drain_held`]`(true)` ran each queue's whole line in the
+/// order of [`WAITING`], every wait passed unmet: a part that waits for a value a part of
+/// another queue writes, itself behind a wait, went to the card first and read what was not
+/// written yet. Here the values are looked at again for up to `LARP_HANG_GUARD_MS`, each pass
+/// running what they let run, as the watcher does ([`watch_values`]; [`RELEASING`] let go
+/// between looks). What still stands is passed one wait at a time ([`pass_one`]), each followed
+/// by a normal pass, so a part the passed one lets run (its write met in a flight,
+/// `crate::host::late_met`) goes before the waits behind it.
+fn present_in_order() {
+    let began = std::time::Instant::now();
+    let budget = crate::hangguard::budget();
+    let mut stood = false;
+    loop {
+        let standing = {
+            let _one = releasing(Releaser::Present);
+            RECHECK.store(false, Ordering::SeqCst);
+            drain_held(false)
+        };
+        if !standing {
+            if stood {
+                crate::hangguard::stood(true, began.elapsed());
+            }
+            break;
+        }
+        if began.elapsed() >= budget {
+            crate::hangguard::stood(false, began.elapsed());
+            break;
+        }
+        stood = true;
+        std::thread::sleep(VALUE_WATCH);
+    }
+    let guard = releasing(Releaser::Present);
+    RECHECK.store(false, Ordering::SeqCst);
+    while pass_one() {
+        drain_held(false);
+    }
+    // (Nothing is left unless a wait could not be passed: as before.)
+    drain_held(true);
+    drop(guard);
+    if crate::perf_flags::opt_release_held() && RECHECK.load(Ordering::SeqCst) {
+        release_held(false, Releaser::Present);
+    }
+}
+
+/// What a queue stands at, for [`pass_one`].
+#[derive(Clone, Copy)]
+enum Head {
+    /// A memory value.
+    Value(crate::list::ValueWait),
+    /// A fence (its address) to reach a value.
+    Fence(usize, u64),
+}
+
+/// Whether what `held` holds would meet `head` once run: a part whose lists' bottom-of-pipe
+/// writes touch the value's memory, or a signal of the fence to the value or past it.
+fn held_meets(held: &[Held], head: Head) -> bool {
+    match head {
+        Head::Value(wait) => {
+            let (at, bytes) = wait.place();
+            held.iter().any(|h| match h {
+                Held::Run(lists, ..) => lists.iter().any(|l| l.host().writes_into(at, bytes)),
+                _ => false,
+            })
+        }
+        Head::Fence(fence, value) => {
+            held.iter().any(|h| matches!(h, Held::Signal(f, v) if f.addr() == fence && *v >= value))
+        }
+    }
+}
+
+/// Takes the wait off the front of `held` (a memory value or a fence), passed unmet, and puts
+/// the part behind it behind `marks` (per host queue, what was sent to it so far): whatever a
+/// flight in the air writes goes first. Whether a wait was at the front.
+fn pass_head(held: &mut Vec<Held>, marks: [u64; 2]) -> bool {
+    if !matches!(held.first(), Some(Held::Value(_) | Held::Wait(..))) {
+        return false;
+    }
+    held.remove(0);
+    if let Some(Held::Run(_, _, after, _)) = held.iter_mut().find(|h| matches!(h, Held::Run(..))) {
+        for (a, m) in after.iter_mut().zip(marks) {
+            *a = (*a).max(m);
+        }
+    }
+    true
+}
+
+/// Passes one wait a queue stands at, unmet: of the queues standing at a memory value or a
+/// fence, the one `crate::hangguard::pick` picks (a wait no part another queue holds would
+/// meet first: the CPU's gate word; else the oldest). With [`RELEASING`] held (the queues
+/// stay alive). Whether one was passed.
+fn pass_one() -> bool {
+    let queues = lock(&WAITING).clone();
+    // SAFETY: a live queue: one is freed and taken off the list only with `RELEASING` held,
+    // which the caller holds ([`release`]).
+    let held_of = |q: usize| unsafe { &(*(q as *const Queue)).held };
+    let mut heads = Vec::new();
+    for &q in &queues {
+        let held = lock(held_of(q));
+        let head = match held.first() {
+            Some(Held::Value(wait)) => Head::Value(*wait),
+            Some(Held::Wait(fence, value)) => Head::Fence(fence.addr(), *value),
+            _ => continue,
+        };
+        let since = held
+            .iter()
+            .find_map(|h| match h {
+                Held::Run(.., how) => Some(how.since),
+                _ => None,
+            })
+            .unwrap_or_else(std::time::Instant::now);
+        heads.push((q, head, since));
+    }
+    let standing: Vec<_> = heads
+        .iter()
+        .map(|&(q, head, since)| crate::hangguard::Standing {
+            written_by_held: queues.iter().any(|&o| o != q && held_meets(&lock(held_of(o)), head)),
+            since,
+        })
+        .collect();
+    let Some((i, written)) = crate::hangguard::pick(&standing) else {
+        return false;
+    };
+    let (q, head, _) = heads[i];
+    let marks = crate::host::host().map_or([0; 2], |h| h.sent_marks());
+    if !pass_head(&mut lock(held_of(q)), marks) {
+        return false;
+    }
+    if let Head::Value(wait) = head {
+        crate::hangguard::forced(written);
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
+            tracing::warn!(
+                queue = format_args!("{q:#x}"),
+                ?wait,
+                written_by_held = written,
+                "queues: LARP_HANG_GUARD: a wait for a memory value not met at a present is passed, in order"
+            );
+        }
+    }
+    true
 }
 
 /// What each waiting queue holds, for the stall report (`crate::stall`):
@@ -1645,6 +1797,68 @@ mod merge_tests {
         // A part straight behind with no wait between is another submission of the title's.
         let mut held = vec![run([0, 0], false)];
         assert_eq!(merged(&mut held).0, 0);
+    }
+}
+
+#[cfg(test)]
+mod hang_guard_tests {
+    use super::{Head, Held, RunHow, held_meets, pass_head};
+    use crate::list::ValueWait;
+
+    fn run(after: [u64; 2]) -> Held {
+        Held::Run(Vec::new(), Vec::new(), after, RunHow::new(false))
+    }
+
+    fn kinds(held: &[Held]) -> Vec<&'static str> {
+        held.iter()
+            .map(|h| match h {
+                Held::Wait(..) => "wait",
+                Held::Value(_) => "value",
+                Held::Run(..) => "run",
+                Held::Signal(..) => "signal",
+            })
+            .collect()
+    }
+
+    fn fence() -> crate::object::This {
+        let mut fence: crate::object::This = std::ptr::null();
+        assert_eq!(crate::fence::create(std::ptr::null(), 0, 0, &crate::fence::FENCE_IIDS[0], &mut fence), 0);
+        fence
+    }
+
+    #[test]
+    fn a_passed_wait_puts_the_part_behind_it_behind_what_was_sent() {
+        let word = 0u64;
+        let at = std::ptr::from_ref(&word) as u64;
+        let mut held =
+            vec![Held::Value(ValueWait::equal_at(at, 1)), run([9, 2]), Held::Value(ValueWait::equal_at(at, 2)), run([0, 0])];
+        assert!(pass_head(&mut held, [4, 6]));
+        assert_eq!(kinds(&held), vec!["run", "value", "run"]);
+        // Each mark the larger: the part's own and what was sent.
+        assert!(matches!(held[0], Held::Run(_, _, [9, 6], _)));
+        // The part behind the next wait is not touched.
+        assert!(matches!(held[2], Held::Run(_, _, [0, 0], _)));
+        // A part at the front is no wait: nothing passed.
+        assert!(!pass_head(&mut held, [4, 6]));
+        assert_eq!(held.len(), 3);
+        // A fence wait is passed as well.
+        let f = fence();
+        let mut held = vec![Held::Wait(crate::fence::FenceRef::retain(f), 3), run([0, 0])];
+        assert!(pass_head(&mut held, [1, 1]));
+        assert!(matches!(held[0], Held::Run(_, _, [1, 1], _)));
+    }
+
+    #[test]
+    fn a_held_signal_meets_a_fence_wait_up_to_its_value() {
+        let f = fence();
+        let held = vec![Held::Value(ValueWait::equal_at(8, 1)), run([0, 0]), Held::Signal(crate::fence::FenceRef::retain(f), 5)];
+        let addr = f as usize;
+        assert!(held_meets(&held, Head::Fence(addr, 5)));
+        assert!(held_meets(&held, Head::Fence(addr, 4)));
+        assert!(!held_meets(&held, Head::Fence(addr, 6)));
+        assert!(!held_meets(&held, Head::Fence(addr + 8, 1)));
+        // Parts with no lists write nothing.
+        assert!(!held_meets(&held, Head::Value(ValueWait::equal_at(8, 1))));
     }
 }
 

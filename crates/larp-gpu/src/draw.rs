@@ -4675,6 +4675,7 @@ impl State {
         list.note_op(|| self.op_text(format!("dispatch {x}x{y}x{z}"), true));
         #[cfg(not(feature = "diagnostics"))]
         self.note_program(list, "dispatch");
+        self.mark_command(list, "dispatch");
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
         match group_base(p) {
@@ -5145,6 +5146,15 @@ impl State {
         });
     }
 
+    /// `LARP_GPU_MARKS` (`crate::gpumarks`, off by default): the draw or dispatch about to be
+    /// recorded gets its begin (and the list's last command its end) marked, for the removal
+    /// report, named by its kind and its pipeline's programs.
+    fn mark_command(&self, list: &HostList, kind: &'static str) {
+        if crate::gpumarks::on() {
+            list.mark_command(kind, self.pipeline, || self.host_pipeline().map(|p| p.name.as_str()));
+        }
+    }
+
     /// What a draw or dispatch runs, for the device-removed report
     /// (diagnostics): the pipeline, then per stage the user data it gets
     /// (with the view at that heap index, if one is), the host addresses
@@ -5517,6 +5527,7 @@ impl State {
             list.note_op(|| self.op_text(format!("mesh {x}"), false));
             #[cfg(not(feature = "diagnostics"))]
             self.note_program(list, "mesh");
+            self.mark_command(list, "mesh");
             #[cfg(feature = "diagnostics")]
             self.draw_bytes(list, None);
             #[cfg(feature = "diagnostics")]
@@ -5915,7 +5926,7 @@ impl State {
                     // SAFETY: room for `away` words at `to`, of the list's
                     // scratch memory, which nothing else writes; `at` and
                     // the list's length are within it.
-                    unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), to.add(at), p.len) };
+                    unsafe { write_words(host, from, to.add(at)) };
                 }
                 (p.chunk, p.offset) = (chunk, offset + at as u64 * 4);
                 if let Source::Table(table) = p.source {
@@ -6534,7 +6545,8 @@ impl State {
                 // nothing else writes.
                 unsafe {
                     let to = to.cast::<u32>();
-                    std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len());
+                    // (as the stage's lists are written: `LARP_PACKED_SHIFT`'s shifts in them)
+                    write_words(host, words, to);
                     for k in words.len()..(bytes.max(16) / 4) as usize {
                         to.add(k).write(null);
                     }
@@ -6613,7 +6625,7 @@ impl State {
         let (chunk, offset, to) = self.place(list, heap_key, host, words.len())?;
         // SAFETY: room for these words of the list's scratch memory, which
         // nothing else writes.
-        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len()) };
+        unsafe { write_words(host, words, to) };
         Some((chunk, offset))
     }
 
@@ -7113,6 +7125,7 @@ impl State {
             list.note_op(|| self.op_text(format!("draw {count}x{instances}"), false));
             #[cfg(not(feature = "diagnostics"))]
             self.note_program(list, "draw");
+            self.mark_command(list, "draw");
             #[cfg(feature = "diagnostics")]
             self.draw_bytes(list, None);
             #[cfg(feature = "diagnostics")]
@@ -7477,6 +7490,7 @@ impl State {
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
             #[cfg(not(feature = "diagnostics"))]
             self.note_program(list, "indexed");
+            self.mark_command(list, "indexed");
             #[cfg(feature = "diagnostics")]
             self.draw_bytes(list, None);
             #[cfg(feature = "diagnostics")]
@@ -7664,8 +7678,9 @@ impl State {
             // binds a compute pipeline of its own and copies clamped active
             // records into a place of a scratch buffer.
             // (After a refused program's dispatch was dropped, every record is clamped:
-            // `crate::indirect::guard`.)
-            let guarded = parts.is_none() && crate::indirect::guarded();
+            // `crate::indirect::guard`; with `LARP_HANG_GUARD` (clamp, 1) from the start, #444.)
+            let by_guard = parts.is_none() && !crate::indirect::guarded() && crate::hangguard::clamps();
+            let guarded = parts.is_none() && (crate::indirect::guarded() || by_guard);
             let unclamped = parts.is_none() && !guarded;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
@@ -7679,6 +7694,9 @@ impl State {
                 why("not bounded (no clamp, or arguments not 4-byte aligned)");
                 return dropped("its records could not be clamped");
             };
+            if by_guard {
+                crate::hangguard::clamped();
+            }
             #[cfg(feature = "diagnostics")]
             note_based(exempt, parts.is_some().then_some(p));
             // Diagnostics: whether a record executed as made by its count's
@@ -7724,6 +7742,7 @@ impl State {
         });
         #[cfg(not(feature = "diagnostics"))]
         self.note_program(list, "indirect");
+        self.mark_command(list, "indirect");
         #[cfg(feature = "diagnostics")]
         self.draw_bytes(
             list,
@@ -8008,6 +8027,27 @@ fn half_twins(
         }
     }
     twins
+}
+
+/// Writes a stage's list `words` to `to` in the list's scratch memory, as the shaders read
+/// them (`t<SLOT_TABLES>`, and the tables' root constant buffers). Under `LARP_PACKED_SHIFT`
+/// each word that names a slot carries that slot's raw view shift in its bits 29 and 30
+/// (`larp_shader::emit::pack_shift`): the translation takes it from there and not from the
+/// heap's table of shifts. The words kept on our side stay as they were (slots alone).
+///
+/// # Safety
+/// Room for `words.len()` words at `to`, which nothing else writes meanwhile.
+unsafe fn write_words(host: &crate::descriptor::host::HostHeap, words: &[u32], to: *mut u32) {
+    if !larp_shader::emit::packed_shift() {
+        // SAFETY: the caller's.
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len()) };
+        return;
+    }
+    for (k, &word) in words.iter().enumerate() {
+        let shift = if word & larp_shader::emit::CONSTANTS_IN_HEAP != 0 { 0 } else { host.shift_of(word) };
+        // SAFETY: the caller's; `k` is below `words.len()`.
+        unsafe { to.add(k).write(larp_shader::emit::pack_shift(word, shift)) };
+    }
 }
 
 /// The kind a list's entry is made readable as: its class in the table's

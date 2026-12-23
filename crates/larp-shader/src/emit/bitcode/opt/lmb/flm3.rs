@@ -262,6 +262,15 @@ impl Module {
         }
         // (the branches do not change in here: one tree)
         let tree = self.dominator_tree();
+        // `LARP_FLM3_FAST`: outside the class tests' cone, `LARP_FAST_FP`'s reading
+        let fast = crate::emit::flm3_fast() && self.fast_fp;
+        let protected = if fast { self.class_test_cone() } else { Vec::new() };
+        let fast_plain = |m: &Self, i: u32, x: V, y: V| {
+            fast && !protected.get(i as usize).copied().unwrap_or(true) && {
+                let (fx, fy) = (!m.may_be_non_finite(x, 4), !m.may_be_non_finite(y, 4));
+                (fx && fy) || (fx && m.is_nonzero_float_g(x, 6, None)) || (fy && m.is_nonzero_float_g(y, 6, None))
+            }
+        };
         let mut any = false;
         for _ in 0..3 {
             let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
@@ -283,7 +292,7 @@ impl Module {
                     let Op::Select(_, zero, product) = self.insts[i as usize].op else { continue };
                     let V::Inst(mi) = product else { continue };
                     let Op::Bin(Bin::Mul, x, y) = self.insts[mi as usize].op else { continue };
-                    if self.float_k(zero) == Some(0.0) && self.flm3_plain_g(x, y, held) {
+                    if self.float_k(zero) == Some(0.0) && (self.flm3_plain_g(x, y, held) || fast_plain(self, i, x, y)) {
                         repl[i as usize] = Some(product);
                         changed = true;
                     }
@@ -307,7 +316,101 @@ impl Module {
                 }
             }
         }
+        if fast && self.narrow_fast_guards(&is_guard, &protected) {
+            any = true;
+        }
         any
+    }
+
+    /// `LARP_FLM3_FAST` (on by default since 1.5 RC9; larp-more-better v0.8.1's `narrow_single_finite_guards`
+    /// and class cone, after vodka's three-step reading): a named guard of two zero tests left
+    /// outside the class tests' cone ([`Self::class_test_cone`]) whose one factor alone
+    /// `LARP_FAST_FP`'s reading takes as finite tests that factor alone: its compare of the
+    /// two, which the guard's `or` joined, becomes the select's condition. The plain product
+    /// where both (or one, never zero) are so is [`Self::simplify_legacy_mul_guards`]'.
+    fn narrow_fast_guards(&mut self, is_guard: &[bool], protected: &[bool]) -> bool {
+        let mut narrowed = Vec::new();
+        for blk in &self.blocks {
+            for &i in &blk.body {
+                if !is_guard.get(i as usize).copied().unwrap_or(false) || protected.get(i as usize).copied().unwrap_or(true) {
+                    continue;
+                }
+                let Op::Select(V::Inst(ci), zero, V::Inst(mi)) = self.insts[i as usize].op else { continue };
+                let Op::Bin(Bin::Mul, x, y) = self.insts[mi as usize].op else { continue };
+                let Op::Bin(Bin::Or, V::Inst(t1), V::Inst(t2)) = self.insts[ci as usize].op else { continue };
+                if self.float_k(zero) != Some(0.0) {
+                    continue;
+                }
+                let tests = |m: &Self, t: u32| match m.insts[t as usize].op {
+                    Op::Cmp(pred::OEQ, a, k) if m.float_k(k) == Some(0.0) => Some(a),
+                    _ => None,
+                };
+                let (Some(a1), Some(a2)) = (tests(self, t1), tests(self, t2)) else { continue };
+                let (fx, fy) = (!self.may_be_non_finite(x, 4), !self.may_be_non_finite(y, 4));
+                let finite = match (fx, fy) {
+                    (true, false) => x,
+                    (false, true) => y,
+                    _ => continue,
+                };
+                let keep = if a1 == finite {
+                    t1
+                } else if a2 == finite {
+                    t2
+                } else {
+                    continue;
+                };
+                narrowed.push((i, keep));
+            }
+        }
+        for &(i, keep) in &narrowed {
+            if let Op::Select(cond, _, _) = &mut self.insts[i as usize].op {
+                *cond = V::Inst(keep);
+            }
+        }
+        !narrowed.is_empty()
+    }
+
+    /// The lowering's: a value whose float class the program tests (`v_cmp_class_*`), for
+    /// [`Self::class_test_cone`].
+    pub(crate) fn note_class_test(&mut self, v: V) {
+        self.class_tested.push(v);
+    }
+
+    /// `LARP_FLM3_FAST` (larp-more-better v0.8.1's `class_check_cone`): by instruction, whether
+    /// a value of the program's class tests is made of it (the tests' operands and everything
+    /// they are made of; a group-memory read takes every value the program writes to group
+    /// memory). The legacy multiplies there keep their guards.
+    fn class_test_cone(&self) -> Vec<bool> {
+        let mut protected = vec![false; self.insts.len()];
+        let mut work: Vec<u32> = Vec::new();
+        let mark = |v: V, protected: &mut [bool], work: &mut Vec<u32>| {
+            if let V::Inst(idx) = v
+                && let Some(p) = protected.get_mut(idx as usize)
+                && !*p
+            {
+                *p = true;
+                work.push(idx);
+            }
+        };
+        for &v in &self.class_tested {
+            mark(v, &mut protected, &mut work);
+        }
+        let stores = || self.blocks.iter().flat_map(|b| &b.body).any(|&i| matches!(self.insts[i as usize].op, Op::Store(..)));
+        let mut seeded = false;
+        while let Some(i) = work.pop() {
+            if matches!(self.insts[i as usize].op, Op::Load(..)) && !seeded && stores() {
+                seeded = true;
+                for blk in &self.blocks {
+                    for &s in &blk.body {
+                        if let Op::Store(_, val) = self.insts[s as usize].op {
+                            mark(val, &mut protected, &mut work);
+                        }
+                    }
+                }
+            }
+            for_each_operand(&self.insts[i as usize].op, |v| mark(v, &mut protected, &mut work));
+        }
+        protected
     }
 
     /// `LARP_LEGACY_SWEEP` ([`crate::emit::bitcode::opt::LEGACY_SWEEP`], off by default): the

@@ -267,11 +267,11 @@ mod redact_tests {
 
     #[test]
     fn the_user_name_goes_in_any_case_and_either_slash() {
-        assert_eq!(redact(r"C:\Users\Parke\larp\larp.exe", "parke"), r"C:\Users\<user>\larp\larp.exe");
-        assert_eq!(redact(r"c:/users/PARKE/x and C:\USERS\parke", "Parke"), r"c:/users/<user>/x and C:\USERS\<user>");
+        assert_eq!(redact(r"C:\Users\Robin\larp\larp.exe", "robin"), r"C:\Users\<user>\larp\larp.exe");
+        assert_eq!(redact(r"c:/users/ROBIN/x and C:\USERS\robin", "Robin"), r"c:/users/<user>/x and C:\USERS\<user>");
         // Another user whose name starts the same is left alone.
-        assert_eq!(redact(r"C:\Users\parker\x", "parke"), r"C:\Users\parker\x");
-        assert_eq!(redact("no paths", "parke"), "no paths");
+        assert_eq!(redact(r"C:\Users\robinson\x", "robin"), r"C:\Users\robinson\x");
+        assert_eq!(redact("no paths", "robin"), "no paths");
     }
 }
 

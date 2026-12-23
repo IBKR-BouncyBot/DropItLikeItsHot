@@ -6,7 +6,9 @@
 //!   `LARP_MFG_UNLOCKER=0`: a `winmm.dll` beside `larp.exe` is not loaded either (Windows'
 //!   own is), so the launcher's Off means off.
 //! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<larp-root>\mods`, `<exe-dir>\mods`,
-//!   and `%LOCALAPPDATA%\larp\mods` (deduplicated by filename). Set `LARP_NO_MODS=1` to disable.
+//!   and `%LOCALAPPDATA%\larp\mods` (deduplicated by filename). Set `LARP_NO_MODS=1` to disable (it also loads
+//!   the game's own `x_original.dll` in place of a mod standing in for a game DLL `x.dll`:
+//!   `larp_loader`'s `game_own_beside`).
 //! - A `winmm.dll` proxy beside `larp.exe`: larp.exe imports `winmm.dll` (`timeBeginPeriod`),
 //!   so Windows loads one beside it at the start; else loaded here, first, by its full path
 //!   (the log and the run summary say which `winmm.dll` was loaded and from where).

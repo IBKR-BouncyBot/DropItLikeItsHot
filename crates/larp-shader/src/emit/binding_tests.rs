@@ -535,6 +535,23 @@ fn a_tables_words_at_fixed_entries_are_read_through_a_root_constant_buffer() {
     }
 }
 
+/// The translation a refused pipeline is made again from (`translate_untabled`): with the
+/// switches on, no table read through a root constant buffer, and the bytes of the switches off.
+#[test]
+fn without_table_roots_a_program_translates_as_with_the_switches_off() {
+    for entries in [&[0u32, 2][..], &[3, 1, 1], &[0, 1, 2, 3, 4, 5]] {
+        let native = cs(entries, &[]);
+        let off = with_table_roots(false, || lower_native(&native, Vec::new()));
+        let untabled = with_table_roots(true, || super::without_table_roots(|| lower_native(&native, Vec::new())));
+        validated(&untabled);
+        assert!(untabled.table_roots.is_empty(), "{entries:?}");
+        assert!(untabled.dxil == off.dxil, "{entries:?}");
+        assert_eq!(untabled.user_data, off.user_data, "{entries:?}");
+        // (and the hold ends with the call)
+        assert_eq!(with_table_roots(true, || lower_native(&native, Vec::new())).table_roots, vec![1]);
+    }
+}
+
 #[test]
 fn table_and_constant_roots_go_together_within_the_budget() {
     let native = const_reader(&[(0, 10, 16, 125), (1, 8, 0, 125)], ResourceType::Cbv);
@@ -544,4 +561,50 @@ fn table_and_constant_roots_go_together_within_the_budget() {
     assert_eq!(both.table_roots, vec![1]);
     let cost = super::words::root_layout(&both).cost() + 2 * 3;
     assert!(cost + dilih_abi::binding::RootLayout::RESERVE_DWORDS <= 64);
+}
+
+/// `LARP_PACKED_SHIFT`: `f` with the switch as given.
+fn with_packed_shift<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    super::super::TEST_PACKED_SHIFT.set(Some(on));
+    let r = f();
+    super::super::TEST_PACKED_SHIFT.set(None);
+    r
+}
+
+#[test]
+fn a_packed_word_takes_the_shift_from_its_bits_and_reads_no_table_of_shifts() {
+    use super::super::shader::SLOT_SHIFTS;
+    for entries in [&[0u32][..], &[3, 1, 1], &[0, 1, 2, 3]] {
+        let native = cs(entries, &[]);
+        let off = with_packed_shift(false, || lower_native(&native, Vec::new()));
+        // (each raw store through a table's view reads its slot's shift from the host's table)
+        assert!(off.root_srvs.contains(&SLOT_SHIFTS), "{entries:?}: {:?}", off.root_srvs);
+        let on = with_packed_shift(true, || lower_native(&native, Vec::new()));
+        validated(&on);
+        assert!(!on.root_srvs.contains(&SLOT_SHIFTS), "{entries:?}: {:?}", on.root_srvs);
+        assert!(on.root_srvs.contains(&SLOT_TABLES));
+        assert_eq!(on.user_data, off.user_data, "{entries:?}: the same dwords");
+        // and through the tables' root constant buffers too
+        let both = with_table_roots(true, || with_packed_shift(true, || lower_native(&native, Vec::new())));
+        validated(&both);
+        assert!(!both.root_srvs.contains(&SLOT_SHIFTS), "{entries:?}: {:?}", both.root_srvs);
+        // off again: the bytes of before
+        assert!(with_packed_shift(false, || lower_native(&native, Vec::new())).dxil == off.dxil);
+    }
+}
+
+#[test]
+fn a_word_packs_its_shift_only_where_it_names_a_slot() {
+    use super::super::shader::{CONSTANTS_IN_HEAP, PACKED_SHIFT_BITS, SHIFT_STRUCTURE, pack_shift};
+    // the slot, and the shift over 4 in bits 29 and 30, which the program reads as (word >> 27) & 12
+    for (slot, shift) in [(0u32, 0u32), (7, 4), (1 << 20, 8), ((1 << 29) - 1, 12)] {
+        let w = pack_shift(slot, shift);
+        assert_eq!(w & !PACKED_SHIFT_BITS, slot);
+        assert_eq!((w >> 27) & 12, shift);
+    }
+    // bytes in the heap view, a structure's slot, and a slot past 2^29: as they were
+    assert_eq!(pack_shift(CONSTANTS_IN_HEAP | 0x123, 8), CONSTANTS_IN_HEAP | 0x123);
+    assert_eq!(pack_shift(5, SHIFT_STRUCTURE), 5);
+    assert_eq!(pack_shift(1 << 29, 4), 1 << 29);
+    assert_eq!(pack_shift(5, 6), 5);
 }

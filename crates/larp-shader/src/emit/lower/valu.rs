@@ -2213,6 +2213,8 @@ impl<'a> Lower<'a> {
                     let x = self.fsrc(inst, 0)?;
                     self.as_int(x)
                 };
+                // (`LARP_FLM3_FAST`: what this tests keeps its legacy multiplies exact)
+                self.s.m.note_class_test(x);
                 let mask = self.src(inst, 1)?;
                 // A mask the code gives as a constant: the classes it names as spans of the
                 // bits (`LARP_NATIVE_CLASS_TESTS`, `bitcode/class_test.rs`).

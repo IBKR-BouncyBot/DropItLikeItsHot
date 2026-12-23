@@ -88,6 +88,7 @@ mod roots;
 /// buffers, a child module likewise.
 #[path = "lower/tableroots.rs"]
 mod tableroots;
+pub(super) use tableroots::without_table_roots;
 /// `LARP_GLC_COHERENT`: views reached with `glc` or `dlc` declared globally coherent, a child
 /// module likewise.
 #[path = "lower/coherent.rs"]
@@ -508,6 +509,9 @@ struct Lower<'a> {
     /// View shifts read from the host's table by heap slot
     /// ([`super::shader::SLOT_SHIFTS`]), by block and descriptor load.
     shifts: HashMap<(usize, Site, u8), V>,
+    /// `LARP_PACKED_SHIFT`: the raw view shift a list word carried in its bits 29 and 30, by the
+    /// heap slot the word was masked to ([`Self::unpacked_word`]).
+    packed_shifts: HashMap<V, V>,
     /// [`Self::shifted_raw`]'s bounded base plus shift, by block, base, shift and form.
     shifted_bases: HashMap<(usize, V, u32, V, bool), V>,
     /// The handle and first byte of a table's constant view
@@ -2357,6 +2361,7 @@ impl<'a> Lower<'a> {
             handles: HashMap::new(),
             strides: HashMap::new(),
             shifts: HashMap::new(),
+            packed_shifts: HashMap::new(),
             shifted_bases: HashMap::new(),
             constants: HashMap::new(),
             edges: HashMap::new(),
@@ -9949,8 +9954,37 @@ impl<'a> Lower<'a> {
             return self.shift_at(index);
         }
         let (in_heap, _, offset) = self.in_heap(index);
-        let shift = self.shift_at(index);
+        // (`LARP_PACKED_SHIFT`: the word read from the list carried the shift; a word joined
+        // from several reads, or one the host placed elsewhere, reads the host's table)
+        let shift = match self.packed_shifts.get(&index) {
+            Some(&shift) => shift,
+            None => self.shift_at(index),
+        };
         self.s.m.select(self.cur, in_heap, offset, shift)
+    }
+
+    /// `LARP_PACKED_SHIFT` (off by default; larp-more-better v0.8.1's packed shifts): a view
+    /// table's list word, read from the list (`t<SLOT_TABLES>`) or the table's root constant
+    /// buffer, holds in its bits 29 and 30 the raw view shift of its slot over 4
+    /// ([`super::shader::PACKED_SHIFT_BITS`]; the host puts it there,
+    /// `larp_gpu::draw`'s `pack_words`). The word without them, in the current block; the
+    /// shift (0, 4, 8 or 12) is kept for [`Self::listed_shift`], which then reads no dword of
+    /// the host's table of shifts (`t<SLOT_SHIFTS>`). A word with its top bit set (bytes in
+    /// the heap view) has no shift there and keeps its low bits. Off: the word as read.
+    fn unpacked_word(&mut self, word: V) -> V {
+        if !super::packed_shift() {
+            return word;
+        }
+        let c = self.cur;
+        let mask = self.s.m.i32(!super::shader::PACKED_SHIFT_BITS);
+        let slot = self.s.m.bin(c, Bin::And, word, mask);
+        let k27 = self.s.m.i32(27);
+        let twelve = self.s.m.i32(12);
+        let high = self.s.m.bin(c, Bin::LShr, word, k27);
+        let shift = self.s.m.bin(c, Bin::And, high, twelve);
+        // (an in-heap word's bits 29 and 30 are 0: its offset in units of 16 bytes is below 2^28)
+        self.packed_shifts.insert(slot, shift);
+        slot
     }
 
     /// The dword of the host's table of view shifts at heap slot `index`
@@ -10226,7 +10260,7 @@ impl<'a> Lower<'a> {
             && root == RootType::Table
             && let Some(word) = self.table_root_word(&a, load, first)
         {
-            return Ok(word);
+            return Ok(self.unpacked_word(word));
         }
         Ok(self.heap_slot(root, addr, sampler))
     }
@@ -10263,7 +10297,8 @@ impl<'a> Lower<'a> {
                     &[h, byte, iu, mask, align],
                 );
                 let f = self.s.m.extract(c, r, 0);
-                self.as_int(f)
+                let word = self.as_int(f);
+                self.unpacked_word(word)
             }
             RootType::ResourceHeap => match super::shader::view_title_limit() {
                 0 => index,

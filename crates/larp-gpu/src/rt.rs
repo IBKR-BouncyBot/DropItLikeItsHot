@@ -4580,6 +4580,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     l4.ResourceBarrier(&[uav_barrier()]);
                 }
             }
+            let top = jobs[descs[i].1].top;
             let (desc, _, slot, kind) = &mut descs[i];
             crate::cardzones::own(l, kind.zone());
             desc.ScratchAccelerationStructureData = match scratch_at[i] {
@@ -4610,6 +4611,12 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 DestBuffer: post_gpu + 8 * u64::from(s),
                 InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
             });
+            // `LARP_GPU_MARKS` (`crate::gpumarks`): the build's begin and the last command's end.
+            if crate::gpumarks::on() {
+                let (what, count) = (if top { "top-level build" } else { "bottom-level build" }, desc.Inputs.NumDescs);
+                let named = format!("{count} descs");
+                l.mark_command(what, usize::MAX - count as usize, || Some(named.as_str()));
+            }
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
         // (`LARP_RT_NARROW_BARRIERS=1`: on what the builds, the position copies and the

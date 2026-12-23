@@ -21,6 +21,18 @@ use crate::emit::shader::{TABLE_ROOTS_MAX, USER_TABLE_ROOT};
 thread_local! {
     /// How many tables [`select`] may take, set by `roots::lower_with_roots`; `None`: none.
     pub(super) static TABLE_ROOTS_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// [`without_table_roots`] holds on this thread.
+    static UNTABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` (translations on this thread) with no table read through a root constant buffer,
+/// whatever the switches say: the translation of a program whose table-root form the host
+/// refused (`crate::emit::translate_untabled`).
+pub(in crate::emit) fn without_table_roots<R>(f: impl FnOnce() -> R) -> R {
+    let was = UNTABLED.replace(true);
+    let r = f();
+    UNTABLED.set(was);
+    r
 }
 
 /// The view table (root parameter) and entry a non-sampler descriptor load at `load`, dword
@@ -47,7 +59,7 @@ pub(super) fn select(x: &Parts, cap: usize) -> std::collections::BTreeSet<u8> {
         HwStage::Vs | HwStage::Ps | HwStage::Ms => crate::emit::gfx_table_roots(),
         _ => false,
     };
-    if !on || cap == 0 {
+    if !on || cap == 0 || UNTABLED.get() {
         return Default::default();
     }
     let scalar: HashMap<Site, Address> = x.res.scalar.iter().copied().collect();

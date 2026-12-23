@@ -2279,6 +2279,74 @@ mod first_person_key_tests {
     }
 }
 
+/// Issue #450 (1.5 RC7, Controller mode: a pad's sticks reached the game, its A and START did
+/// not): the buttons of one host pad, from SDL (an Xbox 360 pad) and from XInput, reach the
+/// title's gamepad reading (`GetGamepadState`) as GameInput's A and Menu bits beside the sticks,
+/// after the pad took over from the keyboard ("the keyboard no longer presses the pads").
+#[cfg(test)]
+mod pad_button_tests {
+    use super::*;
+    use windows_sys::Win32::UI::Input::XboxController::{XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_START};
+
+    /// One pad in host slot 0, read as the real sources read it ([`Packets`]), no keys.
+    struct OnePad {
+        pad: PadState,
+        down: u32,
+        packets: Packets,
+    }
+
+    impl Source for OnePad {
+        fn pad(&mut self, slot: usize) -> Option<PadState> {
+            (slot == 0).then(|| {
+                self.packets.read(0, 1, self.down, &self.pad);
+                self.pad
+            })
+        }
+        fn keys(&mut self) -> Vec<KeyState> {
+            Vec::new()
+        }
+        fn rumbler(&self) -> Rumbler {
+            Box::new(|_, _, _| {})
+        }
+    }
+
+    /// What the title's `GetGamepadState` gives after a poll of a hub over `pad`.
+    fn title_reads(pad: PadState, down: u32) -> PadState {
+        let hub = Hub::new(Box::new(OnePad { pad, down, packets: Packets::default() }));
+        hub.poll();
+        let state = hub.state();
+        let reading = state.slots[PAD].history.back().expect("the pad's reading");
+        let mut out = PadState::default();
+        assert!(gamepad_state(&**reading, &mut out));
+        out
+    }
+
+    #[test]
+    fn a_host_pads_a_and_start_reach_the_title() {
+        // SDL: an Xbox 360 pad (slot 0, kind "xbox360") with south (A) and start held, the left
+        // stick pushed up.
+        let sdl = sdl::state_of(&[0, 6], [0, -32768, 0, 0, 0, 0]);
+        let given = title_reads(sdl, 0x1000 | 0x0010);
+        assert!(HOST_PAD_USED.load(Ordering::Relaxed), "the pad took over from the keyboard");
+        assert_eq!(given.buttons, A | MENU, "SDL: A and Menu");
+        assert_eq!(given.left_y, 1.0, "SDL: the stick beside them");
+        // XInput (SDL3.dll absent): the same presses.
+        let xinput = host::convert(&XINPUT_GAMEPAD {
+            wButtons: XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_START,
+            sThumbLY: 32767,
+            ..Default::default()
+        });
+        let given = title_reads(xinput, u32::from(XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_START));
+        assert_eq!(given.buttons, A | MENU, "XInput: A and Menu");
+        assert_eq!(given.left_y, 1.0, "XInput: the stick beside them");
+        // A alone, then START alone: each its own bit.
+        let a = host::convert(&XINPUT_GAMEPAD { wButtons: XINPUT_GAMEPAD_A, ..Default::default() });
+        assert_eq!(title_reads(a, u32::from(XINPUT_GAMEPAD_A)).buttons, A);
+        let start = sdl::state_of(&[6], [0; 6]);
+        assert_eq!(title_reads(start, 0x0010).buttons, MENU);
+    }
+}
+
 #[cfg(test)]
 mod taken_tests {
     use super::{PadState, taken_by_pad, with_stick};
